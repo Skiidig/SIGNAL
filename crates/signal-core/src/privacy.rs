@@ -1,0 +1,272 @@
+//! Privacy helpers shared by the activity builder, bridge reader, and logger.
+//!
+//! SIGNAL never publishes filesystem paths, project names, window titles, or
+//! command lines. These helpers are defense in depth: even user-authored text
+//! that reaches an activity field is scrubbed of obvious absolute paths and
+//! credential-shaped strings.
+
+/// Discord limits most user-visible fields to 128 characters. We stay below
+/// that and always operate on character boundaries.
+pub const MAX_ACTIVITY_TEXT_CHARS: usize = 128;
+
+/// Collapse a string to a single trimmed line, removing control characters.
+/// Returns `None` when nothing meaningful remains.
+pub fn sanitize_single_line(input: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::with_capacity(input.len().min(max_chars * 4));
+    let mut last_was_space = false;
+    let mut used = 0usize;
+    for ch in input.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !last_was_space && !out.is_empty() {
+                out.push(' ');
+                last_was_space = true;
+            }
+            continue;
+        }
+        if used >= max_chars {
+            break;
+        }
+        out.push(ch);
+        used += 1;
+        last_was_space = false;
+    }
+    let trimmed = out.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Replace absolute paths and credential-shaped substrings with neutral tags.
+/// This is intentionally conservative: false positives are acceptable here.
+pub fn redact_sensitive(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        if starts_windows_path(&chars, i) || starts_with_at(&chars, i, "file://") {
+            out.push_str("[path hidden]");
+            // A double quote cannot occur in a Windows filename. An opening
+            // quote directly before the path gives us a reliable end marker.
+            // Otherwise even whitespace and punctuation may be in the path.
+            i = if i > 0 && chars[i - 1] == '"' {
+                chars[i..]
+                    .iter()
+                    .position(|&ch| ch == '"')
+                    .map_or(chars.len(), |end| i + end)
+            } else {
+                chars.len()
+            };
+            continue;
+        }
+
+        // POSIX home paths: /Users/name or /home/name
+        if chars[i] == '/'
+            && (starts_with_at(&chars, i, "/Users/") || starts_with_at(&chars, i, "/home/"))
+        {
+            out.push_str("[path hidden]");
+            i += 1;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && chars[i] != '"'
+                && chars[i] != '\''
+            {
+                i += 1;
+            }
+            continue;
+        }
+
+        out.push(chars[i]);
+        i += 1;
+    }
+
+    redact_token_shapes(&out)
+}
+
+fn starts_windows_path(chars: &[char], index: usize) -> bool {
+    let rest = &chars[index..];
+    // Drive-letter, UNC and extended-length paths. Recognize forward-slash
+    // UNC spellings too, without treating the slashes of URLs as UNC.
+    matches!(rest, [drive, ':', '\\' | '/', ..] if drive.is_ascii_alphabetic())
+        || rest.starts_with(&['\\', '\\'])
+        || (matches!(rest, ['/', '/', host, ..] if !host.is_whitespace())
+            && (index == 0 || !matches!(chars[index - 1], ':' | '/')))
+}
+
+fn starts_with_at(chars: &[char], index: usize, needle: &str) -> bool {
+    let Some(slice) = chars.get(index..) else {
+        return false;
+    };
+    let mut iter = slice.iter();
+    needle
+        .chars()
+        .all(|expected| iter.next() == Some(&expected))
+}
+
+/// Detect Discord-token-shaped runs (three dot-separated base64url chunks) and
+/// other long credential-ish strings. We do not need to classify precisely;
+/// removing them from local logs and payloads is the safe outcome.
+fn redact_token_shapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for word in input.split_inclusive(|c: char| c.is_whitespace()) {
+        let trimmed = word.trim_end();
+        let suffix = &word[trimmed.len()..];
+        if looks_like_token(trimmed) {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(trimmed);
+        }
+        out.push_str(suffix);
+    }
+    out
+}
+
+fn looks_like_token(word: &str) -> bool {
+    let word =
+        word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']'));
+    if word.len() < 40 {
+        return false;
+    }
+    let parts: Vec<&str> = word.split('.').collect();
+    if parts.len() == 3
+        && parts[0].len() >= 20
+        && parts[1].len() >= 6
+        && parts[2].len() >= 20
+        && parts.iter().all(|p| {
+            p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    {
+        return true;
+    }
+    // "mfa.<token>" style
+    if word.starts_with("mfa.") && word.len() >= 80 {
+        return true;
+    }
+    false
+}
+
+/// Redact a line for durable local logs. Keeps logs useful for diagnosis while
+/// removing paths, tokens, and user names that may appear in an error string.
+pub fn redact_log_line(input: &str) -> String {
+    let redacted = redact_sensitive(input);
+    let redacted = redact_windows_user_path(&redacted);
+    let mut out = String::with_capacity(redacted.len().min(1000));
+    for ch in redacted.chars().take(500) {
+        if ch.is_control() && ch != '\t' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn redact_windows_user_path(input: &str) -> String {
+    // Replace the current user's profile prefix if it somehow reached a log.
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.is_empty() {
+            return input.replace(&profile, "%USERPROFILE%");
+        }
+    }
+    input.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_newlines_and_collapses_spaces() {
+        assert_eq!(
+            sanitize_single_line("  OpenCode\n\t session  ", 40),
+            Some("OpenCode session".to_string())
+        );
+        assert_eq!(sanitize_single_line(" \r\n\t ", 40), None);
+    }
+
+    #[test]
+    fn truncates_on_character_boundary() {
+        let value = sanitize_single_line("ééééé", 3).unwrap();
+        assert_eq!(value.chars().count(), 3);
+    }
+
+    #[test]
+    fn redacts_windows_paths() {
+        let value = redact_sensitive(r"Working in C:\Users\alice\secret\project");
+        assert!(!value.contains("alice"));
+        assert!(value.contains("[path hidden]"));
+    }
+
+    #[test]
+    fn redacts_complete_windows_paths_with_spaces() {
+        for (raw, expected) in [
+            (
+                r#"Working in "C:\Fixture Root\SyntheticProject\example.txt""#,
+                r#"Working in "[path hidden]""#,
+            ),
+            (
+                r"Working in C:\Fixture Root\SyntheticProject\example.txt",
+                "Working in [path hidden]",
+            ),
+            (
+                r#"Compare "\\server\shared folder\機密.txt", then ("\\?\UNC\server\shared folder\隠し.txt")."#,
+                r#"Compare "[path hidden]", then ("[path hidden]")."#,
+            ),
+            (
+                r#"Open ("\\?\C:\秘密 資料\原稿.txt") and "D:/Shared Folder/草稿.txt"."#,
+                r#"Open ("[path hidden]") and "[path hidden]"."#,
+            ),
+            (
+                r"Working in //server/shared folder/privé.txt; C:/Other Folder/second.txt",
+                "Working in [path hidden]",
+            ),
+            (
+                r#"Unclosed "C:\Fixture Root\secret.txt"#,
+                r#"Unclosed "[path hidden]"#,
+            ),
+            (
+                r"Using C:\Projects\O'Brien\file.txt and details",
+                "Using [path hidden]",
+            ),
+        ] {
+            assert_eq!(redact_sensitive(raw), expected);
+        }
+    }
+
+    #[test]
+    fn redacts_unc_and_posix_paths() {
+        assert!(redact_sensitive(r"\\server\share\file").contains("[path hidden]"));
+        assert!(redact_sensitive("/home/alice/work/file").contains("[path hidden]"));
+        assert!(redact_sensitive("file:///C:/Users/a/b").contains("[path hidden]"));
+    }
+
+    #[test]
+    fn leaves_normal_text_alone() {
+        assert_eq!(redact_sensitive("Agent session"), "Agent session");
+        assert_eq!(
+            redact_sensitive("Review // comments and documentation"),
+            "Review // comments and documentation"
+        );
+    }
+
+    #[test]
+    fn redacts_token_shaped_string() {
+        let token = "abcdefghijklmnopqrstuvwx.abcdef.abcdefghijklmnopqrstuvwxyz123";
+        let value = redact_sensitive(token);
+        assert!(value.contains("[redacted]"));
+        assert!(!value.contains("abcdefghijklmnopqrstuvwx"));
+    }
+
+    #[test]
+    fn log_redaction_removes_profile_path() {
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            if !home.is_empty() {
+                let line = format!("failed to open {home}\\file.log");
+                assert!(!redact_log_line(&line).contains(&home));
+            }
+        }
+    }
+}

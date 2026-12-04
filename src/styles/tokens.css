@@ -1,0 +1,89 @@
+:root {
+  color-scheme: dark;
+
+  /* Core surfaces */
+  --bg-canvas: #101010;
+  --bg-rail: #0c0c0c;
+  --bg-surface-low: #191919;
+  --bg-surface: #1e1e1e;
+  --bg-surface-high: #242424;
+  --bg-surface-highest: #2e2e2e;
+
+  /* Type */
+  --text-primary: #ededed;
+  --text-secondary: #b5b5b5;
+  --text-muted: #929292;
+
+  /* Lines */
+  --border: #303030;
+  --border-control: #424242;
+  --border-subtle: rgba(48, 48, 48, 0.52);
+
+  /* Accent and status */
+  --accent: #b1df84;
+  --accent-container: #96c36b;
+  --accent-container-hover: #a6d27b;
+  --accent-container-pressed: #94c26a;
+  --on-accent-container: #2b5003;
+  --accent-hover: #c0e899;
+  --accent-pressed: #9dca70;
+  --accent-ink: #141a0c;
+  --accent-soft: rgba(177, 223, 132, 0.12);
+  --warn: #d49b4b;
+  --warn-soft: rgba(212, 155, 75, 0.13);
+  --danger: #ffb4ab;
+  --danger-soft: rgba(255, 180, 171, 0.12);
+
+  /* Bundled local fonts (public/fonts, SIL OFL 1.1) */
+  --font-display:
+    "Red Hat Text", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans:
+    "Instrument Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Spline Sans Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* Shape: 6 / 10 / 12 / 16 by hierarchy */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  /* Motion */
+  --dur-fast: 120ms;
+  --dur: 220ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layout */
+  --rail-w: 240px;
+  --page-pad: 32px;
+  --content-max: 1180px;
+  --panel-pad: 20px;
+  --row-pad-y: 10px;
+  --gap: 16px;
+
+  /* Compatibility aliases used by shared primitives and view styles */
+  --bg: var(--bg-canvas);
+  --surface: var(--bg-surface);
+  --surface-2: var(--bg-surface-high);
+  --surface-3: var(--bg-surface-highest);
+  --bg-surface-raised: var(--bg-surface-high);
+  --bg-well: var(--bg-canvas);
+  --bg-hover: var(--bg-surface-high);
+  --line: var(--border);
+  --line-strong: var(--border-control);
+  --text: var(--text-primary);
+  --text-2: var(--text-secondary);
+  --text-3: var(--text-muted);
+  --text-4: var(--text-muted);
+  --green: var(--accent);
+  --green-dim: var(--accent-soft);
+  --amber: var(--warn);
+  --amber-dim: var(--warn-soft);
+  --red: var(--danger);
+  --red-dim: var(--danger-soft);
+  --accent-dim: var(--accent-soft);
+  --accent-strong: var(--accent-hover);
+  --radius-control: var(--radius-sm);
+  --radius-panel: var(--radius);
+  --font-ui: var(--font-sans);
+  --motion: var(--dur-fast);
+}

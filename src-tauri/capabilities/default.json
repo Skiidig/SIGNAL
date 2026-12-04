@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Dashboard window: core events and window state only. SIGNAL exposes no filesystem, shell, or HTTP plugins.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

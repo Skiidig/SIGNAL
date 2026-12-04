@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600" role="img" aria-labelledby="title desc">
+  <title id="title">SIGNAL Relay symbol</title>
+  <desc id="desc">Three-polygon geometric relay mark in green #B1DF84 and white #EDEDED on a transparent background.</desc>
+  <polygon fill="#B1DF84" points="144,180 376,180 456,260 224,260"/>
+  <polygon fill="#EDEDED" points="224,260 296,260 376,340 304,340"/>
+  <polygon fill="#B1DF84" points="144,340 376,340 456,420 224,420"/>
+</svg>

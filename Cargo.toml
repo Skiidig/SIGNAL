@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/signal-core", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+# Keep dev builds reasonably fast without hiding logic errors.
+opt-level = 0

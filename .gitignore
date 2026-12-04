@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Local runtime data (never commit user config, logs, or bridge files)
+*.local.json
+config.local.json
+logs/
+*.log
+.playwright/
+test-results/
+playwright-report/
+coverage/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Editor and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment / secrets (SIGNAL should never need these, but deny by default)
+.env
+.env.*
+*.pem
+*.key
+
+# Local installer artifacts at the repository root
+/release/
+
+# Local native verification evidence (scripts are tracked under scripts/verify)
+.sigfix002/
+.sigfix003/
+.sig008/
+.sig011/
+.sig03r/
+.sig04/
+
+# Personal-use third-party application artwork (excluded from public repo/bundle)
+design/discord-assets/upload-package/app_*.png
+design/discord-assets/upload-package-transparent/app_*.png
+design/discord-assets/local-dashboard/

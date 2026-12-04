@@ -1,0 +1,81 @@
+{
+  "assets": [
+    {
+      "assetKey": "signal_neutral",
+      "profileIds": []
+    },
+    {
+      "assetKey": "app_opencode",
+      "profileIds": [
+        "opencode"
+      ]
+    },
+    {
+      "assetKey": "app_codex",
+      "profileIds": [
+        "codex-desktop",
+        "codex-cli"
+      ]
+    },
+    {
+      "assetKey": "app_antigravity",
+      "profileIds": [
+        "antigravity"
+      ]
+    },
+    {
+      "assetKey": "app_command_code",
+      "profileIds": [
+        "commandcode"
+      ]
+    },
+    {
+      "assetKey": "app_hermes",
+      "profileIds": [
+        "hermes"
+      ]
+    },
+    {
+      "assetKey": "app_deepseek",
+      "profileIds": [
+        "deepseek-harness"
+      ]
+    },
+    {
+      "assetKey": "app_claude",
+      "profileIds": [
+        "claude-code"
+      ]
+    },
+    {
+      "assetKey": "app_vscode",
+      "profileIds": [
+        "vscode"
+      ]
+    },
+    {
+      "assetKey": "app_blender",
+      "profileIds": [
+        "blender"
+      ]
+    },
+    {
+      "assetKey": "app_figma",
+      "profileIds": [
+        "figma"
+      ]
+    },
+    {
+      "assetKey": "app_github_desktop",
+      "profileIds": [
+        "github-desktop"
+      ]
+    },
+    {
+      "assetKey": "app_comet",
+      "profileIds": [
+        "comet"
+      ]
+    }
+  ]
+}
