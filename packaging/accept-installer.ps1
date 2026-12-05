@@ -78,17 +78,30 @@ function Test-App {
     $Port = $listener.LocalEndpoint.Port
     $listener.Stop()
     $previous = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    $previousData = $env:WEBVIEW2_USER_DATA_FOLDER
+    $profile = Join-Path $env:RUNNER_TEMP ("signal-webview-" + [Guid]::NewGuid().ToString('N'))
+    $startupError = "$profile-stderr.txt"
     try {
-        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$Port"
-        $app = Start-Process -FilePath $InstalledExe -PassThru -WindowStyle Hidden
+        $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$Port --disable-gpu"
+        $app = Start-Process -FilePath $InstalledExe -WorkingDirectory (Split-Path -Parent $InstalledExe) -PassThru -WindowStyle Hidden -RedirectStandardError $startupError
     } finally {
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previous
+        $env:WEBVIEW2_USER_DATA_FOLDER = $previousData
     }
     try {
         & $Check $Port
         $null = Invoke-App $Port quit
         Assert-That ($app.WaitForExit(15000)) 'SIGNAL did not quit on the runner.'
         Assert-That ($app.ExitCode -eq 0) 'SIGNAL quit with an error.'
+    } catch {
+        if ($app.HasExited) { Write-Host "SIGNAL exited with code $($app.ExitCode)." }
+        else { Write-Host "SIGNAL stayed alive in runner session $($app.SessionId)." }
+        Write-Host "WebView2 profile created: $(Test-Path -LiteralPath $profile)"
+        Get-Content -LiteralPath $startupError -ErrorAction SilentlyContinue | Select-Object -Last 12 | Write-Host
+        $log = Join-Path $env:LOCALAPPDATA 'SIGNAL/logs/signal.log'
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 10 | Write-Host }
+        throw
     } finally {
         if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
     }
@@ -102,6 +115,7 @@ Assert-That (-not (Get-Process -Name signal,Discord -ErrorAction SilentlyContinu
 Invoke-Setup $Installer @('/S')
 Assert-Installed '1.0.0'
 Assert-That (-not (Get-StartupValue)) 'Clean setup registered startup without consent.'
+Write-Host 'Passed: clean per-user installation, installed notice hashes, and no unsolicited startup registration.'
 Test-App {
     param($Port)
     $state = Invoke-App $Port defaults
@@ -113,7 +127,7 @@ Test-App {
     $null = Invoke-App $Port enable
     Assert-That ((Get-StartupValue) -eq ('"{0}"' -f $InstalledExe)) 'Re-enabling startup did not restore the registry value.'
 }
-Write-Host 'Passed: clean per-user installation, installed notice hashes, WebView2 startup, and explicit startup registration.'
+Write-Host 'Passed: installed application launch, explicit startup registration, and removal when disabled.'
 
 Invoke-Setup $Uninstaller @('/S')
 Wait-For { -not (Test-Path -LiteralPath $UninstallKey) -and -not (Test-Path -LiteralPath $InstalledExe) } 'Normal uninstall did not remove SIGNAL.'
