@@ -30,6 +30,9 @@ $env:CARGO_TARGET_DIR = Join-Path $Repo 'target'
 
 Invoke-Checked node @('packaging/release-notices.mjs')
 Invoke-Checked node @($Cli, 'build', '--ci', '--target', $Target, '--no-bundle', '--', '--locked')
+Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'signal', '--target', $Target,
+    '--features', 'tauri/custom-protocol', '--example', 'ci_release_probe')
+Copy-Item -LiteralPath "$BinaryDir/examples/ci_release_probe.exe" -Destination "$Output/fixtures/"
 Copy-Item -LiteralPath "$BinaryDir/signal.exe" -Destination "$Output/portable/signal.exe"
 Copy-Item -LiteralPath $Notices -Destination "$Output/portable/notices" -Recurse
 

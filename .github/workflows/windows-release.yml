@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/windows-release.yml
       - packaging/**
+      - src-tauri/examples/ci_release_probe.rs
       - src-tauri/tauri.release.conf.json
       - LICENSE
       - Cargo.lock
