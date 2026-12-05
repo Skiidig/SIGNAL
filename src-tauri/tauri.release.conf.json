@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "licenseFile": "../LICENSE",
+    "resources": {
+      "release-notices/": "notices/"
+    },
+    "windows": {
+      "nsis": {
+        "compression": "zlib"
+      }
+    }
+  }
+}

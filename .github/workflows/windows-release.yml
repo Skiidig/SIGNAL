@@ -1,0 +1,53 @@
+name: Windows release acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-release.yml
+      - packaging/**
+      - src-tauri/tauri.release.conf.json
+      - LICENSE
+      - Cargo.lock
+      - package-lock.json
+
+permissions:
+  contents: read
+
+jobs:
+  accept:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.13.1'
+      - name: Install locked build inputs
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Could not install the pinned Rust toolchain.' }
+          "RUSTUP_TOOLCHAIN=1.100.1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Could not restore locked npm dependencies.' }
+      - name: Build unsigned release and validate portable notices
+        shell: pwsh
+        run: ./packaging/windows-release.ps1
+      - name: Verify silent installer lifecycle on the disposable runner
+        shell: pwsh
+        run: ./packaging/accept-installer.ps1
+      - name: Save accepted release assets
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: signal-windows-x64
+          path: |
+            target/windows-release/assets/SIGNAL_1.0.0_x64-setup.exe
+            target/windows-release/assets/SIGNAL_1.0.0_x64-portable.zip
+            target/windows-release/assets/SHA256SUMS.txt
+            target/windows-release/SOURCE-COMMIT.txt
+          if-no-files-found: error
+          retention-days: 3
