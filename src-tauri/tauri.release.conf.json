@@ -6,7 +6,8 @@
     },
     "windows": {
       "nsis": {
-        "compression": "zlib"
+        "compression": "zlib",
+        "installerHooks": "../packaging/nsis-hooks.nsh"
       }
     }
   }
