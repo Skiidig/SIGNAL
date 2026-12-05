@@ -10,7 +10,7 @@ $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Output = Join-Path $Repo 'target/windows-release'
 $Installer = Join-Path $Output 'assets/SIGNAL_1.0.0_x64-setup.exe'
 $Baseline = Join-Path $Output 'fixtures/SIGNAL_0.9.0_x64-setup.exe'
-$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SIGNAL'
 $ConfigPath = Join-Path $env:APPDATA 'SIGNAL/config.json'
 $InstalledExe = Join-Path $env:LOCALAPPDATA 'SIGNAL/signal.exe'
@@ -22,7 +22,13 @@ function Assert-That {
 }
 
 function Get-StartupValue {
-    Get-ItemPropertyValue -LiteralPath $RunKey -Name SIGNAL -ErrorAction SilentlyContinue
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RunKey)
+    if ($null -eq $key) { return }
+    try {
+        $key.GetValue('SIGNAL', $null)
+    } finally {
+        $key.Dispose()
+    }
 }
 
 function Wait-For {
