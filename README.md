@@ -85,6 +85,24 @@ Default storage (LocalAppData):
 Conflicts are rejected, never guessed: `--portable` with `SIGNAL_V21_DATA_ROOT`, or an
 explicit profile with `SIGNAL_V21_DATA_ROOT`.
 
+## Install on Windows
+
+Native Windows x64 and ARM64 release artifacts are published on the
+[v2.1.0 release](https://github.com/Skiidig/SIGNAL/releases/tag/v2.1.0):
+
+- **x64:** `SIGNAL_2.1.0_x64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.1.0_x64-portable.zip`
+- **Native ARM64:** `SIGNAL_2.1.0_arm64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.1.0_arm64-portable.zip`
+
+Install the portable build with [Scoop](https://scoop.sh/):
+
+```powershell
+scoop bucket add skiidig https://github.com/Skiidig/scoop-bucket
+scoop install skiidig/signal
+```
+
+The Scoop manifest selects the matching architecture automatically, runs SIGNAL with
+`--portable`, and persists the `data` directory beside the executable (`data\profiles`).
+
 ## Build from source
 
 Requirements: Windows 11 x64, Node.js 22.12+, Rust 1.92+ (MSVC toolchain), Microsoft C++
@@ -127,7 +145,8 @@ Step-by-step: [Discord setup guide](docs/DISCORD-SETUP.md) ·
 
 ## Limitations
 
-- Windows ARM64 is source-targeted but not runtime-verified on hardware.
+- Windows ARM64 release artifacts are built and installer-accepted in CI on a hosted
+  Windows 11 ARM64 runner; physical Snapdragon hardware testing has not been performed.
 - Discord's multi-client arbitration and dynamic activity titles are undocumented; SIGNAL
   guarantees only its own activity and can yield while AMWin-RP is running.
 - Installed metadata bridges are user-installed and opt-in; SIGNAL ships L1 detection and
