@@ -72,49 +72,156 @@ function Invoke-Probe {
     if ($LASTEXITCODE) { throw "Native acceptance probe failed: $Operation" }
 }
 
+function Write-WebView2OverrideDiagnostics {
+    $entries = [System.Collections.Generic.List[string]]::new()
+    foreach ($scope in @('Process', 'User', 'Machine')) {
+        $variables = [Environment]::GetEnvironmentVariables($scope)
+        foreach ($name in @($variables.Keys | Where-Object { $_ -imatch '^WEBVIEW2' } | Sort-Object)) {
+            $value = [string]$variables[$name]
+            if ($value.Length -gt 160) { $value = $value.Substring(0, 157) + '...' }
+            $entries.Add("$scope/$name=$value")
+        }
+    }
+    foreach ($hiveName in @('HKCU', 'HKLM')) {
+        $hive = if ($hiveName -eq 'HKCU') {
+            [Microsoft.Win32.RegistryHive]::CurrentUser
+        } else {
+            [Microsoft.Win32.RegistryHive]::LocalMachine
+        }
+        foreach ($viewName in @('Registry32', 'Registry64')) {
+            $view = [Microsoft.Win32.RegistryView]::$viewName
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+            try {
+                foreach ($policy in @('UserDataFolder', 'BrowserExecutableFolder', 'AdditionalBrowserArguments', 'ChannelSearchKind', 'ReleaseChannels')) {
+                    $key = $base.OpenSubKey("Software\Policies\Microsoft\Edge\WebView2\$policy")
+                    if ($null -ne $key) {
+                        try {
+                            $names = @($key.GetValueNames() | Sort-Object)
+                            if ($names.Count -gt 0) {
+                                $entries.Add("$hiveName/$viewName/$policy=[$($names -join ',')]")
+                            }
+                        } finally {
+                            $key.Dispose()
+                        }
+                    }
+                }
+            } finally {
+                $base.Dispose()
+            }
+        }
+    }
+    if ($entries.Count -eq 0) {
+        Write-Host 'WebView2 override diagnostic: none (env and policy registry).'
+    } else {
+        Write-Host "WebView2 override diagnostic: $($entries -join '; ')"
+    }
+}
+
+function Clear-WebView2PolicyOverrides {
+    $checkedNames = @('com.signal', 'com.signal.v21.preview', 'signal.exe', 'signal', '*')
+    foreach ($hiveName in @('HKCU', 'HKLM')) {
+        $hive = if ($hiveName -eq 'HKCU') {
+            [Microsoft.Win32.RegistryHive]::CurrentUser
+        } else {
+            [Microsoft.Win32.RegistryHive]::LocalMachine
+        }
+        foreach ($viewName in @('Registry32', 'Registry64')) {
+            $view = [Microsoft.Win32.RegistryView]::$viewName
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+            try {
+                foreach ($policy in @('UserDataFolder', 'BrowserExecutableFolder', 'AdditionalBrowserArguments', 'ChannelSearchKind', 'ReleaseChannels')) {
+                    $key = $base.OpenSubKey("Software\Policies\Microsoft\Edge\WebView2\$policy", $true)
+                    if ($null -eq $key) { continue }
+                    try {
+                        foreach ($valueName in @($key.GetValueNames())) {
+                            if ($checkedNames -contains $valueName) {
+                                $key.DeleteValue($valueName, $false)
+                                Write-Host "Removed runner WebView2 policy override: $hiveName/$viewName/$policy/$valueName"
+                            }
+                        }
+                    } finally {
+                        $key.Dispose()
+                    }
+                }
+            } finally {
+                $base.Dispose()
+            }
+        }
+    }
+}
+
 function Assert-AppStarts {
-    $webviewVars = @(
-        'WEBVIEW2_USER_DATA_FOLDER',
-        'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER',
-        'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER',
-        'WEBVIEW2_CHANNEL_SEARCH_KIND',
-        'WEBVIEW2_RELEASE_CHANNELS',
-        'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'
-    )
-    $savedEnv = @{}
-    $startupError = Join-Path $env:RUNNER_TEMP ("signal-stderr-" + [Guid]::NewGuid().ToString('N') + ".txt")
     $profileRoot = Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles/profile-daily'
     $webviewDir = Join-Path $profileRoot 'webview'
     $log = Join-Path $profileRoot 'logs/signal.log'
-    try {
-        foreach ($name in $webviewVars) {
-            $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
-        }
-        $app = Start-Process -FilePath $InstalledExe -WorkingDirectory (Split-Path -Parent $InstalledExe) -PassThru -WindowStyle Hidden -RedirectStandardError $startupError
-    } finally {
-        foreach ($name in $webviewVars) {
-            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+    Write-WebView2OverrideDiagnostics
+    Clear-WebView2PolicyOverrides
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $InstalledExe
+    $psi.WorkingDirectory = Split-Path -Parent $InstalledExe
+    $psi.UseShellExecute = $false
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($name in @($psi.Environment.Keys)) {
+        if ($name -imatch '^WEBVIEW2') {
+            [void]$psi.Environment.Remove($name)
         }
     }
+    $remaining = @($psi.Environment.Keys | Where-Object { $_ -imatch '^WEBVIEW2' })
+    Write-Host "Child WebView2 environment entries: $($remaining.Count)"
+
+    $app = [System.Diagnostics.Process]::new()
+    $started = $false
+    $stdoutTask = $null
+    $stderrTask = $null
     try {
+        $app.StartInfo = $psi
+        if (-not $app.Start()) { throw 'The installed application did not start.' }
+        $started = $true
+        $stdoutTask = $app.StandardOutput.ReadToEndAsync()
+        $stderrTask = $app.StandardError.ReadToEndAsync()
         Wait-For {
             -not $app.HasExited -and (Test-Path -LiteralPath (Join-Path $webviewDir 'EBWebView')) -and
                 (Test-Path -LiteralPath $log) -and
                 (Select-String -LiteralPath $log -SimpleMatch 'SIGNAL starting' -Quiet)
         } 'The installed application did not start with WebView2 on the runner.'
     } catch {
-        if ($app.HasExited) { Write-Host "SIGNAL exited with code $($app.ExitCode)." }
-        else { Write-Host "SIGNAL stayed alive in runner session $($app.SessionId)." }
+        if ($started -and -not $app.HasExited) {
+            Write-Host "SIGNAL stayed alive in runner session $($app.SessionId)."
+            Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+            if (-not $app.WaitForExit(10000)) { Write-Host 'Runner app process did not stop.' }
+        } elseif ($started) {
+            Write-Host "SIGNAL exited with code $($app.ExitCode)."
+        } else {
+            Write-Host 'SIGNAL process did not start.'
+        }
         Write-Host "WebView2 profile created: $(Test-Path -LiteralPath (Join-Path $webviewDir 'EBWebView'))"
-        Get-Content -LiteralPath $startupError -ErrorAction SilentlyContinue | Select-Object -Last 12 | Write-Host
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 10 | Write-Host }
+        if ($null -ne $stdoutTask) {
+            try {
+                $stdout = $stdoutTask.GetAwaiter().GetResult()
+                if ($stdout) { Write-Host 'signal.exe stdout:'; $stdout.TrimEnd().Split("`n") | ForEach-Object { Write-Host $_ } }
+            } catch { Write-Host "stdout capture failed: $($_.Exception.Message)" }
+        }
+        if ($null -ne $stderrTask) {
+            try {
+                $stderr = $stderrTask.GetAwaiter().GetResult()
+                if ($stderr) { Write-Host 'signal.exe stderr:'; $stderr.TrimEnd().Split("`n") | ForEach-Object { Write-Host $_ } }
+            } catch { Write-Host "stderr capture failed: $($_.Exception.Message)" }
+        }
+        if (Test-Path -LiteralPath $log) {
+            Write-Host 'signal.log tail:'
+            Get-Content -LiteralPath $log -Tail 20 | ForEach-Object { Write-Host $_ }
+        }
         throw
     } finally {
-        if (-not $app.HasExited) {
+        if ($started -and -not $app.HasExited) {
             Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
-            if (-not $app.WaitForExit(10000)) { throw 'Runner app process did not stop.' }
+            [void]$app.WaitForExit(10000)
         }
+        if ($started) { $app.Dispose() }
     }
 }
 
