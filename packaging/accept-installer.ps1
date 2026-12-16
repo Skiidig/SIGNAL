@@ -73,31 +73,40 @@ function Invoke-Probe {
 }
 
 function Assert-AppStarts {
-    $previous = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-    $previousData = $env:WEBVIEW2_USER_DATA_FOLDER
-    $profile = Join-Path $env:RUNNER_TEMP ("signal-webview-" + [Guid]::NewGuid().ToString('N'))
-    $startupError = "$profile-stderr.txt"
+    $webviewVars = @(
+        'WEBVIEW2_USER_DATA_FOLDER',
+        'WEBVIEW2_BROWSER_EXECUTABLE_FOLDER',
+        'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER',
+        'WEBVIEW2_CHANNEL_SEARCH_KIND',
+        'WEBVIEW2_RELEASE_CHANNELS',
+        'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'
+    )
+    $savedEnv = @{}
+    $startupError = Join-Path $env:RUNNER_TEMP ("signal-stderr-" + [Guid]::NewGuid().ToString('N') + ".txt")
+    $profileRoot = Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles/profile-daily'
+    $webviewDir = Join-Path $profileRoot 'webview'
+    $log = Join-Path $profileRoot 'logs/signal.log'
     try {
-        $env:WEBVIEW2_USER_DATA_FOLDER = $profile
-        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-gpu'
+        foreach ($name in $webviewVars) {
+            $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
         $app = Start-Process -FilePath $InstalledExe -WorkingDirectory (Split-Path -Parent $InstalledExe) -PassThru -WindowStyle Hidden -RedirectStandardError $startupError
     } finally {
-        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previous
-        $env:WEBVIEW2_USER_DATA_FOLDER = $previousData
+        foreach ($name in $webviewVars) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+        }
     }
     try {
-        $profileRoot = Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles/profile-daily'
-        $webviewDir = Join-Path $profileRoot 'webview'
-        $log = Join-Path $profileRoot 'logs/signal.log'
         Wait-For {
-            -not $app.HasExited -and (Test-Path -LiteralPath $webviewDir) -and
+            -not $app.HasExited -and (Test-Path -LiteralPath (Join-Path $webviewDir 'EBWebView')) -and
                 (Test-Path -LiteralPath $log) -and
                 (Select-String -LiteralPath $log -SimpleMatch 'SIGNAL starting' -Quiet)
         } 'The installed application did not start with WebView2 on the runner.'
     } catch {
         if ($app.HasExited) { Write-Host "SIGNAL exited with code $($app.ExitCode)." }
         else { Write-Host "SIGNAL stayed alive in runner session $($app.SessionId)." }
-        Write-Host "WebView2 profile created: $(Test-Path -LiteralPath $webviewDir)"
+        Write-Host "WebView2 profile created: $(Test-Path -LiteralPath (Join-Path $webviewDir 'EBWebView'))"
         Get-Content -LiteralPath $startupError -ErrorAction SilentlyContinue | Select-Object -Last 12 | Write-Host
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 10 | Write-Host }
         throw
@@ -157,7 +166,8 @@ Write-Host 'Passed: synthetic 0.9.0 to 2.1.0 upgrade preserved configuration and
 Invoke-Setup $Uninstaller @('/S', '/DELETEAPPDATA')
 Wait-For {
     -not (Test-Path -LiteralPath $UninstallKey) -and -not (Test-Path -LiteralPath $InstalledExe) -and
-        -not (Test-Path -LiteralPath $ConfigPath)
+        -not (Test-Path -LiteralPath $ConfigPath) -and
+        -not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles'))
 } 'Explicit data removal did not complete.'
 Assert-That (-not (Get-StartupValue)) 'Explicit uninstall left a startup value.'
 Assert-That (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $InstalledExe) 'notices'))) 'Uninstall left license files.'
