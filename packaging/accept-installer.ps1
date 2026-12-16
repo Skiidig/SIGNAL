@@ -1,15 +1,32 @@
+param(
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch
+)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Resolve-BuildArch {
+    param([string]$Requested)
+    if ($Requested) { return $Requested }
+    switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
+        'X64' { return 'x64' }
+        'Arm64' { return 'arm64' }
+        default { throw 'Unsupported host architecture for Windows installer acceptance.' }
+    }
+}
+
+$Arch = Resolve-BuildArch $Arch
+$ExpectedRunnerArch = if ($Arch -eq 'x64') { 'X64' } else { 'ARM64' }
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') {
-    throw 'Installer acceptance requires a disposable GitHub-hosted Windows x64 runner.'
+    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne $ExpectedRunnerArch) {
+    throw "Installer acceptance requires a disposable GitHub-hosted Windows $Arch runner."
 }
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Output = Join-Path $Repo 'target/windows-release'
-$Installer = Join-Path $Output 'assets/SIGNAL_2.1.0_x64-setup.exe'
-$Baseline = Join-Path $Output 'fixtures/SIGNAL_0.9.0_x64-setup.exe'
+$Installer = Join-Path $Output "assets/SIGNAL_2.1.0_${Arch}-setup.exe"
+$Baseline = Join-Path $Output "fixtures/SIGNAL_0.9.0_${Arch}-setup.exe"
 $Probe = Join-Path $Output 'fixtures/ci_release_probe.exe'
 $RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $RunValueName = 'SIGNAL V2.1 Preview'

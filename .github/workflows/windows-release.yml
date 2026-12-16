@@ -18,7 +18,17 @@ permissions:
 
 jobs:
   accept:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            rust_target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -29,25 +39,31 @@ jobs:
           node-version: '26.13.1'
       - name: Install locked build inputs
         shell: pwsh
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install 1.100.1 --profile minimal --target $env:RUST_TARGET
           if ($LASTEXITCODE) { throw 'Could not install the pinned Rust toolchain.' }
           "RUSTUP_TOOLCHAIN=1.100.1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE) { throw 'Could not restore locked npm dependencies.' }
       - name: Build unsigned release and validate portable notices
         shell: pwsh
-        run: ./packaging/windows-release.ps1
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./packaging/windows-release.ps1 -Arch $env:ARCH
       - name: Verify silent installer lifecycle on the disposable runner
         shell: pwsh
-        run: ./packaging/accept-installer.ps1
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./packaging/accept-installer.ps1 -Arch $env:ARCH
       - name: Save accepted release assets
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: signal-windows-x64
+          name: windows-release-${{ matrix.arch }}
           path: |
-            target/windows-release/assets/SIGNAL_2.1.0_x64-setup.exe
-            target/windows-release/assets/SIGNAL_2.1.0_x64-portable.zip
+            target/windows-release/assets/SIGNAL_2.1.0_${{ matrix.arch }}-setup.exe
+            target/windows-release/assets/SIGNAL_2.1.0_${{ matrix.arch }}-portable.zip
             target/windows-release/assets/SHA256SUMS.txt
             target/windows-release/SOURCE-COMMIT.txt
           if-no-files-found: error

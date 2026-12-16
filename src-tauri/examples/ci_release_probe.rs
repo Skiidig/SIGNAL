@@ -11,6 +11,16 @@ mod preview_profile;
 #[path = "../src/platform/windows/startup.rs"]
 mod startup;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+const EXPECTED_RUNNER_ARCH: &str = "X64";
+#[cfg(all(windows, target_arch = "aarch64"))]
+const EXPECTED_RUNNER_ARCH: &str = "ARM64";
+#[cfg(all(
+    windows,
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+compile_error!("unsupported Windows release probe architecture");
+
 #[cfg(windows)]
 fn main() {
     use signal_core::config::{Config, TransportMode};
@@ -21,7 +31,10 @@ fn main() {
         env::var("RUNNER_ENVIRONMENT").as_deref(),
         Ok("github-hosted")
     );
-    assert_eq!(env::var("RUNNER_ARCH").as_deref(), Ok("X64"));
+    assert_eq!(
+        env::var("RUNNER_ARCH").as_deref(),
+        Ok(EXPECTED_RUNNER_ARCH)
+    );
     let config_file = PathBuf::from(env::var_os("LOCALAPPDATA").expect("runner local app data"))
         .join("SIGNAL")
         .join("profiles")

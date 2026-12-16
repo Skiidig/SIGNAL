@@ -1,3 +1,8 @@
+param(
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch
+)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -7,7 +12,21 @@ function Invoke-Checked {
     if ($LASTEXITCODE) { throw "$Command exited with code $LASTEXITCODE" }
 }
 
-$Target = 'x86_64-pc-windows-msvc'
+function Resolve-BuildArch {
+    param([string]$Requested)
+    if ($Requested) { return $Requested }
+    switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
+        'X64' { return 'x64' }
+        'Arm64' { return 'arm64' }
+        default { throw 'Unsupported host architecture for Windows release builds.' }
+    }
+}
+
+$Arch = Resolve-BuildArch $Arch
+$Target = switch ($Arch) {
+    'x64' { 'x86_64-pc-windows-msvc' }
+    'arm64' { 'aarch64-pc-windows-msvc' }
+}
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $Repo
 $Output = Join-Path $Repo 'target/windows-release'
@@ -16,8 +35,9 @@ $Config = Join-Path $Repo 'src-tauri/tauri.release.conf.json'
 $BaselineConfig = Join-Path $Repo 'packaging/upgrade-baseline.json'
 $BinaryDir = Join-Path $Repo "target/$Target/release"
 $InstallerDir = Join-Path $BinaryDir 'bundle/nsis'
-$Installer = 'SIGNAL_2.1.0_x64-setup.exe'
-$Portable = 'SIGNAL_2.1.0_x64-portable.zip'
+$Installer = "SIGNAL_2.1.0_${Arch}-setup.exe"
+$BaselineInstaller = "SIGNAL_0.9.0_${Arch}-setup.exe"
+$Portable = "SIGNAL_2.1.0_${Arch}-portable.zip"
 $Cli = 'node_modules/@tauri-apps/cli/tauri.js'
 
 if (Test-Path -LiteralPath $Output) { throw 'Use a fresh output directory for each release build.' }
@@ -28,7 +48,7 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
 ) -join [char]31
 $env:CARGO_TARGET_DIR = Join-Path $Repo 'target'
 
-Invoke-Checked node @('packaging/release-notices.mjs')
+Invoke-Checked node @('packaging/release-notices.mjs', '--target', $Target)
 Invoke-Checked node @($Cli, 'build', '--ci', '--target', $Target, '--no-bundle', '--', '--locked')
 Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'signal', '--target', $Target,
     '--features', 'tauri/custom-protocol', '--example', 'ci_release_probe')
@@ -44,7 +64,7 @@ Copy-Item -LiteralPath "$InstallerDir/$Installer" -Destination "$Output/assets/$
 # Use the exact same app binary with earlier installer metadata. This is a
 # synthetic upgrade baseline because there is no previously published build.
 Invoke-Checked node ($bundleArgs + @('--config', $BaselineConfig))
-Copy-Item -LiteralPath "$InstallerDir/SIGNAL_0.9.0_x64-setup.exe" -Destination "$Output/fixtures/"
+Copy-Item -LiteralPath "$InstallerDir/$BaselineInstaller" -Destination "$Output/fixtures/"
 Compress-Archive -Path "$Output/portable/*" -DestinationPath "$Output/assets/$Portable"
 
 Expand-Archive -LiteralPath "$Output/assets/$Portable" -DestinationPath "$Output/portable-check"

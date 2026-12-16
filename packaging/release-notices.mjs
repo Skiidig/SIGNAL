@@ -3,7 +3,12 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-const target = "x86_64-pc-windows-msvc";
+const targetFlag = process.argv.indexOf("--target");
+const target = targetFlag === -1 ? "x86_64-pc-windows-msvc" : process.argv[targetFlag + 1];
+assert(
+  target === "x86_64-pc-windows-msvc" || target === "aarch64-pc-windows-msvc",
+  "Unsupported release target: " + target,
+);
 const output = "src-tauri/release-notices";
 const supplemental = "packaging/licenses";
 const packageJson = (path) => JSON.parse(readFileSync(path, "utf8"));
