@@ -23,7 +23,7 @@ When a profile is selected, SIGNAL may send the following to the local Discord c
 - Discord asset keys and hover text.
 - The public Discord Application ID used for the connection.
 
-SIGNAL does not collect prompts, responses, transcripts, terminal output, project names, repository names, file names, working directories, window titles, command lines, browser content, credentials, Discord tokens, or configuration from other Discord Rich Presence clients for presence. Text you enter in a profile can be published. Keep private names and secrets out of those fields.
+SIGNAL does not collect prompts, responses, transcripts, terminal output, project names, repository names, file names, working directories, window titles, command lines, browser content, credentials, Discord tokens, or AMWin-RP configuration for presence. Text you enter in a profile can be published. Keep private names and secrets out of those fields.
 
 Before publishing, SIGNAL redacts recognizable absolute Windows paths and known token shapes in activity text. A double-quoted Windows path is replaced through the closing quote. For an unquoted or unterminated Windows path, redaction continues to the end of the field because spaces and punctuation can be part of the name. The payload preview shows the publisher's prepared activity. Local configuration fields and the editor draft can still display text you entered. Redaction cannot classify arbitrary text or identify every path spelling or secret.
 
@@ -45,10 +45,10 @@ The bridge sends only enabled, verified model, reasoning and coarse task state t
 
 Logs are local, bounded and redacted. SIGNAL does not log activity text, Discord frames, bridge content, window titles, command lines or session identifiers. Absolute user paths and token-shaped strings are removed before a line is written.
 
-## Other Discord Rich Presence clients
+## AMWin-RP and Discord
 
-SIGNAL recognizes supported clients by process name. Compatibility auto-pause applies to recognized clients when enabled. SIGNAL leaves their processes, configuration and credentials untouched and clears only its own Discord activity. Discord does not document how it prioritizes multiple local clients.
+SIGNAL detects AMWin-RP by process name only. It does not read its configuration, credentials or tokens, and it never stops or modifies it. SIGNAL clears only its own Discord activity. Discord does not document how multiple local Rich Presence clients are prioritized.
 
 ## Contact
 
-See the [security policy](SECURITY.md) for private vulnerability reporting.
+This source candidate has no public repository or security contact yet. Do not publish it, distribute binaries, or enable live mode without the owner acceptance steps in the private release handoff.

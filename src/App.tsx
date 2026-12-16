@@ -1,46 +1,64 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSignal, type SaveStatus } from "./state/useSignal";
-import { ToastProvider, Button } from "./components/ui";
-import { Icon, type IconName } from "./components/Icon";
-import { BrandMark } from "./components/BrandMark";
-import { Overview } from "./views/Overview";
-import { Agents } from "./views/Agents";
-import { Settings } from "./views/Settings";
-import type { SettingsTab, View } from "./lib/ui";
+import type { DashboardState } from "./lib/types";
+import { ToastProvider } from "./components/ui";
+import { commands, getLogs } from "./lib/bridge";
+import { BrandMark, Icon } from "./v2/Icons";
+import { Button, StatusPill, ToastRegion, type ToastItem } from "./v2/Primitives";
+import { Overview } from "./v2/views/Overview";
+import { ApplicationsView as Applications } from "./v2/views/Applications";
+import { SettingsView as Settings } from "./v2/views/Settings";
+import { Diagnostics } from "./v2/views/Diagnostics";
+import { Recap } from "./v2/views/Recap";
+import { Onboarding } from "./v2/Onboarding";
+import { useUiModel } from "./v2/useUiModel";
+import type { LogEntry } from "./lib/types";
+import type { SettingsGroup } from "./v2/types";
 
+type ViewId = "overview" | "applications" | "settings" | "diagnostics" | "recap";
 type ClearNotice = "cleared" | "empty";
 
 const navigation: Array<{
-  id: View;
+  id: ViewId;
   label: string;
-  icon: IconName;
-  title: string;
   subtitle: string;
+  icon: "overview" | "apps" | "settings" | "diagnostics" | "recap";
   shortcut: string;
 }> = [
   {
     id: "overview",
     label: "Overview",
+    subtitle: "Active presence preview and running applications.",
     icon: "overview",
-    title: "Overview",
-    subtitle: "Your current presence at a glance.",
     shortcut: "1",
   },
   {
-    id: "agents",
-    label: "Agents",
+    id: "applications",
+    label: "Applications",
+    subtitle: "Observed, installed, and explicitly shared applications.",
     icon: "apps",
-    title: "Agents",
-    subtitle: "Detected apps, priorities, and presence details.",
     shortcut: "2",
   },
   {
     id: "settings",
     label: "Settings",
+    subtitle: "Selection, Discord boundary, privacy, and compatibility.",
     icon: "settings",
-    title: "Settings",
-    subtitle: "Connection, privacy, behavior, and diagnostics.",
     shortcut: "3",
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnostics",
+    subtitle: "Truthful runtime health, adapters, and redacted logs.",
+    icon: "diagnostics",
+    shortcut: "4",
+  },
+  {
+    id: "recap",
+    label: "Recap",
+    subtitle: "Offline local activity totals by application and day.",
+    icon: "recap",
+    shortcut: "5",
   },
 ];
 
@@ -53,26 +71,152 @@ export function App() {
 }
 
 function Shell() {
-  const { state, loading, loadError, saveStatus, saveError, devPreview, refresh, actions } =
-    useSignal();
-  const [view, setView] = useState<View>("overview");
-  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("connection");
+  const signal = useSignal();
+  if (signal.loading) return <LoadingShell />;
+  if (!signal.state) {
+    return <FatalShell error={signal.loadError} onRetry={() => void signal.refresh()} />;
+  }
+  return <ReadyShell signal={signal} />;
+}
+
+function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
+  const { actions, saveStatus, saveError, devPreview } = signal;
+  const state = signal.state as DashboardState;
+  const ui = useUiModel(state, actions);
+  const [view, setView] = useState<ViewId>("overview");
+  const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
+  const [inspectId, setInspectId] = useState<string | null>(null);
+  const [railCollapsed, setRailCollapsed] = useState(false);
   const [clearNotice, setClearNotice] = useState<ClearNotice | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const clearNoticeTimer = useRef<number | null>(null);
-  const lastClearAck = useRef<number>(-1);
-  const lastClearNoop = useRef<number>(-1);
-  const sawClearPending = useRef(false);
-  const clearPending = state?.connection.clearPending ?? false;
-  const clearUnconfirmed = state?.connection.clearUnconfirmed ?? false;
-  const clearAckAt = state?.connection.clearAckAt ?? null;
-  const clearNoopAt = state?.connection.clearNoopAt ?? null;
-  // The backend's clear request is the single source of truth. A timestamp is
-  // not a request: when Resume supersedes a pending clear, the request is gone
-  // and both Clear controls must become usable again even though the old
-  // timestamp remains in the diagnostic history.
+  const lastClearAck = useRef(-1);
+  const lastClearNoop = useRef(-1);
+  const activeClearRequestedAt = useRef<number | null>(null);
+  const pendingUserClearAt = useRef<number | null>(null);
+  const resumeSupersededClear = useRef(false);
+  const catalogRequested = useRef(false);
+  const toastId = useRef(1);
+
+  const notify = useCallback(
+    (tone: UiToastTone, message: string) => {
+      const id = toastId.current++;
+      setToasts((current) => [...current.slice(-2), { id, tone, message }]);
+      window.setTimeout(() => {
+        setToasts((current) => current.filter((item) => item.id !== id));
+      }, 3000);
+    },
+    [],
+  );
+
+  const loadLogs = useCallback(async () => {
+    try {
+      const payload = await getLogs(300);
+      setLogs(payload.entries);
+      setLogsError(null);
+    } catch (error) {
+      setLogsError(error instanceof Error ? error.message : "Local logs are unavailable.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view === "diagnostics") void loadLogs();
+  }, [view, loadLogs]);
+
+  useEffect(() => {
+    if (view !== "applications" || catalogRequested.current) return;
+    catalogRequested.current = true;
+    void ui.rescanCatalog(false);
+  }, [view, ui]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey) return;
+      const index = Number(event.key) - 1;
+      if (index >= 0 && index < navigation.length) {
+        event.preventDefault();
+        setView(navigation[index].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, [view]);
+
+  useEffect(() => {
+    const connection = state.connection;
+    if (connection.clearPending || connection.clearUnconfirmed) {
+      if (!resumeSupersededClear.current && connection.clearRequestedAt !== null) {
+        activeClearRequestedAt.current = Math.max(
+          connection.clearRequestedAt,
+          activeClearRequestedAt.current ?? connection.clearRequestedAt,
+          pendingUserClearAt.current ?? connection.clearRequestedAt,
+        );
+      }
+      setClearNotice(null);
+    } else {
+      const observedPending = activeClearRequestedAt.current !== null;
+      // A fast no-op or ACK can arrive without a pending snapshot. The click
+      // still provides a lower bound for accepting a terminal timestamp.
+      const requestedAt = activeClearRequestedAt.current ?? pendingUserClearAt.current;
+      if (requestedAt !== null) {
+        const ackAt = connection.clearAckAt;
+        const noopAt = connection.clearNoopAt;
+        const currentAck = ackAt !== null && ackAt >= requestedAt && ackAt > lastClearAck.current;
+        const currentNoop = noopAt !== null && noopAt >= requestedAt && noopAt > lastClearNoop.current;
+        let settled = false;
+        if (currentNoop && (!currentAck || noopAt >= ackAt)) {
+          setClearNotice("empty");
+          clearTimeoutNotice();
+          settled = true;
+        } else if (currentAck) {
+          setClearNotice("cleared");
+          clearTimeoutNotice();
+          settled = true;
+        } else if (observedPending) {
+          setClearNotice(null);
+        }
+        if (settled || observedPending) {
+          activeClearRequestedAt.current = null;
+          pendingUserClearAt.current = null;
+        }
+      }
+    }
+    if (connection.clearAckAt !== null && connection.clearAckAt > lastClearAck.current) {
+      lastClearAck.current = connection.clearAckAt;
+    }
+    if (connection.clearNoopAt !== null && connection.clearNoopAt > lastClearNoop.current) {
+      lastClearNoop.current = connection.clearNoopAt;
+    }
+  }, [state.connection]);
+
+  function clearTimeoutNotice() {
+    if (clearNoticeTimer.current !== null) window.clearTimeout(clearNoticeTimer.current);
+    clearNoticeTimer.current = window.setTimeout(() => {
+      clearNoticeTimer.current = null;
+      setClearNotice(null);
+    }, 2800);
+  }
+
+  useEffect(
+    () => () => {
+      if (clearNoticeTimer.current !== null) window.clearTimeout(clearNoticeTimer.current);
+    },
+    [],
+  );
+
+  const paused = state.selection.mode === "paused";
+  const live = state.connection.mode === "live";
+  const clearPending = state.connection.clearPending;
+  const clearUnconfirmed = state.connection.clearUnconfirmed;
   const clearBusy = !clearUnconfirmed && clearPending;
   const clearLabel = clearUnconfirmed
     ? "Retry clear"
@@ -91,175 +235,133 @@ function Shell() {
           ? "No published activity to clear"
           : "";
   const meta = navigation.find((item) => item.id === view) ?? navigation[0];
-
-  const showClearNotice = useCallback((notice: ClearNotice) => {
-    setClearNotice(notice);
-    if (clearNoticeTimer.current !== null) {
-      window.clearTimeout(clearNoticeTimer.current);
-    }
-    clearNoticeTimer.current = window.setTimeout(() => {
-      clearNoticeTimer.current = null;
-      setClearNotice((current) => (current === notice ? null : current));
-    }, 2600);
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey) return;
-      const index = Number(event.key) - 1;
-      if (index >= 0 && index < navigation.length) {
-        event.preventDefault();
-        setView(navigation[index].id);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  useEffect(() => {
-    contentRef.current?.scrollTo({ top: 0 });
-    headingRef.current?.focus({ preventScroll: true });
-  }, [view]);
-
-  useEffect(() => {
-    if (clearPending) sawClearPending.current = true;
-  }, [clearPending]);
-
-  useEffect(() => {
-    // A historical acknowledgement from an earlier session is not a success
-    // notice for the current clear. Only a clear that was observed pending may
-    // produce a "Cleared" or "No published activity" notice.
-    if (
-      clearAckAt !== null &&
-      clearAckAt > lastClearAck.current &&
-      sawClearPending.current
-    ) {
-      showClearNotice("cleared");
-      sawClearPending.current = false;
-    } else if (
-      clearNoopAt !== null &&
-      clearNoopAt > lastClearNoop.current &&
-      sawClearPending.current
-    ) {
-      showClearNotice("empty");
-      sawClearPending.current = false;
-    }
-    if (clearAckAt !== null) lastClearAck.current = clearAckAt;
-    if (clearNoopAt !== null) lastClearNoop.current = clearNoopAt;
-  }, [clearAckAt, clearNoopAt, showClearNotice]);
-
-  useEffect(
-    () => () => {
-      if (clearNoticeTimer.current !== null) {
-        window.clearTimeout(clearNoticeTimer.current);
-        clearNoticeTimer.current = null;
-      }
-    },
-    [],
+  const statusPill = devPreview ? (
+    <StatusPill tone="warn" dot>
+      Browser simulation
+    </StatusPill>
+  ) : live ? (
+    paused ? (
+      <StatusPill tone="warn" dot>
+        Paused · Live armed
+      </StatusPill>
+    ) : state.connection.state === "ready" ? (
+      <StatusPill tone="accent" dot>
+        Live · Connected
+      </StatusPill>
+    ) : state.connection.state === "error" || state.connection.state === "backoff" ? (
+      <StatusPill tone="danger" dot>
+        Live · Needs attention
+      </StatusPill>
+    ) : (
+      <StatusPill tone="warn" dot>
+        Live · Connecting
+      </StatusPill>
+    )
+  ) : paused ? (
+    <StatusPill tone="warn" dot>
+      Paused · Preview only
+    </StatusPill>
+  ) : state.connection.state === "error" ? (
+    <StatusPill tone="danger" dot>
+      Preview needs attention
+    </StatusPill>
+  ) : state.environment.livePublicationAvailable ? (
+    <StatusPill tone="warn" dot>
+      Live capable · inactive
+    </StatusPill>
+  ) : (
+    <StatusPill tone="warn" dot>
+      Preview only · Offline
+    </StatusPill>
   );
 
   const requestClear = async () => {
     if (clearBusy) return;
     setClearNotice(null);
-    sawClearPending.current = true;
-    // The backend records the request timestamp; success is only derived from
-    // a matching acknowledgement or explicit no-op later.
-    await actions.clearActivity();
+    const clickedAt = Date.now();
+    resumeSupersededClear.current = false;
+    pendingUserClearAt.current = clickedAt;
+    activeClearRequestedAt.current = null;
+    const result = await actions.clearActivity();
+    if (!result && pendingUserClearAt.current === clickedAt) {
+      pendingUserClearAt.current = null;
+    }
   };
 
-  const openSettings = (tab?: SettingsTab) => {
-    if (tab) setSettingsTab(tab);
+  const resume = () => {
+    activeClearRequestedAt.current = null;
+    pendingUserClearAt.current = null;
+    resumeSupersededClear.current = true;
+    setClearNotice(null);
+    void actions.resume();
+  };
+
+  const openSettings = (group?: SettingsGroup) => {
+    if (group) setSettingsGroup(group);
     setView("settings");
   };
-
-  if (loading) {
-    return <LoadingShell />;
-  }
-
-  if (!state || loadError) {
-    return (
-      <div className="fatal-shell">
-        <div className="fatal-mark">
-          <Icon name="alert" size={22} />
-        </div>
-        <h1>SIGNAL could not reach its native runtime</h1>
-        <p>
-          {loadError ??
-            "The dashboard loaded without a dashboard state. Restart SIGNAL from the desktop app."}
-        </p>
-        <div className="fatal-actions">
-          <Button variant="primary" icon="refresh" onClick={() => void refresh()}>
-            Retry
-          </Button>
-        </div>
-        <p className="fatal-note">
-          In a browser preview, run <code>npm run dev</code>. The sample backend is development
-          only and never talks to Discord.
-        </p>
-      </div>
-    );
-  }
-
-  const paused = state.selection.mode === "paused";
-  const runningCount = state.detected.filter((app) => app.running).length;
-  const presenceCount = state.presence ? 1 : 0;
-  const statusLabel = paused
-    ? "Paused"
-    : state.selection.idle
-      ? "Idle"
-      : state.connection.state === "error"
-        ? "Error"
-        : state.connection.mode === "mock"
-          ? "Preview mode"
-          : state.connection.state === "ready"
-            ? "Connected"
-            : "Connecting";
-  const statusTone = paused
-    ? "is-warn"
-    : state.selection.idle
-      ? "is-idle"
-      : state.connection.state === "error"
-        ? "is-error"
-        : state.connection.mode === "mock"
-          ? "is-preview"
-          : state.connection.state === "ready"
-            ? "is-ready"
-            : "is-warn";
+  const openApplications = (profileId?: string) => {
+    if (profileId) setInspectId(profileId);
+    setView("applications");
+  };
 
   return (
-    <div className={`app-shell density-${state.config.appearance.density} motion-${state.config.appearance.motion}`}>
-      <a className="skip-link" href="#main-content">
-        Skip to content
+    <div
+      className={`app-shell density-${state.config.appearance.density} ${
+        state.config.appearance.motion === "reduced" ? "motion-reduced" : ""
+      } ${railCollapsed ? "is-rail-collapsed" : ""}`.trim()}
+    >
+      <a className="skip-link" href="#main-workspace">
+        Skip to workspace
       </a>
-      <aside className="rail" aria-label="SIGNAL">
-        <div className="brand">
-          <BrandMark size={32} className="brand-mark" />
-          <div className="brand-copy">
-            <span className="brand-name">SIGNAL</span>
-            <span className="brand-sub">Discord presence</span>
+
+      <aside className="nav-rail" aria-label="SIGNAL navigation">
+        <div className="rail-brand">
+          <div className="rail-brand-id">
+            <BrandMark size={26} className="rail-brand-mark" />
+            <div className="rail-brand-copy">
+              <span className="rail-brand-name">SIGNAL</span>
+              <span className="rail-brand-sub">v2.1.0</span>
+            </div>
           </div>
+          <button
+            type="button"
+            className="rail-collapse-btn"
+            aria-label={railCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={railCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setRailCollapsed((value) => !value)}
+          >
+            <Icon name="sidebar" size={14} />
+          </button>
         </div>
 
         <nav className="rail-nav" aria-label="Primary">
           {navigation.map((item) => {
+            const active = view === item.id;
             const count =
-              item.id === "overview" ? presenceCount : item.id === "agents" ? runningCount : 0;
+              item.id === "overview"
+                ? state.presence
+                  ? 1
+                  : 0
+                : item.id === "applications"
+                  ? ui.runningApps.length
+                  : 0;
             return (
               <button
                 key={item.id}
                 type="button"
-                className={`nav-btn ${view === item.id ? "is-active" : ""}`.trim()}
-                aria-current={view === item.id ? "page" : undefined}
-                onClick={() => setView(item.id)}
+                className={`rail-nav-btn ${active ? "is-active" : ""}`.trim()}
+                aria-current={active ? "page" : undefined}
                 title={`${item.label} (Alt+${item.shortcut})`}
+                onClick={() => setView(item.id)}
               >
-                <span className="nav-icon">
+                <span className="rail-nav-icon">
                   <Icon name={item.icon} size={16} />
                 </span>
-                <span className="nav-label">{item.label}</span>
+                <span className="rail-nav-label">{item.label}</span>
                 {count > 0 ? (
                   <span
-                    className={`nav-count ${item.id === "agents" ? "is-accent" : ""}`.trim()}
+                    className={`rail-nav-count ${item.id === "applications" ? "is-accent" : ""}`.trim()}
                     aria-hidden="true"
                   >
                     {count}
@@ -271,220 +373,267 @@ function Shell() {
         </nav>
 
         <div className="rail-spacer" />
-
-        <div className="rail-status" aria-label="Runtime status">
-          <div className="rail-status-line">
-            <span className={`status-dot ${statusTone}`} aria-hidden="true" />
-            <span className="rail-status-text">{statusLabel}</span>
-          </div>
-          <p className="rail-foot">v{state.environment.version}</p>
+        <div className="rail-footer">
+          <p className="rail-version rail-foot-label">v{state.environment.version}</p>
         </div>
       </aside>
 
-      <main className="main-pane" id="main-content" tabIndex={-1}>
-        <header className="page-head">
-          <div className="page-head-titles">
-            <h1 ref={headingRef} tabIndex={-1}>
-              {meta.title}
-            </h1>
-            <p>{meta.subtitle}</p>
-          </div>
-          <div className="page-head-actions">
-            <SaveIndicator status={saveStatus} error={saveError} />
-            {saveStatus !== "idle" ? <span className="page-head-divider" aria-hidden="true" /> : null}
-            <Button
-              variant={paused ? "primary" : "secondary"}
-              size="sm"
-              icon={paused ? "play" : "pause"}
-              className="presence-action"
-              ariaLabel={paused ? "Resume" : "Pause"}
-              title={paused ? "Resume presence" : "Pause presence"}
-              onClick={() => (paused ? void actions.resume() : void actions.pause())}
-            >
-              {paused ? "Resume" : "Pause"}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="clear"
-              onClick={() => void requestClear()}
-              disabled={clearBusy}
-              ariaBusy={clearBusy}
-              title="Clear SIGNAL's own Discord activity and pause publishing"
-            >
-              {clearLabel}
-            </Button>
-            <span className="sr-only" role="status">
-              {clearStatus}
-            </span>
+      <main className={`workspace view-${view}`} id="main-workspace" tabIndex={-1}>
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="topbar-title-wrap">
+              <h1 ref={headingRef} tabIndex={-1} className="topbar-title">
+                {meta.label}
+              </h1>
+              <p className="topbar-subtitle">{meta.subtitle}</p>
+            </div>
+
+            <div className="topbar-actions">
+              <SaveChip status={saveStatus} error={saveError} />
+              {statusPill}
+              <Button
+                variant={paused ? "primary" : "secondary"}
+                size="sm"
+                icon={paused ? "play" : "pause"}
+                onClick={paused ? resume : () => void actions.pause()}
+                title={paused ? "Resume presence" : "Pause presence"}
+              >
+                {paused ? "Resume" : "Pause"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="clear"
+                onClick={() => void requestClear()}
+                disabled={clearBusy}
+                ariaBusy={clearBusy}
+                title="Clear SIGNAL's own Discord activity and pause"
+              >
+                {clearLabel}
+              </Button>
+              <span className="sr-only" role="status">
+                {clearStatus}
+              </span>
+            </div>
           </div>
         </header>
 
-        {devPreview ? (
-          <div className="notice-banner dev-banner" role="status">
-            <span className="notice-dot" aria-hidden="true" />
-            <span className="notice-copy">
-              Development preview · sample data from the browser mock backend. Not Windows detection, not Discord.
-            </span>
-            {!state.config.discord.appId ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                trailingIcon="arrowRight"
-                onClick={() => openSettings("connection")}
-              >
-                Connect Discord
-              </Button>
+        <div className="workspace-scroll" ref={scrollRef}>
+          <div className="workspace-inner">
+            {devPreview ? (
+              <div className="sim-notice" role="note">
+                <Icon name="info" size={14} />
+                <span>
+                  Browser UI simulation — the sample backend is test-only. This is
+                  not Windows discovery and not Discord.
+                </span>
+              </div>
+            ) : null}
+
+            {state.configIssues.length > 0 ? (
+              <div className="inline-alert" role="status">
+                <span>
+                  {state.configIssues[0].message}
+                  {state.configIssues.length > 1
+                    ? ` · ${state.configIssues.length - 1} more note(s)`
+                    : ""}
+                </span>
+              </div>
+            ) : null}
+
+            {state.connection.state === "error" && state.connection.lastError ? (
+              <div className="inline-alert is-danger" role="alert">
+                <span>{state.connection.lastError}</span>
+              </div>
+            ) : null}
+
+            {view === "overview" ? (
+              <Overview
+                presence={state.presence}
+                connection={state.connection}
+                settings={ui.settings}
+                rules={ui.rules}
+                runningApps={ui.runningApps}
+                trace={ui.trace}
+                onSetMode={(mode) => void actions.setMode(mode)}
+                onPin={(id) => void actions.pin(id)}
+                onResume={resume}
+                onEditApp={(id) => openApplications(id)}
+                onConfigureRunning={(app) => {
+                  const rule = ui.addUniversalRule(app);
+                  setInspectId(rule.id);
+                  setView("applications");
+                }}
+                onOpenApplications={() => openApplications()}
+                onOpenSettings={openSettings}
+                onMuteObservedApp={(key) => void ui.muteObservedApp(key)}
+                onUnmuteObservedApp={(key) => void ui.unmuteObservedApp(key)}
+              />
+            ) : null}
+
+            {view === "applications" ? (
+              <Applications
+                connection={state.connection}
+                settings={ui.settings}
+                rules={ui.rules}
+                runningApps={ui.runningApps}
+                catalog={ui.catalog}
+                catalogScanning={ui.catalogScanning}
+                catalogPartial={ui.catalogRaw?.partial ?? false}
+                catalogError={ui.catalogError}
+                trace={ui.trace}
+                initialRuleId={inspectId}
+                onClearInitialRule={() => setInspectId(null)}
+                onToggleEnabled={ui.toggleRuleEnabled}
+                onSetAutomaticExclusion={async (key, excluded) =>
+                  Boolean(await actions.setAutomaticExclusion(key, excluded))
+                }
+                onSaveRule={(rule) => ui.saveRule(rule)}
+                onSaveNewRule={(rule) => ui.saveRule(rule)}
+                onResetRule={(id) => void ui.resetRule(id)}
+                onAddAppRule={(source) =>
+                  ui.addUniversalRule({ ...source, company: source.company || null })
+                }
+                onCreateCustomRule={ui.createCustomRule}
+                onDeleteRule={(id) => void ui.deleteRule(id)}
+                onPin={(id) => void actions.pin(id)}
+                onMuteObservedApp={(key) => void ui.muteObservedApp(key)}
+                onUnmuteObservedApp={(key) => void ui.unmuteObservedApp(key)}
+                onMoveProfilePriority={(id, direction) => void ui.moveRulePriority(id, direction)}
+                onRescanCatalog={() => void ui.rescanCatalog(true)}
+              />
+            ) : null}
+
+            {view === "settings" ? (
+              <Settings
+                group={settingsGroup}
+                settings={ui.settings}
+                rules={ui.rules}
+                amwinDetected={state.environment.amwinDetected}
+                onSelectGroup={setSettingsGroup}
+                onSetApprovedAppAutomation={async (enabled) =>
+                  Boolean(await actions.setApprovedAppAutomation(enabled))
+                }
+                onSetBackgroundPreview={async (preference, enabled) =>
+                  Boolean(await actions.setBackgroundPreview(preference, enabled))
+                }
+                onSetStartup={async (enabled) =>
+                  Boolean(await actions.setStartup(enabled))
+                }
+                onUpdateSettings={(mutate, toast) => {
+                  void ui.updateSettings(mutate, toast);
+                }}
+                onPin={(id) => void actions.pin(id)}
+                onActivateLive={() => void ui.activateLive()}
+                onGrantLiveConsent={() => void ui.grantConsent()}
+                onRevokeLiveConsent={() => void ui.revokeConsent()}
+                onOpenDiagnostics={() => setView("diagnostics")}
+                onQuit={() => {
+                  void commands.quit().then(() => {
+                    if (devPreview) notify("default", "Quit simulated in browser preview");
+                  }).catch(() => notify("warn", "Could not request SIGNAL to quit"));
+                }}
+                onNotify={(tone, message) => notify(tone, message)}
+              />
+            ) : null}
+
+            {view === "diagnostics" ? (
+              <Diagnostics
+                state={state}
+                settings={ui.settings}
+                rules={ui.rules}
+                runningApps={ui.runningApps}
+                logs={logs}
+                logsError={logsError}
+                amwinDetected={state.environment.amwinDetected}
+                onOpenAdvancedSettings={() => openSettings("advanced")}
+                onNotify={(tone, message) => notify(tone, message)}
+                onRefreshLogs={() => void loadLogs()}
+                onReconnect={() => void actions.reconnect()}
+              />
+            ) : null}
+
+            {view === "recap" ? (
+              <Recap onNotify={(tone, message) => notify(tone, message)} />
             ) : null}
           </div>
-        ) : state.connection.mode === "mock" ? (
-          <div className="notice-banner preview-banner" role="status">
-            <span className="notice-dot" aria-hidden="true" />
-            <span className="notice-copy">
-              Preview mode is on — your status is saved locally and not sent to Discord yet.
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              trailingIcon="arrowRight"
-              onClick={() => openSettings("connection")}
-            >
-              Connect Discord
-            </Button>
-          </div>
-        ) : null}
-
-        {state.connection.mode === "live" && state.connection.state !== "ready" ? (
-          <div
-            className={`notice-banner connection-banner ${
-              state.connection.state === "error" ? "is-bad" : ""
-            }`.trim()}
-            role="status"
-          >
-            <Icon name="alert" size={15} />
-            <span className="notice-copy">
-              {!state.config.discord.appId
-                ? "A Discord application ID is required before SIGNAL can publish."
-                : state.connection.lastError
-                  ? state.connection.lastError
-                  : "Discord is not connected. SIGNAL will keep retrying with a bounded backoff."}
-            </span>
-            {!state.config.discord.appId ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                trailingIcon="arrowRight"
-                onClick={() => openSettings("connection")}
-              >
-                Set up
-              </Button>
-            ) : (
-              <Button variant="ghost" size="sm" icon="refresh" onClick={() => void actions.reconnect()}>
-                Reconnect
-              </Button>
-            )}
-          </div>
-        ) : null}
-
-        {state.configIssues.length > 0 ? (
-          <div className="notice-banner config-banner" role="status">
-            <Icon name="alert" size={15} />
-            <span className="notice-copy">
-              {state.configIssues[0].message}
-              {state.configIssues.length > 1
-                ? ` · ${state.configIssues.length - 1} more note(s)`
-                : ""}
-            </span>
-          </div>
-        ) : null}
-
-        <div className="content-scroll" ref={contentRef}>
-          {view === "overview" ? (
-            <Overview
-              state={state}
-              actions={actions}
-              onOpenAgent={(id) => {
-                setSelectedAgentId(id);
-                setView("agents");
-              }}
-              onOpenSettings={openSettings}
-            />
-          ) : null}
-          {view === "agents" ? (
-            <Agents
-              state={state}
-              actions={actions}
-              initialSelectedId={selectedAgentId}
-            />
-          ) : null}
-          {view === "settings" ? (
-            <Settings
-              state={state}
-              actions={actions}
-              initialTab={settingsTab}
-            />
-          ) : null}
         </div>
       </main>
+
+      <ToastRegion toasts={toasts} />
+      <Onboarding
+        open={!state.config.experience.onboardingCompleted}
+        liveCapable={state.environment.livePublicationAvailable}
+        onDismiss={() => void actions.completeOnboarding()}
+        onOpenApplications={() => {
+          void actions.completeOnboarding();
+          setView("applications");
+        }}
+      />
     </div>
   );
 }
 
-function SaveIndicator({ status, error }: { status: SaveStatus; error: string | null }) {
-  if (status === "idle") {
-    return <span className="save-indicator is-idle" aria-hidden="true" />;
-  }
-  const label =
-    status === "saving" ? "Saving…" : status === "saved" ? "Saved" : "Save failed";
+type UiToastTone = "default" | "accent" | "warn" | "danger";
+
+function SaveChip({ status, error }: { status: SaveStatus; error: string | null }) {
+  if (status === "idle") return null;
   return (
     <span
-      className={`save-indicator save-${status}`}
+      className={`save-chip ${status === "error" ? "is-error" : ""}`.trim()}
       role="status"
       title={status === "error" && error ? error : undefined}
     >
-      {status === "saved" ? <Icon name="check" size={13} /> : null}
-      {status === "error" ? <Icon name="alert" size={13} /> : null}
-      <span>{label}</span>
+      {status === "saved" ? <Icon name="check" size={12} /> : null}
+      {status === "error" ? <Icon name="alert" size={12} /> : null}
+      <span>{status === "saving" ? "Saving…" : status === "saved" ? "Saved" : "Save failed"}</span>
     </span>
   );
 }
 
 function LoadingShell() {
   return (
-    <div className="app-shell density-compact motion-system">
-      <aside className="rail" aria-hidden="true">
-        <div className="brand">
-          <BrandMark size={32} className="brand-mark" />
-          <div className="brand-copy">
-            <span className="brand-name">SIGNAL</span>
-            <span className="brand-sub">Discord presence</span>
+    <div className="app-shell density-compact">
+      <aside className="nav-rail" aria-hidden="true">
+        <div className="rail-brand">
+          <BrandMark size={26} />
+          <div className="rail-brand-copy">
+            <span className="rail-brand-name">SIGNAL</span>
+            <span className="rail-brand-sub">v2.1.0</span>
           </div>
-        </div>
-        <div className="skeleton-nav">
-          {[0, 1, 2].map((item) => (
-            <span key={item} className="skeleton skeleton-line" />
-          ))}
         </div>
       </aside>
-      <main className="main-pane" aria-busy="true">
-        <span className="sr-only" role="status">
-          Loading SIGNAL
-        </span>
-        <header className="page-head">
-          <div className="page-head-titles">
-            <h1>Starting locally</h1>
-            <p>Connecting the dashboard to the native engine…</p>
+      <main className="workspace view-overview" aria-busy="true">
+        <header className="topbar">
+          <div className="topbar-inner">
+            <h1 className="topbar-title">Starting locally</h1>
           </div>
         </header>
-        <div className="content-scroll">
-          <div className="loading-grid">
-            <div className="skeleton skeleton-hero" />
-            {[0, 1, 2].map((item) => (
-              <div key={item} className="skeleton skeleton-row" />
-            ))}
+        <div className="workspace-scroll">
+          <div className="workspace-inner">
+            <div className="panel">
+              <div className="skeleton-block" style={{ width: "48%" }} />
+              <div className="skeleton-block skeleton-hero" />
+              <p className="panel-desc">Connecting the dashboard to the native engine…</p>
+            </div>
           </div>
         </div>
       </main>
+    </div>
+  );
+}
+
+function FatalShell({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+  return (
+    <div className="fatal-shell">
+      <div className="panel fatal-panel">
+        <StatusPill tone="danger">Native runtime unavailable</StatusPill>
+        <h1>SIGNAL could not reach its native runtime</h1>
+        <p>{error ?? "The dashboard loaded without a dashboard state."}</p>
+        <Button variant="primary" size="sm" icon="refresh" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
     </div>
   );
 }

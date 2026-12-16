@@ -13,6 +13,7 @@ export default defineConfig({
       "integrations/**",
       "node_modules/**",
       "dist/**",
+      "target/**",
       "test-results/**",
     ],
   },

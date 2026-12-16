@@ -5,8 +5,9 @@ import {
   getDashboardState,
   isDevPreview,
   subscribeState,
+  type UniversalAppDraft,
 } from "../lib/bridge";
-import type { Config, DashboardState, SelectionMode } from "../lib/types";
+import type { BackgroundPreviewPreference, Config, DashboardState, SelectionMode } from "../lib/types";
 import { useToast } from "../components/ui";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
@@ -115,6 +116,24 @@ export function useSignal() {
     [execute],
   );
 
+  const setApprovedAppAutomation = useCallback(
+    (enabled: boolean) =>
+      execute("automation", () => commands.setApprovedAppAutomation(enabled)),
+    [execute],
+  );
+
+  const setBackgroundPreview = useCallback(
+    (preference: BackgroundPreviewPreference, enabled: boolean) =>
+      execute("background-preview", () => commands.setBackgroundPreview(preference, enabled)),
+    [execute],
+  );
+
+  const setAutomaticExclusion = useCallback(
+    (key: string, excluded: boolean) =>
+      execute("automation-exclusion", () => commands.setAutomaticExclusion(key, excluded)),
+    [execute],
+  );
+
   const pin = useCallback(
     (profileId: string | null) =>
       execute("pin", () => commands.pinProfile(profileId), {
@@ -135,6 +154,22 @@ export function useSignal() {
     [execute],
   );
 
+  const moveProfilePriority = useCallback(
+    (profileId: string, direction: "up" | "down") =>
+      execute("priority-move", () => commands.moveProfilePriority(profileId, direction)),
+    [execute],
+  );
+
+  const muteObservedApp = useCallback(
+    (key: string) => execute("mute-app", () => commands.muteObservedApp(key)),
+    [execute],
+  );
+
+  const unmuteObservedApp = useCallback(
+    (key: string) => execute("unmute-app", () => commands.unmuteObservedApp(key)),
+    [execute],
+  );
+
   const saveCustom = useCallback(
     (profile: Record<string, unknown>, editing: boolean) =>
       execute("custom", () => commands.upsertCustomProfile(profile), {
@@ -148,6 +183,27 @@ export function useSignal() {
       execute("delete", () => commands.deleteCustomProfile(profileId), {
         success: "Profile removed",
       }),
+    [execute],
+  );
+
+  const saveUniversal = useCallback(
+    (app: UniversalAppDraft, editing: boolean) =>
+      execute("universal", () => commands.upsertUniversalApp(app), {
+        success: editing ? "Application updated" : "Application added",
+      }),
+    [execute],
+  );
+
+  const deleteUniversal = useCallback(
+    (key: string) =>
+      execute("universal-delete", () => commands.deleteUniversalApp(key), {
+        success: "Application removed",
+      }),
+    [execute],
+  );
+
+  const completeOnboarding = useCallback(
+    () => execute("onboarding", () => commands.completeOnboarding(), { quiet: true }),
     [execute],
   );
 
@@ -187,6 +243,30 @@ export function useSignal() {
     [execute],
   );
 
+  const activateLive = useCallback(
+    () =>
+      execute("live", () => commands.activateLivePublication(), {
+        success: "Live publication armed for this session",
+      }),
+    [execute],
+  );
+
+  const grantLiveConsent = useCallback(
+    () =>
+      execute("live-consent", () => commands.grantLiveConsent(), {
+        success: "Automatic-connection consent granted",
+      }),
+    [execute],
+  );
+
+  const revokeLiveConsent = useCallback(
+    () =>
+      execute("live-consent", () => commands.revokeLiveConsent(), {
+        success: "Automatic-connection consent revoked",
+      }),
+    [execute],
+  );
+
   const openPortal = useCallback(async () => {
     try {
       await commands.openDiscordPortal();
@@ -222,18 +302,30 @@ export function useSignal() {
     actions: {
       execute,
       saveConfig,
+      setApprovedAppAutomation,
+      setBackgroundPreview,
+      setAutomaticExclusion,
       setMode,
       pin,
       setEnabled,
       setPriority,
+      moveProfilePriority,
+      muteObservedApp,
+      unmuteObservedApp,
       saveCustom,
       deleteCustom,
+      saveUniversal,
+      deleteUniversal,
+      completeOnboarding,
       setBridge,
       setStartup,
       pause,
       resume,
       clearActivity,
       reconnect,
+      activateLive,
+      grantLiveConsent,
+      revokeLiveConsent,
       openPortal,
       openBridgeFolder,
       openLogFolder,

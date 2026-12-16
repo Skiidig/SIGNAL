@@ -4,7 +4,20 @@
 
 **Your digital presence, unified.**
 
-SIGNAL is a lightweight, local-first Windows companion for Discord Rich Presence. Its Relay symbol marks the dashboard, tray and neutral presence artwork. SIGNAL detects running coding agents and desktop apps, then shares one selected activity when Live Discord is enabled. Choose foreground, coding-agent, priority or pinned selection. Preview the outgoing activity and use **Pause** or **Clear** from Overview to withhold SIGNAL's activity.
+SIGNAL is a local-first Windows desktop utility that detects running applications and AI
+coding agents and publishes one selected, configurable Discord Rich Presence activity.
+No cloud account. No telemetry. No tokens.
+
+## What it does
+
+- Detects running desktop apps and coding agents with low-overhead Windows process and
+  foreground-window observation.
+- Selects exactly one activity (foreground, active agent, priority, or pinned) behind
+  debounce/hysteresis so presence does not flicker.
+- Publishes through Discord Desktop's local IPC pipe only, after explicit live arming.
+  Preview/mock mode never contacts Discord.
+- Tracks an offline local activity recap (today / last 7 days, per app) entirely on disk.
+- Supports user-defined application profiles and owner-approved universal apps.
 
 ## Supported applications
 
@@ -13,31 +26,114 @@ SIGNAL is a lightweight, local-first Windows companion for Discord Rich Presence
 | AI coding tools | OpenCode, Codex Desktop, Codex CLI, Google Antigravity, Command Code, Hermes Agent, DeepSeek Harness, Claude Code and Orca |
 | Desktop apps | Visual Studio Code, Blender, Figma, GitHub Desktop and Comet |
 
-Add other apps under **Agents → Add agent** using the executable name. Built-in profiles primarily use process detection and session timing (L1). A supported, user-installed metadata bridge can report model, reasoning and coarse task state when the agent exposes those fields. Availability depends on the installed application and its supported integration surface.
+Baseline detection is process/session based (L1). Richer metadata (model, reasoning, task
+state) is published only when a supported, user-installed bridge reports it and the matching
+privacy toggles allow it. See the [integration matrix](docs/INTEGRATION-MATRIX.md) for
+verified capability levels and limits.
 
-## Run from source
+## Architecture
 
-Use Windows 11 x64 with Microsoft Edge WebView2, Node.js 22.12 or later, Rust 1.92 or later with the Windows MSVC toolchain, and Microsoft C++ Build Tools with the Desktop C++ workload.
+- **Tauri 2 + Rust backend** (`src-tauri`): process discovery, foreground tracking, session
+  tracking, arbitration, privacy/redaction, Discord IPC transport, config persistence,
+  tray/lifecycle, and diagnostics. Windows-specific APIs are isolated under
+  `src-tauri/src/platform/windows/`.
+- **`signal-core` crate**: pure domain logic — config schema/validation, registry,
+  arbitration, presence building, privacy, and the recap store types. No I/O, no Tauri.
+- **React + TypeScript frontend** (`src`): dashboard, Applications, Recap, Settings, and
+  Diagnostics views. The frontend never talks to Discord IPC directly; every command is
+  validated by the backend before it can touch state or disk.
+
+Adapters never publish directly. The engine owns the single authoritative activity.
+
+## Privacy guarantees
+
+- **Zero telemetry, zero cloud dependency.** All processing and storage are local.
+- **No credential handling.** SIGNAL uses only the public Discord Application ID. Never a
+  user token, bot token, client secret, password, self-bots, or client injection.
+- **No content collection.** SIGNAL does not read window titles, command lines, file paths,
+  file contents, prompts, transcripts, terminal output, browser content, or keystrokes.
+  The recap store contains only app ID, display label, local date, and active seconds.
+- **Publication is opt-in.** Saving settings never arms live mode; a session must be armed
+  explicitly, and unattended reconnect additionally requires durable consent, the publisher
+  lease, and no competing publisher.
+- **Redacted by default.** Payload text is sanitized (paths hidden), logs are bounded and
+  redacted, and Pause/Clear withhold SIGNAL's own activity at any time. Detection of the
+  separate AMWin-RP client is process-name only; SIGNAL never terminates, reconfigures, or
+  clears another publisher.
+
+Details: [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Architecture](docs/ARCHITECTURE.md)
+
+## Storage and CLI
+
+Default storage (LocalAppData):
+
+```text
+%LOCALAPPDATA%\SIGNAL\
+  profiles\profile-<id>\   config\  data\  logs\  bridge\  webview\
+  runs\run-<id>\           disposable runs
+```
+
+| Invocation | Behavior |
+| --- | --- |
+| `signal-v21.exe` | Default production profile (`daily`) in LocalAppData |
+| `--profile <id>` | Reusable profile `<id>` in LocalAppData |
+| `--preview-profile <id>` | Backward-compatible alias for `--profile` |
+| `--portable` | Profiles beside the executable: `<exe_dir>\data\profiles` |
+| `--isolation-report` | Read-only storage/transport report (`data_root_mode`, paths, kernel names); creates nothing |
+| `SIGNAL_V21_DATA_ROOT=<...>\runs\run-<id>` | Disposable run root (tests/benchmarks) |
+
+Conflicts are rejected, never guessed: `--portable` with `SIGNAL_V21_DATA_ROOT`, or an
+explicit profile with `SIGNAL_V21_DATA_ROOT`.
+
+## Build from source
+
+Requirements: Windows 11 x64, Node.js 22.12+, Rust 1.92+ (MSVC toolchain), Microsoft C++
+Build Tools (Desktop C++ workload), and the Microsoft Edge WebView2 runtime.
 
 ```powershell
 npm ci
-npm run tauri dev
+npm run build
+npm test
+cargo test -p signal-core
+cargo test -p signal --lib --features live-discord -- --test-threads=1
 ```
 
-SIGNAL starts in **Preview mode**. To share activity, create your own Discord application and enter its **Application ID** under **Settings → Connection → Public App ID**. Click **Save App ID**, select **Live Discord**, and enable activity sharing in Discord Desktop. See the [Discord setup guide](docs/DISCORD-SETUP.md) for details and optional artwork.
+No-bundle binary (used by `scripts/deploy-daily.ps1`; locked/offline):
 
-## Privacy and local processing
+```powershell
+npm run tauri -- build --no-bundle --features live-discord -- --locked --offline
+```
 
-The Rust backend tracks Windows processes, selects activity and validates outgoing fields. React renders the dashboard in Tauri's WebView2 window. In Live Discord mode, SIGNAL passes the selected activity to Discord Desktop over a local named pipe. Configuration, bounded redacted logs and optional bridge reports stay on disk. SIGNAL uses no telemetry or Discord credentials and collects no prompts, transcripts or project paths for presence. Preview mode sends no activity. See [Privacy](PRIVACY.md), [Architecture](docs/ARCHITECTURE.md) and [Security](docs/SECURITY.md).
+Per-user NSIS installer build:
 
-## Current limitations
+```powershell
+npm run tauri -- build --features live-discord -- --locked --offline
+```
 
-- The target is Windows 11 x64. ARM64 runtime support is unverified.
-- Discord may fall back to the registered application name when it ignores the dynamic title. Multi-client arbitration is undocumented. SIGNAL can pause when it recognizes another Discord Rich Presence client and clears only its own activity.
-- This repository contains source code and neutral Relay artwork. Build locally using the instructions above.
+Artifacts are unsigned unless you configure signing yourself. Do not use a plain
+`cargo build --release`: without Tauri's custom-protocol feature the window would try to
+load `localhost:1420` instead of the embedded frontend.
 
-## Stack and tests
+## Configure live Discord
 
-SIGNAL uses Tauri 2, Rust, native Windows APIs, React, TypeScript, Vite and CSS. Run `npm run verify` for the frontend build and tests. After the frontend build, run `cargo test --workspace --locked` for the Rust tests. Run `npm run test:e2e` with Microsoft Edge installed for browser coverage.
+1. Create a Discord application in the Developer Portal and save only its **public
+   Application ID** in SIGNAL Settings. Never paste a token or secret anywhere.
+2. Configure per-profile IDs/artwork if you want distinct identities.
+3. Preview the exact outgoing activity, then arm live publication for the session.
+   Grant durable consent only if you want eligible relaunches to reconnect automatically.
 
-SIGNAL is licensed under the [MIT License](LICENSE). Bundled fonts and dependencies retain their respective licenses. See [third-party notices](THIRD-PARTY-NOTICES.md).
+Step-by-step: [Discord setup guide](docs/DISCORD-SETUP.md) ·
+[Install guide](docs/release/INSTALL.md)
+
+## Limitations
+
+- Windows ARM64 is source-targeted but not runtime-verified on hardware.
+- Discord's multi-client arbitration and dynamic activity titles are undocumented; SIGNAL
+  guarantees only its own activity and can yield while AMWin-RP is running.
+- Installed metadata bridges are user-installed and opt-in; SIGNAL ships L1 detection and
+  never fabricates model, project, reasoning, or session metadata.
+- The tray/idle/recap behaviors only act while SIGNAL is running; closing to the tray keeps
+  monitoring active until Quit.
+
+See [third-party notices](THIRD-PARTY-NOTICES.md) for dependency licenses. SIGNAL itself
+has no public source license.

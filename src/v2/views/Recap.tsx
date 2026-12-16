@@ -1,0 +1,227 @@
+// Local Activity Recap: 100% offline totals from the native recap store.
+// Only app IDs, display labels, local dates and active seconds reach this
+// view — no window titles, paths or project names exist in the data.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ActivityRecapView } from "../../lib/types";
+import { commands, errorMessage } from "../../lib/bridge";
+import { Button, Segmented } from "../Primitives";
+
+type Period = "today" | "last7";
+type NotifyTone = "default" | "accent" | "warn" | "danger";
+
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours < 48) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ${hours % 24}h`;
+}
+
+function weekdayLabel(date: string): string {
+  const [year, month, day] = date.split("-").map(Number);
+  if (!year || !month || !day) return date;
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
+    weekday: "short",
+  });
+}
+
+export function Recap({
+  onNotify,
+}: {
+  onNotify: (tone: NotifyTone, message: string) => void;
+}) {
+  const [data, setData] = useState<ActivityRecapView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [period, setPeriod] = useState<Period>("last7");
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await commands.getActivityRecap());
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const total = period === "today" ? (data?.todaySeconds ?? 0) : (data?.last7Seconds ?? 0);
+  const apps = period === "today" ? (data?.appsToday ?? []) : (data?.appsLast7 ?? []);
+  const maxApp = useMemo(() => apps.reduce((max, app) => Math.max(max, app.seconds), 0), [apps]);
+  const maxDay = useMemo(
+    () => (data?.days ?? []).reduce((max, day) => Math.max(max, day.seconds), 0),
+    [data],
+  );
+  const isEmpty = !data || data.last7Seconds === 0;
+
+  const clearRecap = async () => {
+    setClearing(true);
+    try {
+      const view = await commands.clearActivityRecap();
+      setData(view);
+      setConfirmingClear(false);
+      onNotify("accent", "Local recap cleared");
+    } catch (cause) {
+      onNotify("warn", errorMessage(cause));
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <div className="recap-layout">
+      <section className="panel recap-panel" aria-label="Local activity recap">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Local activity recap</h2>
+            <p className="panel-desc">
+              Active time per application, stored only on this device. Last 7 days are retained
+              here; history is pruned after 90 days.
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="refresh"
+            onClick={() => void load()}
+            disabled={loading}
+            ariaBusy={loading}
+          >
+            {loading ? "Reading…" : "Refresh"}
+          </Button>
+        </div>
+
+        {error ? (
+          <div className="inline-alert is-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        ) : null}
+
+        <div className="recap-controls">
+          <Segmented<Period>
+            label="Recap period"
+            value={period}
+            options={[
+              { value: "today", label: "Today" },
+              { value: "last7", label: "Last 7 days" },
+            ]}
+            onChange={(next) => {
+              setPeriod(next);
+              setConfirmingClear(false);
+            }}
+          />
+          <div className="recap-total" aria-label={`${period === "today" ? "Today" : "Last 7 days"} total`}>
+            <span className="recap-total-value tabular">{formatDuration(total)}</span>
+            <span className="recap-total-label">
+              {period === "today" ? "tracked today" : "tracked in the last 7 days"}
+            </span>
+          </div>
+        </div>
+
+        {loading && !data ? (
+          <p className="field-hint" role="status">
+            Reading local recap…
+          </p>
+        ) : isEmpty ? (
+          <div className="recap-empty" role="status">
+            <p>No tracked activity yet.</p>
+            <p className="field-hint">
+              Time appears here while SIGNAL is actively tracking a selected application. Paused,
+              idle and suspended time is not counted.
+            </p>
+          </div>
+        ) : (
+          <>
+            <h3 className="recap-section-title">By application</h3>
+            {apps.length === 0 ? (
+              <p className="field-hint">No tracked applications for this period.</p>
+            ) : (
+              <ul className="recap-rows" aria-label="Active time by application">
+                {apps.map((app) => (
+                  <li key={app.appId} className="recap-row">
+                    <span className="recap-row-label">{app.label}</span>
+                    <span className="recap-bar" aria-hidden="true">
+                      <span
+                        className="recap-bar-fill"
+                        style={{ width: `${maxApp > 0 ? (app.seconds / maxApp) * 100 : 0}%` }}
+                      />
+                    </span>
+                    <span className="recap-row-value tabular">{formatDuration(app.seconds)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <h3 className="recap-section-title">Daily breakdown</h3>
+            <ul className="recap-rows" aria-label="Active time by day, last 7 days">
+              {(data?.days ?? []).map((day, index, days) => (
+                <li key={day.date} className="recap-row">
+                  <span className="recap-row-label">
+                    {index === days.length - 1 ? "Today" : weekdayLabel(day.date)}
+                    <span className="recap-row-date mono">{day.date}</span>
+                  </span>
+                  <span className="recap-bar" aria-hidden="true">
+                    <span
+                      className="recap-bar-fill"
+                      style={{ width: `${maxDay > 0 ? (day.seconds / maxDay) * 100 : 0}%` }}
+                    />
+                  </span>
+                  <span className="recap-row-value tabular">{formatDuration(day.seconds)}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        <div className="recap-clear">
+          {confirmingClear ? (
+            <div className="recap-clear-confirm" role="alertdialog" aria-label="Confirm clearing local recap">
+              <span>Clear all local recap history? This cannot be undone.</span>
+              <Button
+                variant="danger"
+                size="sm"
+                icon="trash"
+                onClick={() => void clearRecap()}
+                disabled={clearing}
+                ariaBusy={clearing}
+              >
+                {clearing ? "Clearing…" : "Clear all recap history"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmingClear(false)}
+                disabled={clearing}
+              >
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="trash"
+              onClick={() => setConfirmingClear(true)}
+              disabled={isEmpty || clearing}
+            >
+              Clear local recap
+            </Button>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

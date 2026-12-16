@@ -1,7 +1,13 @@
 #[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../src/config_store.rs"]
 mod config_store;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/preview_profile.rs"]
+mod preview_profile;
+#[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../src/platform/windows/startup.rs"]
 mod startup;
 
@@ -16,19 +22,26 @@ fn main() {
         Ok("github-hosted")
     );
     assert_eq!(env::var("RUNNER_ARCH").as_deref(), Ok("X64"));
-    let config_file = PathBuf::from(env::var_os("APPDATA").expect("runner roaming app data"))
+    let config_file = PathBuf::from(env::var_os("LOCALAPPDATA").expect("runner local app data"))
         .join("SIGNAL")
+        .join("profiles")
+        .join("profile-daily")
+        .join("config")
         .join("config.json");
 
     match env::args().nth(1).as_deref() {
         Some("enable") => {
-            assert!(!startup::is_registered());
-            startup::apply(true).expect("register startup in the runner");
-            assert!(startup::is_registered());
+            assert!(!startup::is_registered(Some("daily")));
+            let mut adapter =
+                startup::WindowsStartup::for_profile("daily").expect("startup adapter");
+            startup::reconcile(&mut adapter, true).expect("register startup in the runner");
+            assert!(startup::is_registered(Some("daily")));
         }
         Some("disable") => {
-            startup::apply(false).expect("remove startup in the runner");
-            assert!(!startup::is_registered());
+            let mut adapter =
+                startup::WindowsStartup::for_profile("daily").expect("startup adapter");
+            startup::reconcile(&mut adapter, false).expect("remove startup in the runner");
+            assert!(!startup::is_registered(Some("daily")));
         }
         Some("seed") => {
             let mut config = Config::default();

@@ -986,7 +986,7 @@ export function Agents({
   );
 }
 
-function CustomProfileDialog({
+export function CustomProfileDialog({
   open,
   initial,
   onClose,

@@ -30,7 +30,7 @@ pub struct AppTransport {
 impl AppTransport {
     pub fn new(mode: TransportMode, telemetry: Arc<Mutex<TransportTelemetry>>) -> Self {
         Self {
-            mode,
+            mode: signal_core::capabilities::effective_transport(mode),
             mock: MockTransport::new(),
             live: None,
             telemetry,
@@ -38,6 +38,7 @@ impl AppTransport {
     }
 
     pub fn set_mode(&mut self, mode: TransportMode, now_ms: i64) -> bool {
+        let mode = signal_core::capabilities::effective_transport(mode);
         if self.mode == mode {
             return false;
         }
@@ -158,5 +159,46 @@ impl DiscordTransport for AppTransport {
 
     fn is_simulated(&self) -> bool {
         self.mode == TransportMode::Mock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(feature = "live-discord"))]
+    #[test]
+    fn offline_build_clamps_a_live_request_to_the_mock_transport() {
+        use crate::platform::pipe::SPY_PIPE_OPENS;
+
+        SPY_PIPE_OPENS.set(Some(0));
+        let telemetry = Arc::new(Mutex::new(TransportTelemetry::default()));
+        let mut transport = AppTransport::new(TransportMode::Live, telemetry.clone());
+        assert!(transport.is_simulated());
+        assert!(!transport.set_mode(TransportMode::Live, 1));
+        assert!(transport.is_simulated());
+        assert!(transport.connect("000000000000000000", 1).is_ok());
+        assert!(transport.send_activity(1, None, 2).is_ok());
+        transport.shutdown(3);
+        assert!(transport.connect("000000000000000000", 4).is_ok());
+        assert!(transport.poll(5).is_ok());
+        transport.shutdown(6);
+        assert_eq!(SPY_PIPE_OPENS.replace(None), Some(0));
+        let telemetry = telemetry.lock().unwrap();
+        assert_eq!(telemetry.mock_connects, 2);
+        assert_eq!(telemetry.mock_sends, 1);
+        assert_eq!(telemetry.live_connects, 0);
+    }
+
+    #[cfg(feature = "live-discord")]
+    #[test]
+    fn live_feature_keeps_construction_offline_until_connect() {
+        let telemetry = Arc::new(Mutex::new(TransportTelemetry::default()));
+        let mut transport = AppTransport::new(TransportMode::Live, telemetry.clone());
+        assert!(!transport.is_simulated());
+        // Construction must not open a pipe.
+        assert_eq!(telemetry.lock().unwrap().live_connects, 0);
+        assert_eq!(telemetry.lock().unwrap().mock_connects, 0);
+        transport.shutdown(1);
     }
 }

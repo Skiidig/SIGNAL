@@ -15,7 +15,7 @@ Date: 3 December 2026; publication scope updated 4 December 2026. Scope: the loc
 - No Discord user tokens, bot tokens, passwords, client secrets, or credential extraction.
 - No self-bots, client injection/modding, memory reads, or Discord `leveldb` reads.
 - No reading of AI prompts, responses, transcripts, terminal output, browser content, keystrokes, or authentication files.
-- Never start, stop, reconfigure, or clear activity from other Discord Rich Presence clients.
+- No starting, stopping, reconfiguring, or clearing AMWin-RP.
 - No remote telemetry, analytics, crash reporting, or AI summarization.
 - No broad filesystem, shell, HTTP, or process-spawning permission exposed to the WebView.
 - No auto-installation of hooks, plugins, or startup entries.
@@ -37,13 +37,13 @@ Date: 3 December 2026; publication scope updated 4 December 2026. Scope: the loc
 
 ### Explicitly never collected
 
-Window titles, command lines, working directories, repository names, project names, prompts, responses, transcripts, tool arguments, tool output, environment variables, Discord tokens, configuration or credentials of other Discord Rich Presence clients, browser content, keystrokes.
+Window titles, command lines, working directories, repository names, project names, prompts, responses, transcripts, tool arguments, tool output, environment variables, Discord tokens, AMWin configuration/credentials, browser content, keystrokes.
 
 ## 4. Trust boundaries and threat model
 
 | Threat | Impact | Mitigation | Residual |
 |---|---|---|---|
-| Malicious local process squats `discord-ipc-N` | Activity disclosure, fake READY, memory abuse | Connect with SQOS identification; resolve pipe server PID; require a known Discord executable name under a versioned `app-*` install; bound frames and deadlines | No Authenticode check in the hot path; a same-user process in a fake Discord-shaped path could still pass |
+| Malicious local process squats `discord-ipc-N` | Activity disclosure, fake READY, memory abuse | Connect with SQOS identification; resolve pipe server PID; require a known Discord executable basename; bound frames and deadlines | No Authenticode check in the hot path; a same-user process named as a Discord client executable could still pass |
 | Fake/malformed Discord frames | Crash, desync, OOM | 64 KiB frame cap, length validation, UTF-8/JSON errors close and back off, timeouts, unknown opcodes ignored | — |
 | Discord rate limits | Failed updates, connection throttling | Sliding 5/20 s gate, 4 s minimum gap, latest-wins coalescing, 2 connections/min/app budget, bounded backoff | Limits for RPC are partly undocumented (5/20 s is Game SDK text) |
 | Rogue client uses SIGNAL's public app ID | Brand spoofing | App IDs are public; no secret exists | Unpreventable by design; documented |
@@ -54,14 +54,14 @@ Window titles, command lines, working directories, repository names, project nam
 | Log leakage | Local privacy breach | No activity text/paths/tokens logged; redaction; 500-char line cap; 1 MB rotation; 200-entry memory default | OS/file ACLs are the final control |
 | Tauri permission abuse | Local filesystem/shell access | Only `core:event:default`; no fs/shell/http plugins; commands are a fixed typed list; CSP blocks remote script/connect | WebView2 itself remains a large attack surface |
 | Startup hijack | Persistence without consent | One HKCU Run value, explicit toggle, default off; no other keys touched | Owner can enable it knowingly |
-| Interference with another Discord Rich Presence client | Incorrect activity visibility | No process termination/configuration/ID access; detection only; pause/yield and emergency pause | Discord's multi-client arbitration is undocumented |
+| AMWin-RP interference | Broken music presence | No process termination/configuration/ID access; detection only; pause/yield and emergency pause | Discord's multi-client arbitration is undocumented |
 | Privilege escalation | System compromise | Medium-integrity process; no elevation, service, driver, or admin API | — |
 
 ## 5. Discord IPC controls
 
 - **Pipe names:** `\\.\pipe\discord-ipc-{0..9}`.
 - **Client security:** `CreateFileW` with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` prevents server impersonation.
-- **Server verification:** `GetNamedPipeServerProcessId` → `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `QueryFullProcessImageNameW`; accepted names are `Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`, `DiscordDevelopment.exe` under a matching `\app-*` install path.
+- **Server verification:** `GetNamedPipeServerProcessId` → `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `QueryFullProcessImageNameW`; accepted executable basenames are `Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`, `DiscordDevelopment.exe` in any install layout (Squirrel `app-*`, Phoenix `phoenix-*`, or unversioned/custom directories).
 - **Framing:** header and payload bounded; no unbounded wire allocation; 64 KiB cap is stricter than the 256 KiB protocol allowance.
 - **Lifecycle:** handshake must produce READY before any activity; CLOSE 4000/4004/4005 is fatal; PING is answered with PONG; a protocol CLOSE or physical peer failure is reported as `Closed` even if the handle remains open.
 - **Overlapped I/O lifetime:** every `ReadFile`/`WriteFile` is owned by a heap operation containing a boxed `OVERLAPPED`, an owned buffer, a per-operation event and the pipe handle. A deadline expiry calls `CancelIoEx` with the exact `OVERLAPPED`, then waits a bounded grace for `GetOverlappedResult`; if completion is still unresolved, all of that ownership transfers to a capped reaper thread that waits for the event before closing or freeing. No stack or borrowed buffer is released on a timeout, and a cancelled connection is never reused.
@@ -114,13 +114,13 @@ Dev adds only `http://localhost:1420` / `ws://localhost:1420` for Vite HMR. Ther
 - In-memory buffer 50–1000 entries; file rotates at 1 MB with one `.1` backup.
 - Diagnostics UI exposes the redacted buffer and a fixed log-folder action; clipboard copy is user-initiated.
 
-## 9. Compatibility with other Discord Rich Presence clients
+## 9. AMWin-RP compatibility rules
 
-- Recognize supported clients by process name. Leave their command lines, configuration, credentials and UI Automation output untouched.
-- Use SIGNAL configuration and artwork for publication.
-- Clear only activity published by SIGNAL.
+- Detect only the process name; do not inspect its command line, config, credentials, or UI Automation output.
+- Never reuse its application ID/assets/code (GPL-3.0 research-only).
+- Never send a CLEAR intended for it; JOIN/CLEAR are application-scoped in SIGNAL's design.
 - Never restart Discord automatically.
-- Optional auto-pause when a supported client is running. Emergency pause remains available independently.
+- Optional auto-pause while AMWin-RP is running, plus emergency pause.
 - Simultaneous visibility/priority remains **unverified**; the UI says so.
 
 ## 10. Dependency and build review
@@ -128,21 +128,23 @@ Dev adds only `http://localhost:1420` / `ws://localhost:1420` for Vite HMR. Ther
 - Direct frontend dependencies: React, React DOM, Tauri API; dev-only test/build tools.
 - Direct Rust dependencies are Tauri, serde, serde_json, `windows` and the local `signal-core`. Tauri uses PNG support for embedded application and tray assets.
 - No unreviewed third-party Discord RPC crate, IPC crate, telemetry SDK, or AI SDK.
-- Windows builds use the MSVC linker.
+- `npm audit`/`cargo audit` were not run in this offline pass; treat as an owner follow-up before distribution.
+- Release builds use the MSVC linker. A temporary GNU toolchain was used during preflight before the owner installed C++ Build Tools; no GNU override remains in project configuration.
 - Installers are unsigned. No code-signing claim is made.
 
 ## 11. Residual risks and open items
 
-1. **Discord compatibility depends on the client.** Preview mode is available without a Discord Application ID.
-2. **Coexistence depends on Discord.** Its arbitration among Discord Rich Presence clients is undocumented.
+1. **Live Discord RPC is verified on one client version.** SIG-008 and SIG-009V covered Discord 1.0.9270; dynamic titles and lifecycle behavior were owner-confirmed in SIG-009V. Artwork image rendering remains pending authorized uploads.
+2. **AMWin-RP coexistence is observed, not guaranteed.** Discord's multi-client arbitration is undocumented.
 3. **Pipe authenticity is path/name-based**, not signature-based. A same-user fake in a Discord-shaped install path could pass.
 4. **Bridge files are same-user writable.** The schema limits impact to bounded, non-sensitive metadata; SIGNAL does not authenticate the writer.
-5. **Timestamp units** are sent as Unix seconds.
-6. **Dynamic title support varies by client.** Discord may fall back to the registered application name.
+5. **Timestamp units** are sent as Unix seconds and were visually correct in SIG-008.
+6. **Dynamic title support varies by client.** `activity.name` is documented for the Social SDK path but not the legacy local RPC page; Discord 1.0.9270 honored it for OpenCode, Codex Desktop and Antigravity in SIG-009V. The rejection fallback is registered-identity only; a silent-ignore client gives no rejection signal.
 7. **ARM64** is source-compatible but has no runtime verification.
-8. **Code signing** is outside the scope of this source snapshot.
+8. **Unsigned installer** and no automated dependency CVE audit in this pass.
 9. **WebView2** runs with the standard Chromium attack surface; CSP and minimal Tauri permissions reduce exposure but do not eliminate it.
-10. **Overlapped cancellation completion.** A pathological driver that never completes a cancelled operation would hit the four-reaper cap; the fifth caller deliberately blocks (fail-closed) rather than freeing kernel-referenced memory. That cap path is not stress-tested with four simultaneously stuck operations.
+10. **Overlapped cancellation completion** is verified with real Windows pipes on this workstation. A pathological driver that never completes a cancelled operation would hit the four-reaper cap; the fifth caller deliberately blocks (fail-closed) rather than freeing kernel-referenced memory. That cap path is not stress-tested with four simultaneously stuck operations.
 11. **Blocked live-IPC quit** is covered at the pipe level (shutdown with a pending write) but not through the production UI, because no private live endpoint is injectable without weakening Discord peer verification.
 12. **Live→Mock transport switching** can leave an unconfirmed live clear detached; it is retained and retried when Live resumes, but no real clear is attempted through the simulated transport. Mock→Live is guarded so the mock sentinel can never be sent to Live Discord.
 13. **Artwork keys are owner-uploaded.** SIGNAL validates key shape and falls back safely, but it cannot prove that an uploaded image matches its key or that the owner has rights to it.
+14. **Public distribution requires owner approval.** The public source snapshot contains only approved SIGNAL assets and documentation. Licensing and signing are separate owner decisions.

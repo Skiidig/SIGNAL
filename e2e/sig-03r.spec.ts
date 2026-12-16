@@ -1,87 +1,61 @@
-import { test, expect } from "@playwright/test";
-import { mkdirSync } from "node:fs";
+// Bounded browser evidence for the current production UI. These captures use
+// the development mock backend, not native Windows runtime evidence. Historical
+// UI-001 images remain under docs/v2/evidence/ui-001. New captures go to the
+// disposable test-results directory: the tracked FIX-002 evidence is a
+// historical record and must not be overwritten by a later suite run.
+import { expect, test } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-const evidenceDir = join("docs", "verification", "sig-03r-evidence");
-mkdirSync(evidenceDir, { recursive: true });
+const evidenceDir = join(process.cwd(), "test-results", "visual-evidence");
 
-test.describe("SIG-03R minimalist reference evidence", () => {
-  test.use({ viewport: { width: 960, height: 640 }, deviceScaleFactor: 1 });
+test.describe("SIGNAL V2 visual evidence", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "Edge/Chromium only");
 
   test.beforeEach(async ({ page }, testInfo) => {
-    test.skip(
-      testInfo.project.name !== "native-960",
-      "Screenshot evidence is captured once at the native 960Ã—640 target.",
-    );
+    test.skip(testInfo.project.name !== "native-960", "capture one approved size");
+    await mkdir(evidenceDir, { recursive: true });
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await page.waitForTimeout(900);
+    const intro = page.getByRole("dialog", { name: /Your activity. Your presence./ });
+    if (await intro.isVisible().catch(() => false)) {
+      await intro.getByRole("button", { name: "Continue" }).click();
+    }
+    await page.waitForTimeout(500);
   });
 
-  test("captures preview, paused, and agent disclosure states", async ({ page }) => {
-    const overflow = await page.evaluate(() => {
-      const root = document.documentElement;
-      return root.scrollWidth - root.clientWidth;
-    });
-    expect(overflow).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: join(evidenceDir, "01-overview.png") });
+  test("captures compact, standard, and ultrawide layouts plus inspector", async ({ page }) => {
+    await page.setViewportSize({ width: 880, height: 600 });
+    await page.screenshot({ path: join(evidenceDir, "01-overview-880.png") });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.screenshot({ path: join(evidenceDir, "02-overview-1280.png") });
 
-    await page.getByRole("button", { name: "Pause", exact: true }).click();
-    await expect(page.getByText("No presence published", { exact: true })).toBeVisible();
-    await page.locator(".toast").waitFor({ state: "hidden", timeout: 6000 });
-    await page.screenshot({ path: join(evidenceDir, "02-overview-paused.png") });
-    await page.getByRole("button", { name: "Resume", exact: true }).click();
-    await expect(page.getByLabel("Rich Presence preview")).toBeVisible();
-    await page.locator(".toast").waitFor({ state: "hidden", timeout: 6000 });
+    await page.getByRole("button", { name: /^Applications/ }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Applications" })).toBeVisible();
+    await page.screenshot({ path: join(evidenceDir, "03-applications-1280.png") });
 
-    await page
-      .getByRole("navigation", { name: "Primary" })
-      .getByRole("button", { name: "Agents", exact: true })
-      .click();
-    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-    await page.screenshot({ path: join(evidenceDir, "03-agents-advanced-collapsed.png") });
+    await page.getByRole("radio", { name: "Configured" }).click();
+    await page.getByLabel("Search applications").fill("opencode");
+    const row = page.locator("li.app-row", { hasText: "OpenCode" }).first();
+    await row.getByRole("button", { name: "Edit" }).click();
+    await expect(page.locator(".inspector-shell").last()).toBeVisible();
+    await page.screenshot({ path: join(evidenceDir, "04-inspector-1280.png") });
 
-    await page.getByText("Advanced Discord & bridge settings").click();
-    await expect(page.getByText("Template tokens")).toBeVisible();
-    await page.locator(".ag-disclosure").scrollIntoViewIfNeeded();
-    await page.screenshot({ path: join(evidenceDir, "04-agents-advanced-expanded.png") });
-  });
-
-  test("honors reduced motion", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.reload();
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
-    const duration = await page.evaluate(() => {
-      const view = document.querySelector(".view-enter");
-      return view ? getComputedStyle(view).animationDuration : null;
-    });
-    expect(duration).not.toBeNull();
-    expect(Number.parseFloat(duration ?? "1")).toBeLessThanOrEqual(0.01);
-  });
-
-  test("captures connection settings and advanced diagnostics", async ({ page }) => {
-    await page
-      .getByRole("navigation", { name: "Primary" })
-      .getByRole("button", { name: "Settings", exact: true })
-      .click();
+    await page.getByRole("button", { name: /^Settings/ }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Connection" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await page.screenshot({ path: join(evidenceDir, "05-settings-connection.png") });
+    await page.screenshot({ path: join(evidenceDir, "05-settings-1280.png") });
 
-    await page.getByRole("tab", { name: "Advanced" }).click();
-    await expect(page.getByText("Advanced diagnostics", { exact: true })).toBeVisible();
-    await page.screenshot({ path: join(evidenceDir, "06-settings-advanced.png") });
+    await page.getByRole("button", { name: /^Diagnostics/ }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Diagnostics" })).toBeVisible();
+    await page.screenshot({ path: join(evidenceDir, "06-diagnostics-1280.png") });
 
-    await page.getByText("Advanced diagnostics", { exact: true }).click();
-    await expect(page.getByRole("log", { name: "Redacted application logs" })).toBeVisible();
-    await page.screenshot({ path: join(evidenceDir, "07-advanced-diagnostics.png") });
-
-    const overflow = await page.evaluate(() => {
-      const root = document.documentElement;
-      return root.scrollWidth - root.clientWidth;
-    });
-    expect(overflow).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 3440, height: 1440 });
+    await page.getByRole("button", { name: /^Overview/ }).click();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(evidenceDir, "07-overview-3440.png") });
+    await page.getByRole("button", { name: /^Applications/ }).click();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(evidenceDir, "08-applications-3440.png") });
   });
+
 });

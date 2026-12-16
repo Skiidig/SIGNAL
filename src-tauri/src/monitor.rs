@@ -40,6 +40,9 @@ impl Monitor {
                 let mut last_foreground: Option<u32> = None;
                 let mut last_sent = Instant::now() - Duration::from_secs(10);
                 let mut processes = Vec::new();
+                let mut processes_taken_at_ms = 0;
+                let mut generation = 0;
+                let mut sequence = 0;
                 let mut slow_logged = Instant::now() - Duration::from_secs(60);
 
                 while !stop_thread.load(Ordering::Relaxed) {
@@ -48,12 +51,16 @@ impl Monitor {
                     let resumed = elapsed > Duration::from_secs(6);
                     last_tick = loop_started;
 
-                    if last_scan.elapsed() >= Duration::from_secs(2) {
+                    if resumed {
+                        generation = state.begin_discovery_resume();
+                    }
+                    let scanned = resumed || last_scan.elapsed() >= Duration::from_secs(2);
+                    if scanned {
                         let names = watched_thread
                             .read()
                             .map(|guard| guard.clone())
                             .unwrap_or_default();
-                        let (scanned, scan_ms) = process::scan(&names, &mut cache);
+                        let (scanned, scan_ms) = process::scan_universal(&names, &mut cache);
                         if scan_ms > 250 && slow_logged.elapsed() > Duration::from_secs(60) {
                             slow_logged = Instant::now();
                             state.log(
@@ -63,25 +70,38 @@ impl Monitor {
                             );
                         }
                         processes = scanned;
+                        processes_taken_at_ms = now_ms();
                         last_scan = Instant::now();
+                    }
+                    if stop_thread.load(Ordering::Relaxed) {
+                        break;
                     }
 
                     let foreground = crate::platform::foreground::current_pid();
                     let foreground_changed = foreground != last_foreground;
                     last_foreground = foreground;
 
-                    if last_scan.elapsed() < Duration::from_millis(50)
+                    if scanned
                         || foreground_changed
                         || last_sent.elapsed() >= Duration::from_secs(2)
                     {
                         let snapshot = signal_core::discovery::DiscoverySnapshot {
                             taken_at_ms: now_ms(),
+                            processes_taken_at_ms,
                             processes: processes.clone(),
                             foreground_pid: foreground,
                             idle_ms: crate::platform::foreground::idle_ms(),
-                            resumed_from_sleep: resumed,
+                            resumed_from_sleep: false,
                         };
-                        if tx.send(EngineMsg::Discovery(snapshot)).is_err() {
+                        sequence += 1;
+                        if tx
+                            .send(EngineMsg::Discovery {
+                                generation,
+                                sequence,
+                                snapshot,
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                         last_sent = Instant::now();
@@ -89,7 +109,7 @@ impl Monitor {
 
                     let spent = loop_started.elapsed();
                     if spent < Duration::from_millis(500) {
-                        std::thread::sleep(Duration::from_millis(500) - spent);
+                        std::thread::park_timeout(Duration::from_millis(500) - spent);
                     }
                 }
             })
@@ -117,6 +137,7 @@ impl Monitor {
         let Some(join) = self.join.take() else {
             return true;
         };
+        join.thread().unpark();
         let deadline = Instant::now() + timeout;
         while !join.is_finished() {
             if Instant::now() >= deadline {
@@ -124,8 +145,7 @@ impl Monitor {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = join.join();
-        true
+        join.join().is_ok()
     }
 }
 

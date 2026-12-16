@@ -73,20 +73,20 @@ Monitor thread
 - Idle uses `GetLastInputInfo`. A monitor-loop gap > 6 s is treated as sleep/resume: sessions keep their start time, arbitration resets, and the transport reconnects.
 - Signaled foreground changes come from `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`; a 500 ms direct `GetForegroundWindow` sample is the fallback. When SIGNAL itself is foreground, the last external foreground profile is retained.
 
-### Built-in detection
+### Built-in detection (verified 2026-12-03, read-only)
 
-| Profile | Process matching | Notes |
+| Profile | Process evidence | Notes |
 |---|---|---|
 | OpenCode | `OpenCode.exe`, `opencode.exe`, `opencode-pty.exe` | Desktop + native CLI grouped |
-| Codex Desktop | `ChatGPT.exe` under `...\OpenAI.Codex_*\app\` | MSIX path constraint |
-| Codex CLI | `codex.exe` outside the desktop package | Desktop helper excluded |
-| Antigravity | `Antigravity.exe` | Executable name match |
+| Codex Desktop | `ChatGPT.exe` under `...\OpenAI.Codex_*\app\` | MSIX path constraint; 11 live processes in test |
+| Codex CLI | `codex.exe` outside the desktop package | No standalone install found |
+| Antigravity | `Antigravity.exe` | Installed |
 | Command Code | `Command Code.exe` | Desktop only; CLI is `node.exe` |
 | Hermes Agent | `Hermes Agent.exe` | MSIX |
 | DeepSeek Harness | `DeepSeek Harness.exe` | Desktop only; CLI is `node.exe` |
-| Claude Code | `claude.exe` excluding Claude Desktop's MSIX | Desktop package excluded |
-| VS Code | `Code.exe` | Executable name match |
-| Blender | `blender.exe` | Executable name match |
+| Claude Code | `claude.exe` excluding Claude Desktop's MSIX | Not installed |
+| VS Code | `Code.exe` | Live |
+| Blender | `blender.exe` | Steam install |
 | Figma | `Figma.exe` | Squirrel launcher/versioned app |
 | GitHub Desktop | `GitHubDesktop.exe` | Bundled git children ignored |
 | Comet | `comet.exe` | Chromium tree |
@@ -95,7 +95,7 @@ Custom profiles add executable names, optional path includes/excludes, category,
 
 ## 5. Arbitration contract
 
-Inputs: mode, pinned profile, debounce, fallback, idle, compatibility auto-pause, foreground profile, and the enabled running candidates (profile, category, priority, session start).
+Inputs: mode, pinned profile, debounce, fallback, idle, AMWin auto-pause, foreground profile, and the enabled running candidates (profile, category, priority, session start).
 
 Modes:
 
@@ -105,7 +105,7 @@ Modes:
 4. **Pinned** — explicit profile; no debounce; clears if not running.
 5. **Paused** — nothing is published; detection continues.
 
-Hysteresis: first selection is immediate; later switches require the candidate to stay preferred for `switchDebounceMs` (default 1200 ms). An exited current app switches immediately. Idle and compatibility auto-pause clear immediately. Exactly one result leaves the arbiter.
+Hysteresis: first selection is immediate; later switches require the candidate to stay preferred for `switchDebounceMs` (default 1200 ms). An exited current app switches immediately. Idle and AMWin auto-pause clear immediately. Exactly one result leaves the arbiter.
 
 ## 6. Presence and privacy
 
@@ -114,7 +114,7 @@ Hysteresis: first selection is immediate; later switches require the candidate t
 - The configuration loader migrates the former application-name opt-out into the existing publication pause before engine startup. An unsuccessful save leaves the in-memory pause active. The runtime settings command rejects requests containing the retired preference before applying settings or changing publication state.
 - Details/state/name are single-line, 2–128 characters; artwork keys are bounded and charset-checked; missing or invalid artwork falls back to neutral or is omitted. Buttons are supported by the model but not exposed in this MVP.
 - Before validation, the activity builder scrubs known token shapes and recognizable paths. Double-quoted Windows paths are replaced as a unit. Ambiguous unquoted Windows paths are redacted to the end of the field. The payload pane reads the prepared activity from the backend.
-- Timestamps are sent in **Unix seconds**.
+- Timestamps are sent in **Unix seconds** (official RPC example), visually confirmed in SIG-008.
 - Discord app identity comes from the connection's `client_id`; per-profile app IDs trigger a clear of SIGNAL's old identity, a new handshake with the new ID, and a republish. The application ID is a separate registered identity, not activity text or artwork; it determines the fallback identity. Dynamic titles do not require additional applications.
 
 ## 7. Transport and publisher
@@ -162,6 +162,9 @@ Connection states: `Idle → Connecting → Ready`, failure → `Backoff`, fatal
 - CSS uses tokens (near-black, graphite, off-white, copper accent, green only for operational status). Native Segoe UI Variable/Cascadia Mono stacks; no network fonts.
 - Accessibility: skip link, main focus, native radios/selects/dialog, 24 px switch targets, 2 px focus rings, non-color status text, reduced motion, AA contrast.
 
-## 11. Platform and transport limits
+## 11. Verification boundaries
 
-Windows 11 x64 is the primary target. ARM64 runtime support is unverified. Discord does not document how it prioritizes multiple local Rich Presence clients.
+- Live Discord Rich Presence was verified in SIG-008 on Discord 1.0.9270 with the owner-authorized application ID. Dynamic titles, automatic switching, neutral identity, pause/clear/resume, AMWin-RP coexistence and graceful quit were confirmed in SIG-009V on the same client; artwork image rendering remains pending authorized uploads.
+- AMWin-RP coexistence was observed in SIG-008 but is not guaranteed; Discord's multi-client arbitration is undocumented.
+- ARM64 is source-compatible only; no Snapdragon runtime test was available.
+- Windows process/foreground APIs were tested on x64 Windows 11 build 26300.

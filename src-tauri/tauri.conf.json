@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SIGNAL",
-  "version": "1.0.0",
-  "identifier": "com.signal.desktop",
+  "version": "2.1.0",
+  "identifier": "com.signal",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,9 +14,10 @@
       {
         "label": "main",
         "title": "SIGNAL",
+        "create": false,
         "width": 960,
-        "height": 640,
-        "minWidth": 880,
+        "height": 670,
+        "minWidth": 860,
         "minHeight": 600,
         "center": true,
         "resizable": true,
@@ -27,8 +28,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' http://localhost:1420; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self' data:; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' http://localhost:1420; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420",
       "capabilities": ["default"]
     }
   },
@@ -42,8 +43,8 @@
       "icons/icon.ico"
     ],
     "publisher": "SIGNAL",
-    "shortDescription": "Your digital presence, unified.",
-    "longDescription": "SIGNAL detects running applications and AI coding agents and publishes accurate, configurable Discord Rich Presence. Local-first, no telemetry.",
+    "shortDescription": "Your activity. Your presence.",
+    "longDescription": "SIGNAL detects running applications and AI coding agents and publishes configurable Discord Rich Presence locally. No telemetry.",
     "windows": {
       "nsis": {
         "installMode": "currentUser",

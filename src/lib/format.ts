@@ -18,7 +18,8 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatClock(ms: number): string {
-  const safe = Math.max(0, Math.floor(ms / 1000));
+  // Defensive: malformed anchors must not render NaN or a negative duration.
+  const safe = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
   const hours = Math.floor(safe / 3600);
   const minutes = Math.floor((safe % 3600) / 60);
   const seconds = safe % 60;

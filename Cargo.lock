@@ -2794,8 +2794,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal"
-version = "1.0.0"
+version = "2.1.0"
 dependencies = [
+ "png",
  "serde",
  "serde_json",
  "signal-core",
@@ -2806,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "signal-core"
-version = "1.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",

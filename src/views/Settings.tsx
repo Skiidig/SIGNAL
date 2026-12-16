@@ -214,6 +214,10 @@ export function Settings({
   };
 
   const setTransportMode = (mode: TransportMode) => {
+    if (mode === "live" && !state.environment.livePublicationAvailable) {
+      notify("error", "Live publication is compiled out of this preview build.");
+      return;
+    }
     if (mode === "live" && !state.config.discord.appId) {
       notify("error", "Add and save a public application ID before switching to Live Discord.");
       return;
@@ -256,7 +260,9 @@ export function Settings({
   if (state.config.discord.mode === "mock") {
     troubleshooting.push({
       tone: "neutral",
-      text: "Preview mode is active. Nothing is sent to Discord. Switch to Live Discord after adding and saving an application ID.",
+      text: state.environment.livePublicationAvailable
+        ? "Preview mode is active. Nothing is sent to Discord. Switch to Live Discord after adding and saving an application ID."
+        : "Preview mode is active. Live publication is compiled out of this build; nothing is sent to Discord.",
     });
   }
   if (state.config.discord.mode === "live" && !state.environment.discordDetected) {
@@ -342,11 +348,15 @@ export function Settings({
                 { value: "mock", label: "Preview mode" },
                 { value: "live", label: "Live Discord" },
               ]}
+              disabledValues={
+                state.environment.livePublicationAvailable ? [] : ["live"]
+              }
               onChange={setTransportMode}
             />
             <p className="field-hint">
-              Preview mode stays completely offline. Live Discord uses the local desktop
-              connection.
+              {state.environment.livePublicationAvailable
+                ? "Preview mode stays completely offline. Live Discord uses the local desktop connection."
+                : "Live publication is compiled out of this preview build. The transport is always mock; no settings file can change that."}
             </p>
           </div>
         </div>
@@ -621,6 +631,62 @@ export function Settings({
       <section className="as-card">
         <div className="as-card-head">
           <div>
+            <h2>Detection</h2>
+            <p>
+              Local bounds for observed applications and the installed catalog.
+              Discovery never grants publication permission.
+            </p>
+          </div>
+        </div>
+        <SwitchField
+          label="Show running applications"
+          description="Lists user-facing windows in Applications → Running. This is a local view preference, not consent."
+          checked={state.config.discovery.showRunningApps}
+          onChange={(checked) =>
+            patch((config) => {
+              config.discovery.showRunningApps = checked;
+            })
+          }
+        />
+        <div className="as-form-grid">
+          <NumberField
+            id="max-running-apps"
+            label="Running application limit"
+            value={state.config.discovery.maxRunningApps}
+            onCommit={(value) =>
+              patch((config) => {
+                config.discovery.maxRunningApps = value;
+              })
+            }
+            min={10}
+            max={60}
+            hint="Bounds one observation pass. Hidden helpers are folded, not listed."
+          />
+          <NumberField
+            id="max-catalog-entries"
+            label="Installed catalog limit"
+            value={state.config.discovery.maxCatalogEntries}
+            onCommit={(value) =>
+              patch((config) => {
+                config.discovery.maxCatalogEntries = value;
+              })
+            }
+            min={50}
+            max={1000}
+            hint="Bounds the read-only Start Menu and registration scan."
+          />
+        </div>
+        <p className="as-footnote">
+          SIGNAL reads process names, visible window ownership, and version
+          metadata for candidates. It does not read window titles, command lines,
+          file contents, URLs, or keystrokes. Applications with only an
+          executable-name identity are marked for review.
+        </p>
+      </section>
+
+      <section className="as-card">
+        <div className="as-card-head">
+          <div>
             <h2>Idle</h2>
             <p>Stop publishing when you step away, then resume when input returns.</p>
           </div>
@@ -667,8 +733,13 @@ export function Settings({
         </div>
         <SwitchField
           label="Close to tray"
-          description="Closing the dashboard keeps monitoring active. Use Quit from the tray to exit."
+          description={
+            state.environment.trayAvailable
+              ? "Closing the dashboard keeps monitoring active. Use Quit from the tray to exit."
+              : "Tray registration is disabled in this preview build. Closing the window quits SIGNAL."
+          }
           checked={state.config.tray.closeToTray}
+          disabled={!state.environment.trayAvailable}
           onChange={(checked) =>
             patch((config) => {
               config.tray.closeToTray = checked;
@@ -679,6 +750,7 @@ export function Settings({
           label="Start minimized"
           description="Open to the tray instead of showing the dashboard at launch."
           checked={state.config.tray.startMinimized}
+          disabled={!state.environment.trayAvailable}
           onChange={(checked) =>
             patch((config) => {
               config.tray.startMinimized = checked;
@@ -687,8 +759,13 @@ export function Settings({
         />
         <SwitchField
           label="Start SIGNAL with Windows"
-          description="Writes one HKCU Run entry named SIGNAL. Disable at any time; no other entry is changed."
+          description={
+            state.environment.startupChangeAllowed
+              ? "Writes one HKCU Run entry named SIGNAL V2.1 Preview (reserved; distinct from v1). Disable at any time; the v1 entry is never changed."
+              : "UI preview only. This build makes no registry change and leaves the existing SIGNAL v1 startup entry untouched."
+          }
           checked={state.config.startup.enabled}
+          disabled={!state.environment.startupChangeAllowed}
           onChange={(enabled) => void actions.setStartup(enabled)}
           badge={
             state.environment.startupRegistered ? (
@@ -698,7 +775,8 @@ export function Settings({
             )
           }
         />
-        {state.config.startup.enabled !== state.environment.startupRegistered ? (
+        {state.environment.startupChangeAllowed &&
+        state.config.startup.enabled !== state.environment.startupRegistered ? (
           <div className="as-inline-alert">
             <Icon name="alert" size={15} />
             <span>

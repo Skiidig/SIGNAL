@@ -6,16 +6,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::logging::now_ms;
+use crate::monitor::Monitor;
+use crate::presence_transport::{AppTransport, TransportTelemetry};
+use crate::state::{AppState, ConnectionInfo, EngineMsg, SelectionInfo, Timestamps};
 use signal_core::activity::PresenceSnapshot;
 use signal_core::arbitration::{Arbiter, ArbitrationInput, Candidate};
 use signal_core::bridge::{parse_bridge_report, BridgeError, BridgeMetadata, BridgeStatus};
-use signal_core::config::{Config, LogLevel, TransportMode};
-use signal_core::discord::publisher::{ClearCause, Publisher, PublisherState};
+use signal_core::config::{ArtworkConfig, Config, LogLevel, TransportMode};
+use signal_core::discord::publisher::{ClearCause, Publisher, PublisherState, ShutdownClear};
 use signal_core::discovery::DiscoverySnapshot;
 use signal_core::model::{
     CapabilityLevel, ConnectionState, DetectedApp, DynamicNameStatus, SelectionMode,
@@ -23,41 +28,39 @@ use signal_core::model::{
 };
 use signal_core::presence::{build_presence, BuildInput};
 use signal_core::registry::{Registry, ResolvedProfile};
-use signal_core::session::SessionTracker;
-use tauri::{AppHandle, Manager};
-
-use crate::logging::now_ms;
-use crate::monitor::Monitor;
-use crate::presence_transport::{AppTransport, TransportTelemetry};
-use crate::state::{
-    AppState, ConnectionInfo, EngineMsg, EnvironmentInfo, SelectionInfo, Timestamps,
-};
+use signal_core::session::{ProfileProcesses, SessionTracker};
 
 const MOCK_APP_ID: &str = "000000000000000000";
 
 pub struct Engine {
     tx: Sender<EngineMsg>,
     monitor: Mutex<Option<Monitor>>,
-    join: Mutex<Option<JoinHandle<()>>>,
-    app: AppHandle,
+    join: Mutex<Option<JoinHandle<ShutdownClear>>>,
+    stopping: Arc<AtomicBool>,
+    publication: Arc<crate::publication::PublicationGate>,
     shutdown_report: std::sync::OnceLock<ShutdownReport>,
 }
 
 impl Engine {
-    pub fn start(app: AppHandle, state: Arc<AppState>) -> Result<Self, String> {
-        let config = state.config();
+    pub fn start(state: Arc<AppState>) -> Result<Self, String> {
+        let (config, revision) = state.config_with_revision();
         let registry = Registry::build(&config);
         let watched = watched_names(&registry);
         let (tx, rx) = std::sync::mpsc::channel();
+        let publication = state.publication_gate();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stop = stopping.clone();
 
+        // Registration is exclusive, including a failed partial start.
+        // Tauri setup exits on failure and no second worker can take over it.
+        state.register_engine(tx.clone())?;
         let monitor = Monitor::start(state.clone(), tx.clone(), watched.clone())?;
-        state.register_engine(tx.clone());
         let watched_handle = monitor.watched_handle();
         let join = std::thread::Builder::new()
             .name("signal-engine".into())
             .spawn(move || {
-                let mut engine = EngineLoop::new(state, config, registry, watched_handle);
-                engine.run(rx);
+                let mut engine = EngineLoop::new(state, config, revision, registry, watched_handle);
+                engine.run(rx, &worker_stop)
             })
             .map_err(|_| "could not start the SIGNAL engine".to_string())?;
 
@@ -65,7 +68,8 @@ impl Engine {
             tx,
             monitor: Mutex::new(Some(monitor)),
             join: Mutex::new(Some(join)),
-            app,
+            stopping,
+            publication,
             shutdown_report: std::sync::OnceLock::new(),
         })
     }
@@ -79,36 +83,27 @@ impl Engine {
 
     fn shutdown_once(&self) -> ShutdownReport {
         let started = Instant::now();
+        self.publication.close();
+        self.stopping.store(true, Ordering::Release);
         let _ = self.tx.send(EngineMsg::Shutdown);
         let mut monitor_joined = true;
         if let Some(mut monitor) = self.monitor.lock().ok().and_then(|mut guard| guard.take()) {
             monitor_joined = monitor.stop_with_timeout(SHUTDOWN_GRACE);
         }
         let remaining = SHUTDOWN_GRACE.saturating_sub(started.elapsed());
-        let engine_joined = match self.join.lock().ok().and_then(|mut guard| guard.take()) {
-            Some(join) => join_with_timeout(join, remaining),
-            None => true,
-        };
+        let clear = self
+            .join
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+            .and_then(|join| join_with_timeout(join, remaining));
+        let engine_joined = clear.is_some();
         let clean = monitor_joined && engine_joined;
-        if let Some(state) = self.app.try_state::<Arc<AppState>>() {
-            if clean {
-                state.log(
-                    LogLevel::Info,
-                    "app",
-                    "engine shutdown complete; monitor and worker joined",
-                );
-            } else {
-                state.log(
-                    LogLevel::Warn,
-                    "app",
-                    "engine shutdown incomplete within the grace period; the process will exit",
-                );
-            }
-        }
         ShutdownReport {
             clean,
             monitor_joined,
             engine_joined,
+            clear,
             elapsed_ms: started.elapsed().as_millis(),
         }
     }
@@ -119,37 +114,43 @@ pub struct ShutdownReport {
     pub clean: bool,
     pub monitor_joined: bool,
     pub engine_joined: bool,
+    pub clear: Option<ShutdownClear>,
     pub elapsed_ms: u128,
 }
 
 impl ShutdownReport {
     pub fn summary(&self) -> String {
         format!(
-            "clean={} monitor_joined={} engine_joined={} elapsed={}ms",
-            self.clean, self.monitor_joined, self.engine_joined, self.elapsed_ms
+            "clean={} monitor_joined={} engine_joined={} clear={:?} elapsed={}ms",
+            self.clean, self.monitor_joined, self.engine_joined, self.clear, self.elapsed_ms
         )
     }
 }
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(6);
 
+/// Recap intervals longer than this are treated as tracking gaps (sleep,
+/// stalls) and earn no credit, rather than being back-filled.
+const RECAP_MAX_CREDIT_GAP_MS: i64 = 120_000;
+
 /// Waits for a worker thread without letting the shutdown thread block past the
 /// deadline. Returns false when the worker had to be abandoned; the caller logs
 /// that outcome and exits the process, so no UI thread is ever left waiting.
-fn join_with_timeout(handle: std::thread::JoinHandle<()>, timeout: Duration) -> bool {
+fn join_with_timeout<T>(handle: JoinHandle<T>, timeout: Duration) -> Option<T> {
     let deadline = Instant::now() + timeout;
     while !handle.is_finished() {
         if Instant::now() >= deadline {
-            return false;
+            return None;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let _ = handle.join();
-    true
+    handle.join().ok()
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.publication.close();
+        self.stopping.store(true, Ordering::Release);
         let _ = self.tx.send(EngineMsg::Shutdown);
     }
 }
@@ -163,19 +164,71 @@ struct EngineLoop {
     tracker: SessionTracker,
     arbiter: Arbiter,
     publisher: Publisher<AppTransport>,
-    last_snapshot: Option<DiscoverySnapshot>,
+    discovery: DiscoveryCursor,
     last_foreground_profile: Option<String>,
     last_selection_log: Option<String>,
     last_connection_log: Option<String>,
     last_presence: Option<PresenceSnapshot>,
     last_tray_summary: Option<String>,
     last_dynamic_name: DynamicNameStatus,
+    revocation_clear: bool,
+    own_exe_path: Option<String>,
+    /// Set between the suspend and resume power broadcasts. While set, the
+    /// tick does not dispatch, so reconnect retries cannot churn (or race a
+    /// half-frozen Discord IPC socket) during the suspend window.
+    suspended: bool,
+    /// Smart AFK idle probe. Queried only when `idle_detection.enabled`
+    /// is true; when false it is never called at all.
+    idle_probe: Box<dyn crate::platform::windows::idle::SystemIdleSource>,
+    /// Last credited recap instant (ms) and the app selected at that
+    /// instant; see `accumulate_recap`.
+    recap_last_at_ms: Option<i64>,
+    recap_last_app: Option<(String, String)>,
+}
+
+#[derive(Default)]
+struct DiscoveryCursor {
+    generation: u64,
+    sequence: u64,
+    snapshot: Option<DiscoverySnapshot>,
+}
+
+impl DiscoveryCursor {
+    fn awaiting(&self, generation: u64) -> bool {
+        self.generation != generation
+    }
+
+    /// Returns whether an accepted observation consumes a distinct resume.
+    fn accept(
+        &mut self,
+        current: u64,
+        generation: u64,
+        sequence: u64,
+        snapshot: DiscoverySnapshot,
+    ) -> Option<bool> {
+        if generation != current || sequence <= self.sequence {
+            return None;
+        }
+        let resumed = self.awaiting(generation);
+        self.generation = generation;
+        self.sequence = sequence;
+        self.snapshot = Some(snapshot);
+        Some(resumed)
+    }
+
+    fn take_current(&mut self, generation: u64) -> Option<DiscoverySnapshot> {
+        if self.awaiting(generation) {
+            return None;
+        }
+        self.snapshot.take()
+    }
 }
 
 impl EngineLoop {
     fn new(
         state: Arc<AppState>,
         config: Config,
+        revision: u64,
         registry: Registry,
         watched: Arc<std::sync::RwLock<BTreeSet<String>>>,
     ) -> Self {
@@ -187,7 +240,6 @@ impl EngineLoop {
             &config.reconnect,
             state.publication_gate(),
         );
-        let revision = state.config_revision();
         Self {
             state,
             tracker: SessionTracker::default(),
@@ -197,31 +249,93 @@ impl EngineLoop {
             revision,
             registry,
             watched,
-            last_snapshot: None,
+            discovery: DiscoveryCursor::default(),
             last_foreground_profile: None,
             last_selection_log: None,
             last_connection_log: None,
             last_presence: None,
             last_tray_summary: None,
             last_dynamic_name: DynamicNameStatus::Unknown,
+            revocation_clear: false,
+            suspended: false,
+            idle_probe: Box::new(crate::platform::windows::idle::WindowsSystemIdle),
+            recap_last_at_ms: None,
+            recap_last_app: None,
+            own_exe_path: std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()),
         }
     }
 
-    fn run(&mut self, rx: Receiver<EngineMsg>) {
+    fn run(&mut self, rx: Receiver<EngineMsg>, stopping: &AtomicBool) -> ShutdownClear {
         let mut last_emit = Instant::now() - Duration::from_secs(5);
-        loop {
+        while !stopping.load(Ordering::Acquire) {
             let received = rx.recv_timeout(Duration::from_millis(500));
+            if stopping.load(Ordering::Acquire) {
+                break;
+            }
             let correction = self.state.take_publication_dirty();
             match received {
                 Ok(EngineMsg::ConfigChanged) => self.sync_policy(correction),
-                Ok(EngineMsg::Discovery(snapshot)) => {
+                Ok(EngineMsg::Discovery {
+                    generation,
+                    sequence,
+                    snapshot,
+                }) => {
                     self.sync_policy(correction);
-                    self.handle_discovery(snapshot);
+                    let current = self.state.discovery_generation();
+                    let now = now_ms().max(snapshot.taken_at_ms).max(1);
+                    if let Some(resumed) = self
+                        .discovery
+                        .accept(current, generation, sequence, snapshot)
+                    {
+                        if resumed {
+                            self.tracker.mark_resumed(now);
+                            // Sleep time earns no recap credit.
+                            self.recap_last_at_ms = None;
+                            self.recap_last_app = None;
+                            self.arbiter.reset();
+                            self.publisher.force_reconnect(now);
+                            self.state.log(
+                                LogLevel::Info,
+                                "lifecycle",
+                                "resumed from sleep; reconnecting",
+                            );
+                        }
+                        self.rebuild_from_last_snapshot();
+                    }
                 }
                 Ok(EngineMsg::Reconnect) => {
+                    if !self.awaiting_discovery() {
+                        self.publisher.force_reconnect(now_ms());
+                        self.state
+                            .log(LogLevel::Info, "discord", "manual reconnect requested");
+                        self.rebuild_from_last_snapshot();
+                    }
+                }
+                Ok(EngineMsg::Suspended) => {
+                    self.suspended = true;
+                    self.state.log(
+                        LogLevel::Info,
+                        "power",
+                        "system suspending; publication ticks paused until resume",
+                    );
+                }
+                Ok(EngineMsg::PowerResume) => {
+                    self.suspended = false;
+                    self.sync_policy(correction);
+                    // Bypass the manual-reconnect awaiting gate on purpose:
+                    // the listener already advanced the discovery generation,
+                    // and force_reconnect drops retained intent (it can never
+                    // replay stale activity), so resetting now only clears
+                    // stale backoff. rebuild no-ops while awaiting; the fresh
+                    // snapshot for the new generation rebuilds current state.
                     self.publisher.force_reconnect(now_ms());
-                    self.state
-                        .log(LogLevel::Info, "discord", "manual reconnect requested");
+                    self.state.log(
+                        LogLevel::Info,
+                        "power",
+                        "resumed from sleep; reconnecting Discord IPC",
+                    );
                     self.rebuild_from_last_snapshot();
                 }
                 Ok(EngineMsg::ClearNow {
@@ -232,10 +346,20 @@ impl EngineLoop {
                     // A Resume or newer clear invalidates a queued request. The
                     // publisher request is retained on a revision race and is
                     // re-driven by the next tick under the current revision.
+                    self.sync_policy(correction);
                     if self.state.clear_request_is_current(token) {
                         self.publish_clear_at(cause, requested_at, now_ms());
                         self.state.finish_clear_request(token);
                     }
+                }
+                Ok(EngineMsg::RevokeConsent) => {
+                    // Consent revocation: clear on the still-live transport
+                    // before the disarm commit (queued behind this message)
+                    // clamps the mode to Mock. Revocation is a safety
+                    // clear, so it bypasses the cosmetic rate gap.
+                    self.sync_policy(correction);
+                    let now = now_ms();
+                    self.publish_clear_at(ClearCause::Revocation, now, now);
                 }
                 Ok(EngineMsg::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     break;
@@ -247,7 +371,16 @@ impl EngineLoop {
             self.sync_policy(correction);
             let now = now_ms();
             self.drive_tick(now);
-            self.publish_status(now);
+            self.publish_status();
+            // Debounced recap flush (60s inside the store): the common
+            // case performs no file I/O at all.
+            if let Err(error) = self.state.flush_recap_if_due() {
+                self.state.log(
+                    LogLevel::Warn,
+                    "recap",
+                    &format!("recap flush failed: {error}"),
+                );
+            }
             if last_emit.elapsed() >= Duration::from_millis(500) {
                 self.state.emit_state();
                 let summary = self.state.tray_summary();
@@ -259,11 +392,30 @@ impl EngineLoop {
             }
         }
 
+        // Guaranteed recap flush on clean shutdown (no-op when clean).
+        if let Err(error) = self.state.flush_recap() {
+            self.state.log(
+                LogLevel::Warn,
+                "recap",
+                &format!("recap flush on shutdown failed: {error}"),
+            );
+        }
         self.state
             .log(LogLevel::Info, "app", "SIGNAL engine shutting down");
-        let clear = self.config.discord.clear_on_exit;
-        self.publisher.shutdown(clear, now_ms());
-        self.publish_status(now_ms());
+        let clear = self.state.config().discord.clear_on_exit
+            || self.state.last_clear_requested_at().is_some();
+        let outcome = self.publisher.shutdown(clear, now_ms());
+        self.publish_status();
+        self.state.log(
+            if outcome == ShutdownClear::Unconfirmed {
+                LogLevel::Warn
+            } else {
+                LogLevel::Info
+            },
+            "app",
+            &format!("engine transport stopped; shutdown clear={outcome:?}"),
+        );
+        outcome
     }
 
     /// Applies the authoritative configuration whenever its revision moved.
@@ -285,7 +437,8 @@ impl EngineLoop {
             }
             return;
         }
-        let config = self.state.config();
+        let (config, current) = self.state.config_with_revision();
+        self.revocation_clear |= needs_revocation_clear(&self.config, &config);
         let publication_changed = self.apply_config(config, current);
         if publication_changed {
             // Drop any rate-queued intent built under the previous policy. The
@@ -307,6 +460,9 @@ impl EngineLoop {
         let publication_changed = publication_inputs_changed(&self.config, &config);
         let mode_changed = config.discord.mode != self.config.discord.mode;
         let app_id_changed = config.discord.app_id != self.config.discord.app_id;
+        let mut config = config;
+        // Publication capability is a build boundary, not a preference.
+        config.discord.mode = signal_core::capabilities::effective_transport(config.discord.mode);
         self.config = config;
         self.revision = revision;
         self.registry = Registry::build(&self.config);
@@ -316,7 +472,7 @@ impl EngineLoop {
         self.publisher.set_reconnect(&self.config.reconnect);
         let mode = self.config.discord.mode;
         let switched = self.publisher.transport_mut().set_mode(mode, now_ms());
-        if switched || mode_changed || app_id_changed {
+        if (switched || mode_changed || app_id_changed) && !self.awaiting_discovery() {
             self.publisher.force_reconnect(now_ms());
             self.state.log(
                 LogLevel::Info,
@@ -334,19 +490,38 @@ impl EngineLoop {
     }
 
     fn rebuild_from_last_snapshot(&mut self) {
-        if let Some(mut snapshot) = self.last_snapshot.clone() {
-            // The retained snapshot may be up to a sampling interval old. Its
-            // session/arbitration facts stay, but the publication clock must be
-            // current so a clear acknowledgement can never precede the request
-            // that caused it.
-            snapshot.taken_at_ms = now_ms().max(snapshot.taken_at_ms);
-            self.handle_discovery(snapshot);
+        let generation = self.state.discovery_generation();
+        if self.discovery.awaiting(generation) {
+            return;
+        }
+        if let Some(snapshot) = self.discovery.take_current(generation) {
+            let now = now_ms().max(1);
+            self.apply_discovery(&snapshot, now);
+            self.discovery.snapshot = Some(snapshot);
         } else if self.state.is_paused() {
             self.publish_clear(ClearCause::Policy);
         }
     }
 
+    fn awaiting_discovery(&self) -> bool {
+        self.discovery.awaiting(self.state.discovery_generation())
+    }
+
     fn drive_tick(&mut self, now: i64) {
+        if self.suspended
+            || self.awaiting_discovery()
+            || self.state.last_clear_requested_at().is_some()
+        {
+            return;
+        }
+        if self.config.automation.enabled
+            && self.publisher.has_approved_intent()
+            && self.discovery.snapshot.as_ref().is_some_and(|snapshot| {
+                !signal_core::automation::fresh_process_observation(snapshot, now)
+            })
+        {
+            self.rebuild_from_last_snapshot();
+        }
         // The publisher acquires its policy permit after any connection work
         // and immediately before dispatch. Holding a permit across `connect()`
         // is what allowed a revoked payload to be sent after the boundary.
@@ -368,6 +543,9 @@ impl EngineLoop {
     }
 
     fn publish_clear(&mut self, cause: ClearCause) {
+        if cause != ClearCause::User && self.state.last_clear_requested_at().is_some() {
+            return;
+        }
         let now = now_ms();
         self.publish_clear_at(cause, now, now);
     }
@@ -377,30 +555,68 @@ impl EngineLoop {
             .clear_at(cause, requested_at, now, self.revision);
     }
 
-    fn handle_discovery(&mut self, snapshot: DiscoverySnapshot) {
-        self.last_snapshot = Some(snapshot.clone());
-        let now = snapshot.taken_at_ms.max(1);
-        if snapshot.resumed_from_sleep {
-            self.tracker.mark_resumed(now);
-            self.arbiter.reset();
-            self.publisher.force_reconnect(now);
-            self.state.log(
-                LogLevel::Info,
-                "lifecycle",
-                "resumed from sleep; reconnecting",
-            );
+    /// Smart AFK gate for this tick. When the feature is disabled this
+    /// returns false *without touching the probe*, so default installs
+    /// observe zero behavior change.
+    fn smart_afk_active(&self) -> bool {
+        if !self.config.idle_detection.enabled {
+            return false;
         }
+        self.config
+            .idle_detection
+            .is_active(self.idle_probe.idle_seconds())
+    }
 
-        let (groups, foreground_profile, amwin_running) = snapshot.group(&self.registry);
-        let own_pid = std::process::id();
-        let external_foreground = if snapshot.foreground_pid == Some(own_pid) {
-            self.last_foreground_profile.clone()
+    /// Credits whole elapsed seconds to the app that was selected at the
+    /// previous snapshot, split across local midnights. No credit accrues
+    /// while suspended, gaps beyond the cap (sleep, stalls) are dropped,
+    /// and credit only ever applies to the previously selected app — the
+    /// current selection becomes the baseline for the next interval.
+    fn accumulate_recap(&mut self, now: i64, active: Option<(String, String)>) {
+        let previous_at = self.recap_last_at_ms;
+        let previous_app = self.recap_last_app.clone();
+        // Default: restart the baseline at `now` (no credit). It only moves
+        // to `end` when whole seconds were credited to the previous app,
+        // or stays at `start` when less than one whole second elapsed, so
+        // sub-second remainders are never lost between rapid snapshots.
+        let mut baseline = now;
+        if !self.suspended {
+            if let (Some(start), Some((app_id, label))) = (previous_at, &previous_app) {
+                let elapsed_ms = now.saturating_sub(start);
+                if (1..=RECAP_MAX_CREDIT_GAP_MS).contains(&elapsed_ms) {
+                    let whole_seconds = elapsed_ms / 1_000;
+                    if whole_seconds > 0 {
+                        let end = start + whole_seconds * 1_000;
+                        let offset = crate::recap::local_utc_offset_seconds();
+                        for (date, seconds) in
+                            crate::recap::split_interval_seconds(start, end, offset)
+                        {
+                            self.state.recap_add(&date, app_id, label, seconds);
+                        }
+                        baseline = end;
+                    } else {
+                        baseline = start;
+                    }
+                }
+            }
+        }
+        if active.is_some() && active == previous_app && !self.suspended {
+            self.recap_last_at_ms = Some(baseline);
         } else {
-            self.last_foreground_profile = foreground_profile.clone();
-            foreground_profile
-        };
+            // App switched, tracking stopped/started, or suspended: never
+            // credit an interval to an app not selected during it, and do
+            // not carry a remainder across apps.
+            self.recap_last_at_ms = Some(now);
+        }
+        self.recap_last_app = active;
+    }
 
-        let expired = self.tracker.update(&groups, now);
+    fn apply_discovery(&mut self, snapshot: &DiscoverySnapshot, now: i64) {
+        let (groups, foreground_profile, amwin_running) = snapshot.group(&self.registry);
+        let observed_at = snapshot.taken_at_ms.max(1);
+        let automatic =
+            self.config.automation.enabled && self.config.discord.mode == TransportMode::Mock;
+        let expired = self.tracker.update(&groups, observed_at);
         for profile_id in expired {
             self.state.log(
                 LogLevel::Debug,
@@ -409,12 +625,83 @@ impl EngineLoop {
             );
         }
 
+        let own_pid = std::process::id();
+        // Frozen V1 cannot adopt the publisher lease mutex; observation
+        // only feeds `owns_runtime` withholding (see lifecycle). This
+        // snapshot is also the first confirmed observation that gates
+        // unattended auto-arm (startup-race protection).
+        self.state
+            .note_competing_publisher(crate::lifecycle::competing_v1_publisher_present(
+                &snapshot.processes,
+                own_pid,
+                self.own_exe_path.as_deref(),
+            ));
+        if self.state.evaluate_automatic_connection_intent()
+            == crate::lifecycle::ConnectionIntent::Eligible
+            && !self.state.is_live_armed()
+        {
+            match self.state.enable_live_session() {
+                Ok(_) => self.state.log(
+                    LogLevel::Info,
+                    "discord",
+                    "automatic live publication armed (durable consent)",
+                ),
+                Err(issues) => self.state.log(
+                    LogLevel::Warn,
+                    "discord",
+                    &format!("automatic live arm withheld ({} issue(s))", issues.len()),
+                ),
+            }
+        } else if self.state.is_live_armed() && self.state.competing_publisher_detected() {
+            let _ = self.state.disarm_live_session_for_competing_publisher();
+        }
+        let mut observed = signal_core::universal::running_apps(
+            snapshot,
+            &self.registry,
+            own_pid,
+            self.config.discovery.max_running_apps as usize,
+        );
+        // Align configured running apps to the single authoritative SessionTracker
+        // anchor so the running list, detected profiles, and published Discord
+        // payload always agree on the exact session start timestamp.
+        for app in &mut observed {
+            if let Some(profile_id) = app.profile_id.as_deref() {
+                if let Some(session) = self.tracker.get(profile_id) {
+                    app.session_start_ms = Some(session.start_ms);
+                }
+            }
+        }
+        self.state
+            .note_observations(observed.iter().map(|app| crate::state::AppObservation {
+                key: app.key.clone(),
+                display_name: app.display_name.clone(),
+                exe_name: app.exe_name.clone(),
+                exe_path: app.exe_path.clone(),
+                company: app.company.clone(),
+                package_family: app.package_family.clone(),
+            }));
+        let running = if self.config.discovery.show_running_apps {
+            observed
+        } else {
+            Vec::new()
+        };
+        let external_foreground = if snapshot.foreground_pid == Some(own_pid) {
+            self.last_foreground_profile.clone()
+        } else {
+            self.last_foreground_profile = foreground_profile.clone();
+            foreground_profile
+        };
+
         let mut bridge_metadata: BTreeMap<String, BridgeMetadata> = BTreeMap::new();
         let mut bridge_status: BTreeMap<String, BridgeStatus> = BTreeMap::new();
         for group in &groups {
             let Some(profile) = self.registry.get(&group.profile_id) else {
                 continue;
             };
+            if automatic {
+                bridge_status.insert(profile.id.clone(), BridgeStatus::Disabled);
+                continue;
+            }
             let (status, metadata) = self.read_bridge(profile, now);
             bridge_status.insert(profile.id.clone(), status);
             if let Some(metadata) = metadata {
@@ -422,29 +709,36 @@ impl EngineLoop {
             }
         }
 
+        // Unified idle gate: the Settings UI writes the legacy `idle`
+        // section and Smart AFK `idle_detection` in sync from one toggle,
+        // so either section being enabled is the effective state. The OR
+        // also preserves files persisted before unification that carry
+        // only the legacy section. Toggling OFF in Settings clears both
+        // sections, which guarantees no idle clearing. Smart AFK probes
+        // system idle only when its section is enabled; past the
+        // threshold presence clears cleanly and the first snapshot after
+        // input returns clears the gate.
         let idle = self.config.idle.enabled
             && snapshot.idle_ms >= self.config.idle.timeout_secs.saturating_mul(1_000);
+        let smart_afk = self.smart_afk_active();
+        let idle = idle || smart_afk;
         let paused = self.state.is_paused();
 
-        let candidates = self
-            .tracker
-            .sessions()
-            .filter_map(|session| {
-                let profile = self.registry.get(&session.profile_id)?;
-                if !profile.enabled {
-                    return None;
-                }
-                Some(Candidate {
-                    profile_id: profile.id.clone(),
-                    category: profile.category,
-                    priority: profile.priority,
-                    session_start_ms: session.start_ms,
-                })
-            })
-            .collect();
+        let mut candidates = publication_candidates(&groups, &self.tracker, &self.registry);
+        if automatic {
+            let eligible = signal_core::automation::eligible_group_ids(
+                &self.config,
+                snapshot,
+                &groups,
+                own_pid,
+                now,
+            );
+            candidates.retain(|candidate| eligible.contains(candidate.profile_id.as_str()));
+            self.revocation_clear |= self.publisher.approved_activity_lost_eligibility(&eligible);
+        }
 
         let decision = self.arbiter.evaluate(&ArbitrationInput {
-            now_ms: now,
+            now_ms: observed_at,
             mode: if paused {
                 SelectionMode::Paused
             } else {
@@ -460,8 +754,14 @@ impl EngineLoop {
             candidates,
         });
 
+        let handoff_pending = self.state.last_clear_requested_at().is_some();
+        if self.revocation_clear && !handoff_pending {
+            self.publish_clear(ClearCause::Revocation);
+            self.revocation_clear = false;
+        }
+
         let mut presence: Option<PresenceSnapshot> = None;
-        if paused {
+        if paused || handoff_pending {
             // The in-memory inhibit is authoritative: never build or publish
             // activity while it is set, even if an older config arrived later.
             self.publish_clear(ClearCause::Policy);
@@ -469,15 +769,26 @@ impl EngineLoop {
             if let (Some(profile), Some(session)) =
                 (self.registry.get(profile_id), self.tracker.get(profile_id))
             {
+                let minimal_profile;
+                let neutral_artwork = ArtworkConfig::default();
+                let (profile, artwork, real_app_id) = if automatic {
+                    minimal_profile = automatic_presence_profile(profile);
+                    (&minimal_profile, &neutral_artwork, None)
+                } else {
+                    (
+                        profile,
+                        &self.config.discord.neutral_artwork,
+                        self.config.discord_app_id_for(profile_id),
+                    )
+                };
                 let metadata = bridge_metadata.get(profile_id);
-                let real_app_id = self.config.discord_app_id_for(profile_id);
                 let build = build_presence(BuildInput {
                     profile,
                     session_start_ms: session.start_ms,
                     metadata,
                     privacy: &self.config.privacy,
                     discord_app_id: real_app_id.clone(),
-                    neutral_artwork: &self.config.discord.neutral_artwork,
+                    neutral_artwork: artwork,
                     allow_dynamic_name: self.publisher.dynamic_name_status()
                         != DynamicNameStatus::Unsupported,
                     source: decision.source,
@@ -497,9 +808,10 @@ impl EngineLoop {
                             // any connection work. Passing this revision makes
                             // a config change during a handshake abort the
                             // revoked payload instead of sending it once.
-                            self.publisher.set_activity_at_revision(
+                            self.publisher.set_profile_activity_at_revision(
                                 &app_id,
                                 Some(built.snapshot.activity.clone()),
+                                automatic.then_some(profile_id),
                                 now_ms().max(now),
                                 self.revision,
                             );
@@ -568,12 +880,26 @@ impl EngineLoop {
             },
             reason: if paused {
                 "Publishing is paused".to_string()
+            } else if automatic && decision.profile_id.is_none() && !idle && !amwin_running {
+                if self.config.selection.mode == SelectionMode::Pinned {
+                    "Pinned application is unavailable for approved-app preview".to_string()
+                } else {
+                    "No eligible approved application".to_string()
+                }
             } else {
                 decision.reason.clone()
             },
             idle,
             amwin_auto_paused: self.config.compatibility.auto_pause_with_amwin && amwin_running,
         };
+
+        // Local recap: only a built presence counts as actively tracking.
+        // Paused, idle (legacy or Smart AFK), suspended and no-selection
+        // ticks all yield `None` here and accrue nothing.
+        let recap_active = presence
+            .as_ref()
+            .map(|snapshot| (snapshot.profile_id.clone(), snapshot.display_name.clone()));
+        self.accumulate_recap(now, recap_active);
 
         let selection_log = format!(
             "{}:{:?}:{}",
@@ -598,25 +924,23 @@ impl EngineLoop {
             let name = process.exe_name.to_ascii_lowercase();
             name.starts_with("discord") && name.ends_with(".exe")
         });
-        let startup_registered = self.state.dashboard().environment.startup_registered;
-
-        self.state.update_dashboard(|dashboard| {
-            dashboard.presence = presence.clone();
-            dashboard.detected = detected;
-            dashboard.selection = selection.clone();
-            dashboard.environment = EnvironmentInfo {
-                discord_detected: discord_running,
-                amwin_detected: amwin_running,
-                startup_registered,
-                bridge_directory_display: "%LOCALAPPDATA%\\SIGNAL\\bridge".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-            };
-            dashboard.timestamps = Timestamps {
-                last_detection_at: Some(now),
-                last_update_at: self.publisher.status().last_sent_at,
-            };
-        });
-        self.last_presence = presence;
+        let applied = self
+            .state
+            .update_dashboard_at_revision(self.revision, |dashboard| {
+                dashboard.running = running;
+                dashboard.presence = presence.clone();
+                dashboard.detected = detected;
+                dashboard.selection = selection.clone();
+                dashboard.environment.discord_detected = discord_running;
+                dashboard.environment.amwin_detected = amwin_running;
+                dashboard.timestamps = Timestamps {
+                    last_detection_at: Some(snapshot.taken_at_ms),
+                    last_update_at: self.publisher.status().last_sent_at,
+                };
+            });
+        if applied {
+            self.last_presence = presence;
+        }
 
         if !self.state.is_window_hidden() {
             self.state.emit_state();
@@ -690,12 +1014,14 @@ impl EngineLoop {
                 integration: integration_label(profile).to_string(),
                 integration_configured: profile.bridge_enabled,
                 recommended_artwork_key: profile.recommended_artwork_key.clone(),
+                app_key: profile.app_key.clone(),
+                source: profile.source,
             });
         }
         detected
     }
 
-    fn publish_status(&mut self, now: i64) {
+    fn publish_status(&mut self) {
         let status = self.publisher.status();
         let mode = self.config.discord.mode;
         let state = match (mode, status.state) {
@@ -711,20 +1037,17 @@ impl EngineLoop {
         // Only mark the revision settled when the transport has nothing
         // outstanding. The dirty check is authoritative; a policy race forces a
         // corrective publication first.
-        if !status.publication_pending && !self.state.publication_dirty() {
+        if !status.publication_pending
+            && !self.state.publication_dirty()
+            && !self.awaiting_discovery()
+            && self.state.last_clear_requested_at().is_none()
+        {
             self.state.mark_publication_settled(self.revision);
         }
-        let publication_pending = status.publication_pending
-            || self.state.publication_pending()
-            || self.state.last_clear_requested_at().is_some();
         // The publisher owns the authoritative clear request. The local
         // timestamp is only a handoff for the short interval between the click
-        // and the engine accepting it; it is cleared on handoff, on Resume and
-        // when a replacement activity supersedes the request.
-        let local_clear_requested_at = self.state.last_clear_requested_at();
-        let clear_requested_at = status.clear_requested_at.or(local_clear_requested_at);
-        let clear_pending = status.clear_pending || local_clear_requested_at.is_some();
-        let connection = ConnectionInfo {
+        // and the engine accepting it; handoff or Resume clears this local copy.
+        let mut connection = ConnectionInfo {
             state,
             mode,
             app_id_configured: self.config.discord.app_id.is_some(),
@@ -735,12 +1058,12 @@ impl EngineLoop {
             rate_limited: status.rate_limited,
             reconnect_attempt: status.reconnect_attempt,
             last_sent_at: status.last_sent_at,
-            clear_pending,
+            clear_pending: status.clear_pending,
             clear_unconfirmed: status.clear_unconfirmed,
-            clear_requested_at,
+            clear_requested_at: status.clear_requested_at,
             clear_ack_at: status.clear_ack_at,
             clear_noop_at: status.clear_noop_at,
-            publication_pending,
+            publication_pending: status.publication_pending || self.state.publication_pending(),
             dynamic_name: status.dynamic_name,
         };
         let key = format!(
@@ -772,12 +1095,20 @@ impl EngineLoop {
             self.last_connection_log = Some(key);
         }
         let last_sent_at = status.last_sent_at;
-        self.state.update_dashboard(|dashboard| {
-            dashboard.connection = connection;
-            dashboard.timestamps.last_detection_at =
-                dashboard.timestamps.last_detection_at.or(Some(now));
-            dashboard.timestamps.last_update_at = last_sent_at;
-        });
+        self.state
+            .update_dashboard_at_revision(self.revision, |dashboard| {
+                // A newer click may have arrived since the transport snapshot.
+                if let Some(at) = self.state.last_clear_requested_at() {
+                    connection.clear_requested_at = connection.clear_requested_at.max(Some(at));
+                    connection.clear_pending = true;
+                    connection.clear_unconfirmed = false;
+                }
+                connection.publication_pending |= connection.clear_pending
+                    || self.awaiting_discovery()
+                    || self.state.publication_pending();
+                dashboard.connection = connection;
+                dashboard.timestamps.last_update_at = last_sent_at;
+            });
     }
 }
 
@@ -785,10 +1116,42 @@ fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
     previous.discord != next.discord
         || previous.selection != next.selection
         || previous.idle != next.idle
+        || previous.idle_detection != next.idle_detection
         || previous.privacy != next.privacy
         || previous.compatibility != next.compatibility
         || previous.profile_overrides != next.profile_overrides
         || previous.custom_profiles != next.custom_profiles
+        || previous.universal_apps != next.universal_apps
+        || previous.automation != next.automation
+}
+
+fn needs_revocation_clear(previous: &Config, next: &Config) -> bool {
+    previous.automation.enabled != next.automation.enabled
+        || (next.automation.enabled
+            && next
+                .automation
+                .excluded_package_keys
+                .difference(&previous.automation.excluded_package_keys)
+                .next()
+                .is_some())
+        || previous
+            .universal_apps
+            .iter()
+            .filter(|app| app.enabled)
+            .any(|app| {
+                !next
+                    .universal_app(&app.key)
+                    .is_some_and(|rule| rule.enabled)
+            })
+}
+
+fn automatic_presence_profile(profile: &ResolvedProfile) -> ResolvedProfile {
+    let mut profile = profile.clone();
+    profile.activity_label = "In use".to_string();
+    profile.details_template = None;
+    profile.state_template = None;
+    profile.artwork = ArtworkConfig::default();
+    profile
 }
 
 fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -805,6 +1168,28 @@ fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
         return Ok(Some(Vec::new()));
     }
     Ok(Some(bytes))
+}
+
+fn publication_candidates(
+    observed: &[ProfileProcesses],
+    tracker: &SessionTracker,
+    registry: &Registry,
+) -> Vec<Candidate> {
+    observed
+        .iter()
+        .filter_map(|group| {
+            let profile = registry
+                .get(&group.profile_id)
+                .filter(|profile| profile.enabled)?;
+            let session = tracker.get(&group.profile_id)?;
+            Some(Candidate {
+                profile_id: profile.id.clone(),
+                category: profile.category,
+                priority: profile.priority,
+                session_start_ms: session.start_ms,
+            })
+        })
+        .collect()
 }
 
 fn watched_names(registry: &Registry) -> BTreeSet<String> {
@@ -827,7 +1212,7 @@ fn bridge_status_key(status: BridgeStatus) -> &'static str {
     }
 }
 
-fn integration_label(profile: &ResolvedProfile) -> &'static str {
+pub(crate) fn integration_label(profile: &ResolvedProfile) -> &'static str {
     if !profile.bridge_supported {
         return "Process detection";
     }
@@ -843,20 +1228,74 @@ fn integration_label(profile: &ResolvedProfile) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_presence_omits_rule_templates_and_artwork() {
+        let mut config = Config::default();
+        let override_profile = config.override_entry("opencode");
+        override_profile.details = Some("Fixture private detail".into());
+        override_profile.state = Some("Fixture private state".into());
+        override_profile.artwork.large_image = Some("fixture_asset".into());
+        override_profile.artwork.large_text = Some("Fixture private tooltip".into());
+        let registry = Registry::build(&config);
+        let profile = automatic_presence_profile(registry.get("opencode").unwrap());
+        let start_ms = 1_800_000_000_000;
+        let built = build_presence(BuildInput {
+            profile: &profile,
+            session_start_ms: start_ms,
+            metadata: None,
+            privacy: &config.privacy,
+            discord_app_id: None,
+            neutral_artwork: &ArtworkConfig::default(),
+            allow_dynamic_name: true,
+            source: SelectionSource::Foreground,
+            now_ms: start_ms + 2_000,
+        })
+        .unwrap();
+        assert_eq!(built.available_capability, CapabilityLevel::L1);
+        assert_eq!(built.snapshot.activity.details.as_deref(), Some("In use"));
+        assert!(built.snapshot.activity.state.is_none());
+        assert!(built.snapshot.activity.assets.is_none());
+        assert_eq!(built.snapshot.session_start_ms, start_ms);
+        assert!(built.snapshot.discord_app_id.is_none());
+    }
     use std::time::{Duration, Instant};
 
     #[test]
     fn shutdown_wait_is_bounded_when_the_worker_is_stuck() {
-        let handle = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(400)));
+        let (entered, receiving) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (finished, settled) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+            finished.send(()).unwrap();
+        });
+        receiving.recv_timeout(Duration::from_secs(1)).unwrap();
         let started = Instant::now();
-        assert!(!join_with_timeout(handle, Duration::from_millis(40)));
+        let result = join_with_timeout(handle, Duration::ZERO);
+        release.send(()).unwrap();
+        settled.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(result.is_none());
         assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[test]
     fn finished_worker_is_joined() {
-        let handle = std::thread::spawn(|| {});
-        assert!(join_with_timeout(handle, Duration::from_secs(2)));
+        let handle = std::thread::spawn(|| ShutdownClear::Acknowledged);
+        assert_eq!(
+            join_with_timeout(handle, Duration::from_secs(2)),
+            Some(ShutdownClear::Acknowledged)
+        );
+    }
+
+    #[test]
+    fn a_panicked_worker_has_no_clear_outcome() {
+        let handle = std::thread::spawn(|| panic!("synthetic shutdown failure"));
+        assert_eq!(
+            join_with_timeout(handle, Duration::from_secs(2)),
+            None::<()>
+        );
     }
 
     #[test]
@@ -886,15 +1325,131 @@ mod tests {
             clean: true,
             monitor_joined: true,
             engine_joined: true,
+            clear: Some(ShutdownClear::Unconfirmed),
             elapsed_ms: 42,
         };
         assert!(clean.summary().contains("clean=true"));
+        assert!(clean.summary().contains("clear=Some(Unconfirmed)"));
         let incomplete = ShutdownReport {
             clean: false,
             monitor_joined: true,
             engine_joined: false,
+            clear: None,
             elapsed_ms: 4_000,
         };
         assert!(incomplete.summary().contains("engine_joined=false"));
+        assert!(incomplete.summary().contains("clear=None"));
+    }
+
+    #[test]
+    fn resume_cursor_rejects_replays_and_requires_fresh_current_generation() {
+        let mut cursor = DiscoveryCursor::default();
+        let acquired = DiscoverySnapshot {
+            taken_at_ms: 4_000,
+            ..Default::default()
+        };
+        let after_gap = DiscoverySnapshot {
+            taken_at_ms: 20_000,
+            ..Default::default()
+        };
+        assert_eq!(cursor.accept(0, 0, 1, acquired.clone()), Some(false));
+        assert!(cursor.awaiting(1));
+        assert!(cursor.take_current(1).is_none());
+        assert_eq!(cursor.accept(1, 0, 2, acquired.clone()), None);
+        assert_eq!(cursor.accept(1, 1, 3, after_gap.clone()), Some(true));
+        assert!(!cursor.awaiting(1));
+        let retained = cursor.take_current(1).unwrap();
+        assert_eq!(retained.taken_at_ms, 20_000);
+        cursor.snapshot = Some(retained);
+        assert_eq!(cursor.accept(1, 1, 3, acquired.clone()), None);
+        assert_eq!(cursor.take_current(1), Some(after_gap.clone()));
+        assert_eq!(cursor.accept(1, 1, 4, after_gap.clone()), Some(false));
+        assert_eq!(cursor.accept(2, 1, 8, after_gap.clone()), None);
+        assert_eq!(cursor.accept(2, 2, 9, after_gap), Some(true));
+    }
+
+    #[test]
+    fn gap_fixture_preserves_verified_anchor_and_withholds_revoked_pin() {
+        use signal_core::discord::mock::MockTransport;
+        use signal_core::discovery::ProcessEntry;
+
+        let mut config = Config::default();
+        let snapshot = DiscoverySnapshot {
+            taken_at_ms: 4_000,
+            foreground_pid: Some(100),
+            processes: vec![ProcessEntry {
+                pid: 100,
+                parent_pid: 1,
+                exe_name: "OpenCode.exe".into(),
+                exe_path: r"C:\Fixture\OpenCode.exe".into(),
+                start_ms: 1_000,
+                company: String::new(),
+                product_name: String::new(),
+                has_window: true,
+                package_family: None,
+                verified_package_process: false,
+            }],
+            ..Default::default()
+        };
+        let gate = crate::publication::PublicationGate::new();
+        let mut publisher =
+            Publisher::new(MockTransport::new(), 1, &config.reconnect, gate.clone());
+        let mut cursor = DiscoveryCursor::default();
+        let mut tracker = SessionTracker::default();
+        let registry = Registry::build(&config);
+        let (groups, _, _) = snapshot.group(&registry);
+        assert_eq!(cursor.accept(0, 0, 1, snapshot.clone()), Some(false));
+        tracker.update(&groups, 4_000);
+        let anchor = tracker.get("opencode").unwrap().start_ms;
+        let activity = signal_core::activity::Activity {
+            details: Some("Synthetic OpenCode".into()),
+            ..Default::default()
+        };
+        publisher.set_activity_at_revision(MOCK_APP_ID, Some(activity.clone()), 4_000, 0);
+        publisher.set_activity_at_revision(
+            MOCK_APP_ID,
+            Some(signal_core::activity::Activity {
+                details: Some("Revoked queued intent".into()),
+                ..Default::default()
+            }),
+            4_001,
+            0,
+        );
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+
+        let generation = gate.advance_observation();
+        let revision = gate.revision();
+        assert_eq!(gate.observation_generation(), generation);
+        assert!(cursor.awaiting(generation));
+        assert_eq!(cursor.accept(1, 0, 2, snapshot.clone()), None);
+        publisher.tick_at_revision(20_000, 0);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+        assert_eq!(cursor.accept(1, 1, 3, snapshot.clone()), Some(true));
+        tracker.mark_resumed(20_000);
+        publisher.force_reconnect(20_000);
+        tracker.update(&groups, 20_000);
+        assert_eq!(tracker.get("opencode").unwrap().start_ms, anchor);
+        assert_eq!(
+            publication_candidates(&groups, &tracker, &registry)[0].session_start_ms,
+            anchor
+        );
+        tracker.update(&[], 21_000);
+        assert!(tracker.get("opencode").is_some(), "anchor remains in grace");
+        assert!(
+            publication_candidates(&[], &tracker, &registry).is_empty(),
+            "an absent process cannot satisfy a pin"
+        );
+        config.override_entry("opencode").enabled = Some(false);
+        let registry = Registry::build(&config);
+        assert!(publication_candidates(&groups, &tracker, &registry).is_empty());
+        publisher.clear_at(ClearCause::Policy, 20_000, 20_000, revision);
+        publisher.tick_at_revision(30_000, revision);
+        assert_eq!(cursor.accept(1, 1, 3, snapshot), None);
+        assert!(publisher
+            .transport_mut()
+            .sends
+            .iter()
+            .skip(1)
+            .all(|(_, activity)| activity.is_none()));
     }
 }

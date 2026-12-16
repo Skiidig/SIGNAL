@@ -8,7 +8,7 @@ use crate::activity::{
 use crate::bridge::BridgeMetadata;
 use crate::config::{ArtworkConfig, PrivacyConfig};
 use crate::model::{CapabilityLevel, SelectionSource};
-use crate::privacy::sanitize_single_line;
+use crate::privacy::{redact_sensitive, sanitize_single_line};
 use crate::registry::ResolvedProfile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +75,11 @@ pub fn build_presence(input: BuildInput<'_>) -> Result<PresenceBuild, BuildError
     activity
         .validate(input.now_ms)
         .map_err(|err| BuildError::InvalidActivity(format!("activity failed validation: {err}")))?;
+    // The dashboard snapshot is an outward-facing preview even when the dynamic
+    // title is omitted. It must obey the same privacy policy as the payload.
+    let snapshot_display_name =
+        sanitize_single_line(&redact_sensitive(&snapshot_display_name), 128)
+            .unwrap_or_else(|| "Application".to_string());
 
     Ok(PresenceBuild {
         snapshot: PresenceSnapshot {
@@ -316,7 +321,7 @@ fn expand_template(
 mod tests {
     use super::*;
     use crate::bridge::{AgentState, ReasoningLevel};
-    use crate::config::{ArtworkConfig, Config};
+    use crate::config::{ArtworkConfig, Config, UniversalApp};
     use crate::registry::Registry;
 
     fn profile(id: &str) -> ResolvedProfile {
@@ -402,6 +407,67 @@ mod tests {
             output.snapshot.activity.timestamps.as_ref().unwrap().start,
             Some(1_790_000_000)
         );
+    }
+
+    #[test]
+    fn every_outward_field_is_redacted_before_preview_and_snapshot() {
+        let mut config = Config::default();
+        config.universal_apps.push(UniversalApp {
+            key: "exe:pathapp.exe".into(),
+            display_name: r#"C:\Secret\App"#.into(),
+            exe_names: vec!["pathapp.exe".into()],
+            install_dir_hint: Some(r"C:\Secret".into()),
+            activity_label: "Using C:\\Secret\\app".into(),
+            details: Some(r#"C:\Secret\details.txt"#.into()),
+            state: Some(r#"C:\Secret\state.txt"#.into()),
+            artwork: ArtworkConfig {
+                large_image: Some("signal_neutral".into()),
+                large_text: Some(r#"C:\Secret\large.txt"#.into()),
+                small_image: Some("signal_neutral".into()),
+                small_text: Some(r#"C:\Secret\small.txt"#.into()),
+            },
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        let profile = registry
+            .all()
+            .iter()
+            .find(|profile| profile.id == crate::identity::profile_id_for_key("exe:pathapp.exe"))
+            .expect("universal profile");
+        let output = build_with_artwork(
+            profile,
+            None,
+            PrivacyConfig::default(),
+            true,
+            ArtworkConfig {
+                large_image: Some("signal_neutral".into()),
+                ..Default::default()
+            },
+        );
+        let activity = &output.snapshot.activity;
+        for value in [
+            output.snapshot.display_name.as_str(),
+            activity.name.as_deref().unwrap_or_default(),
+            activity.details.as_deref().unwrap_or_default(),
+            activity.state.as_deref().unwrap_or_default(),
+            activity
+                .assets
+                .as_ref()
+                .and_then(|assets| assets.large_text.as_deref())
+                .unwrap_or_default(),
+            activity
+                .assets
+                .as_ref()
+                .and_then(|assets| assets.small_text.as_deref())
+                .unwrap_or_default(),
+        ] {
+            assert!(!value.contains("Secret"), "raw path leaked: {value}");
+            assert!(
+                value.contains("[path hidden]"),
+                "redaction marker missing: {value}"
+            );
+        }
     }
 
     #[test]
@@ -733,5 +799,69 @@ mod tests {
             output.snapshot.activity.details.as_deref(),
             Some("Local tool")
         );
+    }
+
+    #[test]
+    fn fx_p2_snapshot_model_is_separate_from_redacted_activity_state() {
+        let mut report = metadata();
+        report.model = Some(r#""D:/Private Models/DoNotPublish.txt""#.into());
+        let output = build(
+            &profile("opencode"),
+            Some(&report),
+            PrivacyConfig::default(),
+        );
+        let state = output.snapshot.activity.state.as_deref().unwrap();
+        assert!(
+            state.contains("[path hidden]"),
+            "outbound activity.state is redacted: {state}"
+        );
+        assert!(!state.contains("Private"));
+        // `snapshot.model` is the toggle-filtered metadata value, kept
+        // separate from the redacted outbound activity text. No broader
+        // redaction guarantee is claimed for it.
+        assert_eq!(
+            output.snapshot.model.as_deref(),
+            Some(r#""D:/Private Models/DoNotPublish.txt""#)
+        );
+    }
+
+    #[test]
+    fn fx_p2_user_authored_literals_survive_metadata_toggles() {
+        let mut config = Config::default();
+        let over = config.override_entry("opencode");
+        over.details = Some("Working in SecretProject".into());
+        over.state = Some("Note · {model}".into());
+        let registry = Registry::build(&config);
+        let resolved = registry.get("opencode").unwrap();
+
+        let shown = build(resolved, Some(&metadata()), config.privacy.clone());
+        assert_eq!(
+            shown.snapshot.activity.details.as_deref(),
+            Some("Working in SecretProject")
+        );
+        // `expand_template` also collapses the separator around tokens.
+        assert_eq!(
+            shown.snapshot.activity.state.as_deref(),
+            Some("Note GPT-5.2")
+        );
+
+        let hidden = build(
+            resolved,
+            Some(&metadata()),
+            PrivacyConfig {
+                show_model_names: false,
+                show_reasoning: false,
+                show_task_state: false,
+                ..Default::default()
+            },
+        );
+        // Explicit user-authored (non-token, non-path) literals are
+        // unaffected by metadata toggles; only expanded tokens are removed.
+        assert_eq!(
+            hidden.snapshot.activity.details.as_deref(),
+            Some("Working in SecretProject")
+        );
+        assert_eq!(hidden.snapshot.activity.state.as_deref(), Some("Note"));
+        assert_eq!(hidden.snapshot.model, None);
     }
 }

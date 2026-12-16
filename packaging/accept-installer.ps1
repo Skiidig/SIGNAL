@@ -8,12 +8,13 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Output = Join-Path $Repo 'target/windows-release'
-$Installer = Join-Path $Output 'assets/SIGNAL_1.0.0_x64-setup.exe'
+$Installer = Join-Path $Output 'assets/SIGNAL_2.1.0_x64-setup.exe'
 $Baseline = Join-Path $Output 'fixtures/SIGNAL_0.9.0_x64-setup.exe'
 $Probe = Join-Path $Output 'fixtures/ci_release_probe.exe'
 $RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$RunValueName = 'SIGNAL V2.1 Preview'
 $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SIGNAL'
-$ConfigPath = Join-Path $env:APPDATA 'SIGNAL/config.json'
+$ConfigPath = Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles/profile-daily/config/config.json'
 $InstalledExe = Join-Path $env:LOCALAPPDATA 'SIGNAL/signal.exe'
 $Uninstaller = Join-Path $env:LOCALAPPDATA 'SIGNAL/uninstall.exe'
 
@@ -26,7 +27,7 @@ function Get-StartupValue {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RunKey)
     if ($null -eq $key) { return }
     try {
-        $key.GetValue('SIGNAL', $null)
+        $key.GetValue($RunValueName, $null)
     } finally {
         $key.Dispose()
     }
@@ -85,16 +86,18 @@ function Assert-AppStarts {
         $env:WEBVIEW2_USER_DATA_FOLDER = $previousData
     }
     try {
-        $log = Join-Path $env:LOCALAPPDATA 'SIGNAL/logs/signal.log'
+        $profileRoot = Join-Path $env:LOCALAPPDATA 'SIGNAL/profiles/profile-daily'
+        $webviewDir = Join-Path $profileRoot 'webview'
+        $log = Join-Path $profileRoot 'logs/signal.log'
         Wait-For {
-            -not $app.HasExited -and (Test-Path -LiteralPath $profile) -and
+            -not $app.HasExited -and (Test-Path -LiteralPath $webviewDir) -and
                 (Test-Path -LiteralPath $log) -and
                 (Select-String -LiteralPath $log -SimpleMatch 'SIGNAL starting' -Quiet)
         } 'The installed application did not start with WebView2 on the runner.'
     } catch {
         if ($app.HasExited) { Write-Host "SIGNAL exited with code $($app.ExitCode)." }
         else { Write-Host "SIGNAL stayed alive in runner session $($app.SessionId)." }
-        Write-Host "WebView2 profile created: $(Test-Path -LiteralPath $profile)"
+        Write-Host "WebView2 profile created: $(Test-Path -LiteralPath $webviewDir)"
         Get-Content -LiteralPath $startupError -ErrorAction SilentlyContinue | Select-Object -Last 12 | Write-Host
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 10 | Write-Host }
         throw
@@ -108,7 +111,7 @@ function Assert-AppStarts {
 
 function Set-UpgradeFixture {
     Invoke-Probe seed
-    $null = New-ItemProperty -LiteralPath "HKCU:\$RunKey" -Name SIGNAL -PropertyType String -Value ('"{0}"' -f $InstalledExe) -Force
+    $null = New-ItemProperty -LiteralPath "HKCU:\$RunKey" -Name $RunValueName -PropertyType String -Value ('"{0}" --profile daily' -f $InstalledExe) -Force
 }
 
 Assert-That ((Get-Process -Id $PID).SessionId -gt 0) 'The runner has no interactive desktop session for WebView2.'
@@ -117,13 +120,13 @@ Assert-That (-not (Test-Path -LiteralPath $UninstallKey) -and -not (Test-Path -L
 Assert-That (-not (Get-Process -Name signal,Discord -ErrorAction SilentlyContinue)) 'An unrelated app is running on the runner.'
 
 Invoke-Setup $Installer @('/S')
-Assert-Installed '1.0.0'
+Assert-Installed '2.1.0'
 Assert-That (-not (Get-StartupValue)) 'Clean setup registered startup without consent.'
 Write-Host 'Passed: clean per-user installation, installed notice hashes, and no unsolicited startup registration.'
 Assert-AppStarts
 Invoke-Probe enable
 try {
-    Assert-That ((Get-StartupValue) -eq ('"{0}"' -f $Probe)) 'The native startup code did not register its executable.'
+    Assert-That ((Get-StartupValue) -eq ('"{0}" --profile daily' -f $Probe)) 'The native startup code did not register its executable.'
 } finally {
     Invoke-Probe disable
     Assert-That (-not (Get-StartupValue)) 'Disabling startup left the registry value.'
@@ -142,14 +145,14 @@ Assert-Installed '0.9.0'
 Set-UpgradeFixture
 $savedHash = (Get-FileHash -LiteralPath $ConfigPath).Hash
 $savedStartup = Get-StartupValue
-Assert-That ($savedStartup -eq ('"{0}"' -f $InstalledExe)) 'Upgrade baseline lacks startup registration.'
+Assert-That ($savedStartup -eq ('"{0}" --profile daily' -f $InstalledExe)) 'Upgrade baseline lacks startup registration.'
 
 Invoke-Setup $Installer @('/S')
-Assert-Installed '1.0.0'
+Assert-Installed '2.1.0'
 Assert-That ((Get-FileHash -LiteralPath $ConfigPath).Hash -eq $savedHash) 'Upgrade changed the configuration file.'
 Assert-That ((Get-StartupValue) -eq $savedStartup) 'Upgrade changed the startup registry value.'
 Invoke-Probe verify
-Write-Host 'Passed: synthetic 0.9.0 to 1.0.0 upgrade preserved configuration and startup registration.'
+Write-Host 'Passed: synthetic 0.9.0 to 2.1.0 upgrade preserved configuration and startup registration.'
 
 Invoke-Setup $Uninstaller @('/S', '/DELETEAPPDATA')
 Wait-For {

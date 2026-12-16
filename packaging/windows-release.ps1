@@ -16,8 +16,8 @@ $Config = Join-Path $Repo 'src-tauri/tauri.release.conf.json'
 $BaselineConfig = Join-Path $Repo 'packaging/upgrade-baseline.json'
 $BinaryDir = Join-Path $Repo "target/$Target/release"
 $InstallerDir = Join-Path $BinaryDir 'bundle/nsis'
-$Installer = 'SIGNAL_1.0.0_x64-setup.exe'
-$Portable = 'SIGNAL_1.0.0_x64-portable.zip'
+$Installer = 'SIGNAL_2.1.0_x64-setup.exe'
+$Portable = 'SIGNAL_2.1.0_x64-portable.zip'
 $Cli = 'node_modules/@tauri-apps/cli/tauri.js'
 
 if (Test-Path -LiteralPath $Output) { throw 'Use a fresh output directory for each release build.' }

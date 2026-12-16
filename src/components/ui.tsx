@@ -328,6 +328,43 @@ export function TextField({
   );
 }
 
+/** Compact search field used by list views. Labelled for screen readers. */
+export function SearchInput({
+  value,
+  onChange,
+  label,
+  placeholder = "Search",
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  placeholder?: string;
+}) {
+  return (
+    <div className="search-input">
+      <Icon name="search" size={15} />
+      <input
+        type="search"
+        value={value}
+        aria-label={label}
+        placeholder={placeholder}
+        onChange={(event) => onChange(event.target.value)}
+        spellCheck={false}
+      />
+      {value ? (
+        <button
+          type="button"
+          className="search-clear"
+          aria-label="Clear search"
+          onClick={() => onChange("")}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function NumberField({
   id,
   label,

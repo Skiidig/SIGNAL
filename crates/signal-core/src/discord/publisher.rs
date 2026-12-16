@@ -16,7 +16,7 @@
 //! - `clear_request`: an explicit, serialized request to remove SIGNAL's own
 //!   activity. It survives failures and reconnects until acknowledged.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::activity::Activity;
@@ -35,7 +35,14 @@ use crate::publication::PublicationGate;
 pub enum ClearCause {
     User,
     Policy,
+    Revocation,
     Shutdown,
+}
+
+impl ClearCause {
+    fn blocks_replacement(self) -> bool {
+        matches!(self, Self::User | Self::Revocation)
+    }
 }
 
 /// Discord tolerates roughly two new connections per minute per client. SIGNAL
@@ -90,6 +97,8 @@ impl ConnectionBudget {
 pub struct DesiredActivity {
     pub app_id: String,
     pub activity: Option<Activity>,
+    /// Local-only authorization identity for an approved-app activity.
+    approved_profile: Option<String>,
     /// Monotonic internal serial. It correlates an acknowledgement with the
     /// exact intent that produced the frame; it is never sent to Discord.
     pub serial: u64,
@@ -99,7 +108,9 @@ impl DesiredActivity {
     /// Intent equality ignores the serial so de-duplication keeps working while
     /// acknowledgement tracking stays exact.
     fn same_intent(&self, other: &Self) -> bool {
-        self.app_id == other.app_id && self.activity == other.activity
+        self.app_id == other.app_id
+            && self.activity == other.activity
+            && self.approved_profile == other.approved_profile
     }
 }
 
@@ -111,6 +122,14 @@ struct ClearRequest {
     requested_at_ms: i64,
     simulated: bool,
     attempts: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownClear {
+    NotRequested,
+    NothingToClear,
+    Acknowledged,
+    Unconfirmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,12 +193,17 @@ pub struct Publisher<T: DiscordTransport> {
     /// Identity whose activity may still be visible. Kept separately from the
     /// connection so a failed clear can still target the right application.
     remote_app: Option<String>,
+    /// An unconfirmed send can leave either the last acknowledged profile
+    /// or an attempted replacement visible.
+    remote_approved_profiles: BTreeSet<String>,
     /// Transport on which the remote activity was last attempted. Prevents the
     /// mock sentinel or a mock acknowledgement from authorising a Live clear.
     remote_simulated: Option<bool>,
     clear_request: Option<ClearRequest>,
     clear_ack_at: Option<i64>,
+    clear_ack_cause: Option<ClearCause>,
     clear_noop_at: Option<i64>,
+    shutdown_clear: Option<ShutdownClear>,
     clear_failures: u32,
     connected_app: Option<String>,
     session_epoch: u64,
@@ -216,10 +240,13 @@ impl<T: DiscordTransport> Publisher<T> {
             last_ack_at: None,
             remote_may_hold: false,
             remote_app: None,
+            remote_approved_profiles: BTreeSet::new(),
             remote_simulated: None,
             clear_request: None,
             clear_ack_at: None,
+            clear_ack_cause: None,
             clear_noop_at: None,
+            shutdown_clear: None,
             clear_failures: 0,
             connected_app: None,
             session_epoch: 0,
@@ -268,10 +295,38 @@ impl<T: DiscordTransport> Publisher<T> {
     pub fn set_activity_at_revision(
         &mut self,
         app_id: &str,
-        mut activity: Option<Activity>,
+        activity: Option<Activity>,
         now_ms: i64,
         revision: u64,
     ) {
+        self.set_profile_activity_at_revision(app_id, activity, None, now_ms, revision);
+    }
+
+    pub fn has_approved_intent(&self) -> bool {
+        !self.remote_approved_profiles.is_empty()
+            || self
+                .desired
+                .as_ref()
+                .is_some_and(|item| item.approved_profile.is_some())
+    }
+
+    pub fn approved_activity_lost_eligibility(&self, eligible: &BTreeSet<&str>) -> bool {
+        self.remote_approved_profiles
+            .iter()
+            .any(|profile| !eligible.contains(profile.as_str()))
+    }
+
+    pub fn set_profile_activity_at_revision(
+        &mut self,
+        app_id: &str,
+        mut activity: Option<Activity>,
+        approved_profile: Option<&str>,
+        now_ms: i64,
+        revision: u64,
+    ) {
+        if self.state == PublisherState::Closed {
+            return;
+        }
         if activity.is_none() {
             self.clear_at(ClearCause::Policy, now_ms, now_ms, revision);
             return;
@@ -304,6 +359,7 @@ impl<T: DiscordTransport> Publisher<T> {
         let next = DesiredActivity {
             app_id: app_id.to_string(),
             activity,
+            approved_profile: approved_profile.map(str::to_owned),
             serial: self.next_serial(),
         };
         if let Some(desired) = &self.desired {
@@ -314,12 +370,21 @@ impl<T: DiscordTransport> Publisher<T> {
                 self.tick_at_revision(now_ms, revision);
                 return;
             }
+            if desired.approved_profile != next.approved_profile {
+                // Identical text can belong to distinct profiles. Only a
+                // real write transfers the tracked authorization identity.
+                self.updates.forget_last();
+            }
         }
         if self.desired.as_ref().map(|desired| desired.app_id.as_str()) != Some(app_id) {
             self.updates.note_app_change(app_id);
         }
         self.desired = Some(next);
-        self.drive(now_ms, revision);
+        if self.state != PublisherState::Backoff
+            || self.next_attempt_at.is_none_or(|at| now_ms >= at)
+        {
+            self.drive(now_ms, revision);
+        }
     }
 
     /// Requests removal of SIGNAL's own activity. The request is idempotent:
@@ -355,6 +420,7 @@ impl<T: DiscordTransport> Publisher<T> {
         if targets_mock == Some(true) && !current_simulated {
             self.remote_may_hold = false;
             self.remote_app = None;
+            self.remote_approved_profiles.clear();
             self.remote_simulated = None;
             self.clear_request = None;
             self.desired = None;
@@ -373,6 +439,7 @@ impl<T: DiscordTransport> Publisher<T> {
             // already acknowledged at or after this request is the same safety
             // action completing, not a contradictory no-op.
             let already_cleared = cause == ClearCause::User
+                && self.clear_ack_cause == Some(ClearCause::Policy)
                 && self
                     .clear_ack_at
                     .map(|ack| ack >= requested_at_ms)
@@ -394,9 +461,9 @@ impl<T: DiscordTransport> Publisher<T> {
             .clear_request
             .as_ref()
             .map(|request| request.app_id.clone())
+            .or_else(|| self.remote_app.clone())
             .or_else(|| self.connected_app.clone())
             .or_else(|| self.last_acked.as_ref().map(|acked| acked.app_id.clone()))
-            .or_else(|| self.remote_app.clone())
             .or_else(|| self.desired.as_ref().map(|desired| desired.app_id.clone()))
         else {
             self.desired = None;
@@ -404,7 +471,8 @@ impl<T: DiscordTransport> Publisher<T> {
             self.state = PublisherState::Idle;
             return;
         };
-        if self.clear_request.is_none() {
+        let had_clear = self.clear_request.is_some();
+        if !had_clear {
             let serial = self.next_serial();
             self.clear_request = Some(ClearRequest {
                 serial,
@@ -415,10 +483,12 @@ impl<T: DiscordTransport> Publisher<T> {
                 attempts: 0,
             });
             self.clear_failures = 0;
-        } else if cause == ClearCause::User {
-            if let Some(request) = self.clear_request.as_mut() {
-                request.cause = ClearCause::User;
-                request.requested_at_ms = request.requested_at_ms.min(requested_at_ms);
+        } else if let Some(request) = self.clear_request.as_mut() {
+            if cause == ClearCause::User {
+                request.cause = cause;
+                request.requested_at_ms = request.requested_at_ms.max(requested_at_ms);
+            } else if cause == ClearCause::Revocation && request.cause == ClearCause::Policy {
+                request.cause = cause;
             }
         }
         let request = self
@@ -427,14 +497,10 @@ impl<T: DiscordTransport> Publisher<T> {
             .expect("a clear request exists at this point");
         let serial = request.serial;
         let request_simulated = request.simulated;
-        let already_requested = self
-            .desired
-            .as_ref()
-            .map(|desired| desired.activity.is_none() && desired.serial == serial)
-            .unwrap_or(false);
         self.desired = Some(DesiredActivity {
             app_id,
             activity: None,
+            approved_profile: None,
             serial,
         });
         if request_simulated != current_simulated {
@@ -452,7 +518,7 @@ impl<T: DiscordTransport> Publisher<T> {
         // clears respect the reconnect backoff so they cannot become a retry
         // storm; `tick` retries when the backoff expires.
         let due = self.next_attempt_at.map(|at| now_ms >= at).unwrap_or(true);
-        if !already_requested || self.state != PublisherState::Backoff || due {
+        if !had_clear || self.state != PublisherState::Backoff || due {
             self.drive(now_ms, revision);
         }
     }
@@ -465,7 +531,10 @@ impl<T: DiscordTransport> Publisher<T> {
     /// Tick under an explicit policy revision. Connection health and backoff
     /// work happen first; the revision is checked again at the dispatch boundary.
     pub fn tick_at_revision(&mut self, now_ms: i64, revision: u64) {
-        if self.state == PublisherState::Error || self.state == PublisherState::Closed {
+        if self.state == PublisherState::Error
+            || self.state == PublisherState::Closed
+            || self.publication.is_closed()
+        {
             return;
         }
         if self.connected_app.is_some() {
@@ -480,13 +549,14 @@ impl<T: DiscordTransport> Publisher<T> {
         }
         // A pending clear must not be erased by an owner that has nothing else
         // to say. Re-materialize its intent after failures or discovery clears.
-        // If a replacement activity is desired, leave it alone: its eventual
-        // acknowledgement supersedes the clear.
+        // Retain the latest replacement intent while dispatching a pending
+        // user clear first.
         if let Some(request) = self.clear_request.clone() {
             if self.desired.is_none() {
                 self.desired = Some(DesiredActivity {
                     app_id: request.app_id,
                     activity: None,
+                    approved_profile: None,
                     serial: request.serial,
                 });
             }
@@ -519,7 +589,10 @@ impl<T: DiscordTransport> Publisher<T> {
             self.desired = None;
         }
         self.updates.forget_last();
-        if self.state != PublisherState::Closed && self.state != PublisherState::Error {
+        if !matches!(
+            self.state,
+            PublisherState::Closed | PublisherState::Error | PublisherState::Backoff
+        ) {
             self.state = if self.connected_app.is_some() {
                 PublisherState::Ready
             } else {
@@ -533,6 +606,9 @@ impl<T: DiscordTransport> Publisher<T> {
     /// rebuilds and republishes from scratch. A pending clear is retained and
     /// re-driven, because that is the user's safety request.
     pub fn force_reconnect(&mut self, now_ms: i64) {
+        if self.state == PublisherState::Closed {
+            return;
+        }
         self.drop_connection(now_ms);
         self.backoff.reset();
         self.next_attempt_at = None;
@@ -540,26 +616,48 @@ impl<T: DiscordTransport> Publisher<T> {
         self.desired = self.clear_request.as_ref().map(|request| DesiredActivity {
             app_id: request.app_id.clone(),
             activity: None,
+            approved_profile: None,
             serial: request.serial,
         });
         self.state = PublisherState::Idle;
     }
 
-    pub fn shutdown(&mut self, clear_activity: bool, now_ms: i64) {
-        if clear_activity
+    pub fn shutdown(&mut self, clear_activity: bool, now_ms: i64) -> ShutdownClear {
+        if let Some(outcome) = self.shutdown_clear {
+            return outcome;
+        }
+        let requested = clear_activity || self.clear_request.is_some();
+        let ack = requested
             && self.remote_may_hold
             && self.remote_simulated == Some(self.transport.is_simulated())
-            && self.connected_app.is_some()
-            && self.transport.send_activity(self.pid, None, now_ms).is_ok()
-        {
+            && self.remote_app.is_some()
+            && self.connected_app == self.remote_app
+            && self.transport.send_activity(self.pid, None, now_ms).is_ok();
+        let clear = if !requested {
+            ShutdownClear::NotRequested
+        } else if ack {
+            ShutdownClear::Acknowledged
+        } else if self.remote_may_hold || self.clear_request.is_some() {
+            ShutdownClear::Unconfirmed
+        } else {
+            ShutdownClear::NothingToClear
+        };
+        if ack {
             self.remote_may_hold = false;
             self.remote_app = None;
+            self.remote_approved_profiles.clear();
+            self.clear_ack_at = Some(
+                self.clear_request
+                    .as_ref()
+                    .map_or(now_ms, |request| now_ms.max(request.requested_at_ms)),
+            );
+            self.clear_ack_cause = self.clear_request.as_ref().map(|request| request.cause);
             self.clear_request = None;
-            self.clear_ack_at = Some(now_ms);
             self.last_ack_at = Some(now_ms);
             self.last_acked = self.connected_app.clone().map(|app_id| DesiredActivity {
                 app_id,
                 activity: None,
+                approved_profile: None,
                 serial: self.next_serial(),
             });
         }
@@ -567,6 +665,8 @@ impl<T: DiscordTransport> Publisher<T> {
         self.connected_app = None;
         self.desired = None;
         self.state = PublisherState::Closed;
+        self.shutdown_clear = Some(clear);
+        clear
     }
 
     pub fn status(&self) -> PublisherStatus {
@@ -623,7 +723,22 @@ impl<T: DiscordTransport> Publisher<T> {
     }
 
     fn drive(&mut self, now_ms: i64, revision: u64) {
-        let Some(desired) = self.desired.clone() else {
+        if self.publication.is_closed() {
+            return;
+        }
+        let blocking_clear = self
+            .clear_request
+            .as_ref()
+            .filter(|request| request.cause.blocks_replacement());
+        let intent = blocking_clear
+            .map(|request| DesiredActivity {
+                app_id: request.app_id.clone(),
+                activity: None,
+                approved_profile: None,
+                serial: request.serial,
+            })
+            .or_else(|| self.desired.clone());
+        let Some(desired) = intent else {
             self.state = PublisherState::Idle;
             return;
         };
@@ -660,7 +775,12 @@ impl<T: DiscordTransport> Publisher<T> {
                 // Changing application identity requires a new handshake. Clear
                 // the previous identity on our own connection first; this never
                 // touches another client's presence.
-                let _ = self.transport.send_activity(self.pid, None, now_ms);
+                if self.remote_may_hold && self.remote_app == self.connected_app {
+                    let Some(_permit) = self.publication.begin(revision) else {
+                        return;
+                    };
+                    let _ = self.transport.send_activity(self.pid, None, now_ms);
+                }
                 self.drop_connection(now_ms);
             }
             let wait = self.connection_budget.wait_ms(&desired.app_id, now_ms);
@@ -712,7 +832,7 @@ impl<T: DiscordTransport> Publisher<T> {
             && self
                 .clear_request
                 .as_ref()
-                .map(|request| request.cause == ClearCause::Policy)
+                .map(|request| matches!(request.cause, ClearCause::Policy | ClearCause::Revocation))
                 .unwrap_or(false);
         let decision = if policy_clear {
             self.updates.evaluate_safety_clear(&desired.app_id, now_ms)
@@ -752,6 +872,8 @@ impl<T: DiscordTransport> Publisher<T> {
                     self.remote_may_hold = true;
                     self.remote_app = Some(desired.app_id.clone());
                     self.remote_simulated = Some(self.transport.is_simulated());
+                    self.remote_approved_profiles
+                        .extend(desired.approved_profile.clone());
                 }
                 let app_id = desired.app_id.clone();
                 let activity = desired.activity.clone();
@@ -760,6 +882,11 @@ impl<T: DiscordTransport> Publisher<T> {
                     .send_activity(self.pid, desired.activity.as_ref(), now_ms)
                 {
                     Ok(()) => {
+                        if desired.activity.is_some() {
+                            self.remote_approved_profiles.clear();
+                            self.remote_approved_profiles
+                                .extend(desired.approved_profile.clone());
+                        }
                         if desired
                             .activity
                             .as_ref()
@@ -828,6 +955,15 @@ impl<T: DiscordTransport> Publisher<T> {
     fn record_ack(&mut self, desired: DesiredActivity, now_ms: i64) {
         let is_clear = desired.activity.is_none();
         let current_simulated = self.transport.is_simulated();
+        if is_clear
+            && self.clear_request.as_ref().is_some_and(|request| {
+                request.serial != desired.serial
+                    || request.simulated != current_simulated
+                    || request.app_id != desired.app_id
+            })
+        {
+            return;
+        }
         self.last_ack_epoch = self.session_epoch;
         self.last_ack_at = Some(now_ms);
         self.last_acked = Some(desired.clone());
@@ -835,23 +971,19 @@ impl<T: DiscordTransport> Publisher<T> {
             // The acknowledged clear completes the request only when it is the
             // exact serial we asked for on this transport. A clear sent for an
             // older intent cannot silently confirm a newer request.
-            let matches = self
-                .clear_request
-                .as_ref()
-                .map(|request| {
-                    request.serial == desired.serial && request.simulated == current_simulated
-                })
-                .unwrap_or(false);
-            if matches {
+            if let Some(request) = self.clear_request.as_ref() {
+                self.clear_ack_at = Some(now_ms.max(request.requested_at_ms));
+                self.clear_ack_cause = Some(request.cause);
                 self.clear_request = None;
-                self.clear_ack_at = Some(now_ms);
                 self.clear_failures = 0;
                 self.remote_may_hold = false;
                 self.remote_app = None;
+                self.remote_approved_profiles.clear();
                 self.remote_simulated = Some(current_simulated);
             } else if self.clear_request.is_none() {
                 self.remote_may_hold = false;
                 self.remote_app = None;
+                self.remote_approved_profiles.clear();
                 self.remote_simulated = Some(current_simulated);
             }
         } else {
@@ -861,7 +993,9 @@ impl<T: DiscordTransport> Publisher<T> {
             if self
                 .clear_request
                 .as_ref()
-                .map(|request| request.simulated == current_simulated)
+                .map(|request| {
+                    !request.cause.blocks_replacement() && request.simulated == current_simulated
+                })
                 .unwrap_or(true)
             {
                 self.clear_request = None;
@@ -1037,6 +1171,26 @@ mod tests {
     }
 
     #[test]
+    fn revocation_clear_acknowledges_immediately_despite_minimum_gap() {
+        // Consent revocation is a safety clear: it bypasses the cosmetic
+        // 4 s update gap (clear_at t=100 after a send at t=0) so a revoked
+        // presence is removed promptly, and blocks replacement until acked.
+        let mut publisher = publisher(0);
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        publisher.clear(ClearCause::Revocation, 100);
+        let status = publisher.status();
+        assert!(!status.clear_pending);
+        assert_eq!(status.clear_ack_at, Some(100));
+        assert!(publisher.transport_mut().sends.last().unwrap().1.is_none());
+        publisher.set_activity(APP_A, Some(activity("bb")), 200);
+        assert!(!publisher.status().clear_pending);
+        assert!(
+            publisher.status().queued,
+            "replacement waits out the rate gap"
+        );
+    }
+
+    #[test]
     fn clear_during_backoff_does_not_republish() {
         let mut publisher = publisher(0);
         publisher.transport_mut().send_failures_remaining = 1;
@@ -1155,27 +1309,25 @@ mod tests {
     }
 
     #[test]
-    fn new_policy_activity_supersedes_pending_clear_on_ack() {
+    fn pending_user_clear_is_acknowledged_before_replacement_activity() {
         let mut publisher = publisher(0);
         publisher.set_activity(APP_A, Some(activity("aa")), 0);
-        // The user clear is coalesced behind the four-second update gap, so it
-        // stays pending until the replacement activity is acknowledged.
+        // A replacement may queue while the clear waits for the update gap.
         publisher.clear(ClearCause::User, 100);
         assert!(publisher.status().clear_pending);
         publisher.set_activity(APP_A, Some(activity("bb")), 200);
         assert!(
             publisher.status().clear_pending,
-            "pending until the replacement is acknowledged"
+            "pending until the clear itself is acknowledged"
         );
         publisher.tick(4_000);
         let status = publisher.status();
         assert!(!status.clear_pending);
         assert!(!status.clear_unconfirmed);
-        assert!(!status.publication_pending);
-        assert_eq!(
-            status.clear_ack_at, None,
-            "a superseded clear must not be reported as a completed clear"
-        );
+        assert!(status.publication_pending);
+        assert_eq!(status.clear_ack_at, Some(4_000));
+        assert!(transparent_last_send_is_clear(&mut publisher));
+        publisher.tick(8_000);
         assert_eq!(
             publisher
                 .transport_mut()
@@ -1189,6 +1341,126 @@ mod tests {
                 .as_deref(),
             Some("bb")
         );
+    }
+
+    #[test]
+    fn explicit_clear_is_not_sent_twice_when_replacement_changes_identity() {
+        let mut publisher = publisher(0);
+        publisher.set_activity(APP_A, Some(activity("first")), 0);
+        publisher.clear(ClearCause::User, 100);
+        publisher.set_activity(APP_B, Some(activity("replacement")), 200);
+        publisher.tick(4_000);
+        assert_eq!(publisher.status().clear_ack_at, Some(4_000));
+        publisher.tick(8_000);
+        let transport = publisher.transport_mut();
+        assert_eq!(transport.connects, [APP_A, APP_B]);
+        assert_eq!(transport.sends.len(), 3);
+        assert!(transport.sends[1].1.is_none());
+        assert_eq!(
+            transport.sends[2]
+                .1
+                .as_ref()
+                .and_then(|activity| activity.details.as_deref()),
+            Some("replacement")
+        );
+    }
+
+    #[test]
+    fn revoked_activity_is_cleared_before_replacement_across_backoff() {
+        let gate = PublicationGate::new();
+        let mut publisher = publisher_with_gate(0, gate.clone());
+        publisher.set_activity_at_revision(APP_A, Some(activity("approved")), 1, 0);
+        publisher.set_activity_at_revision(APP_A, Some(activity("stale queued")), 2, 0);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+
+        let revision = gate.bump();
+        publisher.invalidate();
+        publisher.transport_mut().send_failures_remaining = 1;
+        publisher.clear_at(ClearCause::Revocation, 100, 100, revision);
+        assert!(publisher.status().clear_unconfirmed);
+        publisher.set_activity_at_revision(APP_B, Some(activity("replacement")), 200, revision);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+
+        publisher.tick_at_revision(10_000, revision);
+        assert_eq!(publisher.status().clear_ack_at, Some(10_000));
+        assert_eq!(publisher.transport_mut().sends.len(), 2);
+        assert!(publisher.transport_mut().sends[1].1.is_none());
+        publisher.tick_at_revision(20_000, revision);
+        let sends = &publisher.transport_mut().sends;
+        assert_eq!(sends.len(), 3);
+        assert_eq!(
+            sends[2].1.as_ref().and_then(|a| a.details.as_deref()),
+            Some("replacement")
+        );
+    }
+
+    #[test]
+    fn observation_loss_clears_same_id_even_when_the_dashboard_revision_moved() {
+        let gate = PublicationGate::new();
+        let mut publisher = publisher_with_gate(0, gate.clone());
+        publisher.set_profile_activity_at_revision(
+            APP_A,
+            Some(activity("first")),
+            Some("first"),
+            1,
+            0,
+        );
+        // An unrelated save rejects the stale dashboard projection. No
+        // publication rebuild is needed for that save.
+        let revision = gate.bump();
+        assert!(gate.begin(0).is_none());
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+
+        let eligible = BTreeSet::from(["replacement"]);
+        assert!(publisher.approved_activity_lost_eligibility(&eligible));
+        publisher.transport_mut().send_failures_remaining = 1;
+        publisher.clear_at(ClearCause::Revocation, 200, 200, revision);
+        publisher.set_profile_activity_at_revision(
+            APP_A,
+            Some(activity("replacement")),
+            Some("replacement"),
+            201,
+            revision,
+        );
+        assert!(publisher.status().clear_unconfirmed);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+        publisher.tick_at_revision(10_000, revision);
+        assert!(!publisher.status().clear_pending);
+        assert_eq!(publisher.transport_mut().sends.len(), 2);
+        assert!(publisher.transport_mut().sends[1].1.is_none());
+        publisher.tick_at_revision(20_000, revision);
+        assert_eq!(
+            publisher.transport_mut().sends[2]
+                .1
+                .as_ref()
+                .and_then(|a| a.details.as_deref()),
+            Some("replacement"),
+        );
+        assert!(!publisher.approved_activity_lost_eligibility(&eligible));
+    }
+
+    #[test]
+    fn failed_replacement_does_not_erase_the_previously_acknowledged_profile() {
+        let mut publisher = publisher(0);
+        publisher.set_profile_activity_at_revision(
+            APP_A,
+            Some(activity("first")),
+            Some("first"),
+            1,
+            0,
+        );
+        publisher.transport_mut().send_failures_remaining = 1;
+        publisher.set_profile_activity_at_revision(
+            APP_A,
+            Some(activity("second")),
+            Some("second"),
+            8_000,
+            0,
+        );
+        assert_eq!(publisher.status().state, PublisherState::Backoff);
+        assert!(publisher.approved_activity_lost_eligibility(&BTreeSet::from(["first"])));
+        assert!(publisher.approved_activity_lost_eligibility(&BTreeSet::from(["second"])));
+        assert!(!publisher.approved_activity_lost_eligibility(&BTreeSet::from(["first", "second"])));
     }
 
     #[test]
@@ -1421,7 +1693,11 @@ mod tests {
     fn shutdown_clears_owned_activity() {
         let mut publisher = publisher(0);
         publisher.set_activity(APP_A, Some(activity("aa")), 0);
-        publisher.shutdown(true, 5_000);
+        assert_eq!(publisher.shutdown(true, 5_000), ShutdownClear::Acknowledged);
+        assert_eq!(
+            publisher.shutdown(false, 6_000),
+            ShutdownClear::Acknowledged
+        );
         let transport = publisher.transport_mut();
         assert!(transport.sends.last().unwrap().1.is_none());
         assert_eq!(transport.shutdowns, 1);
@@ -1481,7 +1757,7 @@ mod tests {
     #[test]
     fn shutdown_while_disconnected_is_bounded_and_opens_nothing() {
         let mut publisher = publisher(0);
-        publisher.shutdown(true, 0);
+        assert_eq!(publisher.shutdown(true, 0), ShutdownClear::NothingToClear);
         let status = publisher.status();
         assert_eq!(status.state, PublisherState::Closed);
         assert!(publisher.transport_mut().connects.is_empty());
@@ -1502,7 +1778,10 @@ mod tests {
         publisher.set_activity(APP_A, Some(activity("bb")), 24_000);
         publisher.clear(ClearCause::User, 25_000);
         assert!(publisher.status().clear_pending);
-        publisher.shutdown(true, 26_000);
+        assert_eq!(
+            publisher.shutdown(false, 26_000),
+            ShutdownClear::Acknowledged
+        );
         assert_eq!(publisher.status().state, PublisherState::Closed);
         assert!(publisher.transport_mut().sends.last().unwrap().1.is_none());
     }
@@ -1910,7 +2189,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_replacement_keeps_the_pending_clear_honest_and_recovers() {
+    fn failed_clear_blocks_replacement_until_a_current_clear_ack() {
         let mut publisher = publisher(0);
         publisher.set_activity(APP_A, Some(activity("aa")), 0);
         publisher.clear(ClearCause::User, 100);
@@ -1920,7 +2199,7 @@ mod tests {
         let failed = publisher.status();
         assert!(
             failed.clear_pending,
-            "a failed replacement must not erase the clear request"
+            "a failed clear must retain the request and block replacement"
         );
         assert!(failed.clear_unconfirmed);
         assert_eq!(
@@ -1928,14 +2207,51 @@ mod tests {
             "a failed publication is not a clear acknowledgement"
         );
         assert!(failed.publication_pending);
-        // After the backoff and connection budget, the replacement is acked and
-        // supersedes the clear without claiming a clear acknowledgement.
+        // After backoff, observe a real clear ACK before submitting replacement.
+        let retry_at = failed.next_attempt_at.unwrap();
+        publisher.tick(retry_at - 1);
+        assert!(publisher.status().clear_pending);
         publisher.tick(70_000);
         let recovered = publisher.status();
         assert!(!recovered.clear_pending);
         assert!(!recovered.clear_unconfirmed);
-        assert!(!recovered.publication_pending);
-        assert_eq!(recovered.clear_ack_at, None);
+        assert!(recovered.publication_pending);
+        assert_eq!(recovered.clear_ack_at, Some(70_000));
+        assert!(transparent_last_send_is_clear(&mut publisher));
+        publisher.tick(80_000);
+        assert!(!publisher.status().publication_pending);
+    }
+
+    #[test]
+    fn closing_with_an_unavailable_clear_is_terminal_and_reports_uncertainty() {
+        let gate = PublicationGate::new();
+        let mut publisher = publisher_with_gate(0, gate.clone());
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        gate.close();
+        publisher.transport_mut().write_timeout = true;
+        assert_eq!(publisher.shutdown(true, 4_000), ShutdownClear::Unconfirmed);
+        assert_eq!(publisher.shutdown(true, 5_000), ShutdownClear::Unconfirmed);
+        publisher.force_reconnect(8_000);
+        publisher.set_activity(APP_A, Some(activity("discard")), 8_000);
+        publisher.tick(9_000);
+        let transport = publisher.transport_mut();
+        assert_eq!(transport.connects.len(), 1);
+        assert_eq!(transport.sends.len(), 1);
+        // The simulator counts only teardown of a still-connected peer. Its
+        // failed write already disconnected this one.
+        assert!(!transport.connected);
+        assert_eq!(publisher.status().clear_ack_at, None);
+    }
+
+    #[test]
+    fn later_user_clear_does_not_inherit_previous_user_ack_at_the_same_millisecond() {
+        let mut publisher = publisher(0);
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        publisher.clear(ClearCause::User, 4_000);
+        publisher.clear(ClearCause::User, 4_000);
+        assert_eq!(publisher.status().clear_ack_at, Some(4_000));
+        assert_eq!(publisher.status().clear_noop_at, Some(4_000));
+        assert_eq!(publisher.transport_mut().sends.len(), 2);
     }
 
     #[test]
@@ -1961,6 +2277,7 @@ mod tests {
             DesiredActivity {
                 app_id: APP_A.to_string(),
                 activity: None,
+                approved_profile: None,
                 serial: stale_serial,
             },
             10_000,
@@ -1971,6 +2288,91 @@ mod tests {
             status.clear_ack_at,
             Some(4_000),
             "the stale acknowledgement must not become the newer clear's ack"
+        );
+    }
+
+    #[test]
+    fn selection_change_during_outage_publishes_only_the_latest_authorized_activity() {
+        let mut publisher = publisher(0);
+        // The first eligible publish fails and drops the connection.
+        publisher.transport_mut().send_failures_remaining = 1;
+        publisher.set_activity(APP_A, Some(activity("first")), 0);
+        assert_eq!(publisher.status().state, PublisherState::Backoff);
+        assert!(publisher.transport_mut().sends.is_empty());
+
+        // A new selection queues during the outage, without bypassing backoff.
+        publisher.set_activity(APP_A, Some(activity("latest")), 500);
+        assert!(publisher.transport_mut().sends.is_empty());
+        let retry_at = publisher.status().next_attempt_at.unwrap();
+        publisher.tick(retry_at);
+        let sends = &publisher.transport_mut().sends;
+        assert_eq!(sends.len(), 1, "only the latest intent may reach the wire");
+        assert_eq!(
+            sends[0].1.as_ref().and_then(|a| a.details.as_deref()),
+            Some("latest")
+        );
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        assert!(!publisher.status().publication_pending);
+
+        // A delayed retry tick must not add a second or stale frame.
+        publisher.tick(30_000);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+        publisher.set_activity(APP_A, Some(activity("later")), 40_000);
+        assert_eq!(
+            publisher
+                .transport_mut()
+                .sends
+                .last()
+                .and_then(|(_, a)| a.as_ref())
+                .and_then(|a| a.details.as_deref()),
+            Some("later")
+        );
+    }
+
+    #[test]
+    fn clear_during_outage_never_resurrects_activity_after_reconnect() {
+        let mut publisher = publisher(0);
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        // The pipe accepts the clear request and then fails the write. The clear
+        // must stay unresolved rather than claiming a remote state it never saw.
+        publisher.transport_mut().write_timeout = true;
+        publisher.clear(ClearCause::User, 5_000);
+        let pending = publisher.status();
+        assert_eq!(pending.state, PublisherState::Backoff);
+        assert!(pending.clear_pending, "the clear is not acknowledged yet");
+        assert!(
+            pending.clear_unconfirmed,
+            "an outage cannot confirm a clear"
+        );
+        assert_eq!(pending.clear_ack_at, None);
+        assert!(pending.publication_pending);
+
+        // Reconnect after the bounded backoff: only the clear is dispatched and
+        // the previous activity is not resurrected.
+        publisher.transport_mut().write_timeout = false;
+        publisher.tick(30_000);
+        let recovered = publisher.status();
+        assert!(!recovered.clear_pending);
+        assert!(recovered.clear_ack_at.is_some());
+        assert!(!recovered.publication_pending);
+        let sends = &publisher.transport_mut().sends;
+        assert!(
+            sends.last().map(|(_, a)| a.is_none()).unwrap_or(false),
+            "the last frame after recovery must be a clear"
+        );
+        let last_clear = sends.iter().rposition(|(_, a)| a.is_none()).unwrap();
+        assert!(
+            sends[last_clear..].iter().all(|(_, a)| a.is_none()),
+            "no activity frame may follow the acknowledged clear"
+        );
+        assert_eq!(
+            sends
+                .iter()
+                .filter(|(_, a)| a.as_ref().and_then(|x| x.details.as_deref()) == Some("aa"))
+                .count(),
+            1,
+            "the revoked activity must not be replayed after the outage"
         );
     }
 }

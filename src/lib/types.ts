@@ -19,6 +19,12 @@ export type LogLevel = "error" | "warn" | "info" | "debug";
 export type Density = "comfortable" | "compact";
 export type MotionPreference = "system" | "reduced";
 export type IssueSeverity = "warning" | "error";
+export type AppSource = "builtin" | "universal" | "custom";
+export type IdentityConfidence =
+  | "verifiedPackage"
+  | "verifiedMetadata"
+  | "basenameOnly"
+  | "unresolved";
 
 export interface ActivityTimestamps {
   start?: number;
@@ -82,6 +88,91 @@ export interface DetectedApp {
   integration: string;
   integrationConfigured: boolean;
   recommendedArtworkKey: string | null;
+  appKey: string | null;
+  source: AppSource;
+}
+
+/** An observed, user-facing application. Never publication consent. */
+export interface RunningApp {
+  key: string;
+  displayName: string;
+  exeName: string;
+  category: Category;
+  configured: boolean;
+  enabled: boolean;
+  profileId: string | null;
+  source: AppSource;
+  windowCount: number;
+  processCount: number;
+  foreground: boolean;
+  sessionStartMs: number | null;
+  packageFamily: string | null;
+  identity: IdentityConfidence;
+}
+
+export interface UniversalApp {
+  key: string;
+  displayName: string;
+  exeNames: string[];
+  packageFamily: string | null;
+  company: string | null;
+  installDirHint: string | null;
+  category: Category;
+  activityLabel: string;
+  enabled: boolean;
+  priority: number;
+  discordAppId: string | null;
+  details: string | null;
+  state: string | null;
+  showSessionTimer: boolean;
+  artwork: ArtworkConfig;
+  addedAtMs: number;
+}
+
+export interface DiscoveryConfig {
+  showRunningApps: boolean;
+  maxRunningApps: number;
+  maxCatalogEntries: number;
+}
+
+export interface ExperienceConfig {
+  onboardingCompleted: boolean;
+}
+
+export type CatalogSource = "startMenu" | "registry";
+
+export interface CatalogEntry {
+  key: string;
+  displayName: string;
+  exeName: string;
+  company: string;
+  productName: string;
+  packageFamily: string | null;
+  source: CatalogSource;
+}
+
+export interface InstalledCatalogView {
+  entries: CatalogEntry[];
+  scannedAtMs: number;
+  partial: boolean;
+  skipped: number;
+  errors: number;
+  error: string | null;
+}
+
+export interface AppIcon {
+  key: string;
+  dataUrl: string | null;
+  width: number;
+  height: number;
+}
+
+export interface PreviewText {
+  displayName: string | null;
+  details: string | null;
+  state: string | null;
+  largeText: string | null;
+  smallText: string | null;
 }
 
 export interface ArtworkConfig {
@@ -140,6 +231,33 @@ export interface IdleConfig {
   timeoutSecs: number;
 }
 
+/** Optional Smart AFK detection. Backend default: disabled, 15 minutes. */
+export interface IdleDetectionConfig {
+  enabled: boolean;
+  timeoutMinutes: number;
+}
+
+export interface RecapAppTotal {
+  appId: string;
+  label: string;
+  seconds: number;
+}
+
+export interface RecapDayTotal {
+  date: string;
+  seconds: number;
+  apps: RecapAppTotal[];
+}
+
+/** Offline local recap view. Only app IDs, display labels, dates and seconds. */
+export interface ActivityRecapView {
+  todaySeconds: number;
+  last7Seconds: number;
+  days: RecapDayTotal[];
+  appsToday: RecapAppTotal[];
+  appsLast7: RecapAppTotal[];
+}
+
 export interface PrivacyConfig {
   showModelNames: boolean;
   showReasoning: boolean;
@@ -177,11 +295,16 @@ export interface DiagnosticsConfig {
   retainEntries: number;
 }
 
+export type BackgroundPreviewPreference = "background" | "startup" | "tray";
+
+export type BackgroundPreviewPreferences = Record<BackgroundPreviewPreference, boolean> & { version: 1 };
+
 export interface Config {
   version: number;
   discord: DiscordConfig;
   selection: SelectionConfig;
   idle: IdleConfig;
+  idleDetection: IdleDetectionConfig;
   privacy: PrivacyConfig;
   reconnect: ReconnectConfig;
   tray: TrayConfig;
@@ -191,6 +314,13 @@ export interface Config {
   diagnostics: DiagnosticsConfig;
   profileOverrides: Record<string, ProfileOverride>;
   customProfiles: CustomProfile[];
+  universalApps: UniversalApp[];
+  /** Canonical keys hidden from default Running views (display-only). */
+  mutedApps: string[];
+  automation: { enabled: boolean; excludedPackageKeys: string[] };
+  backgroundPreview: BackgroundPreviewPreferences;
+  discovery: DiscoveryConfig;
+  experience: ExperienceConfig;
 }
 
 export interface ConfigIssue {
@@ -249,6 +379,17 @@ export interface EnvironmentInfo {
   startupRegistered: boolean;
   bridgeDirectoryDisplay: string;
   version: string;
+  publicationScope: string;
+  livePublicationAvailable: boolean;
+  liveConsentGranted: boolean;
+  liveConsentAppId: string | null;
+  publisherLeaseHeld: boolean;
+  competingPublisherDetected: boolean;
+  ownsRuntime: boolean;
+  trayAvailable: boolean;
+  startupChangeAllowed: boolean;
+  automaticConnectionIntent: "off" | "unavailable" | "withheld" | "waitingForObservation" | "eligible";
+  dataDirectoryDisplay: string;
 }
 
 export interface Timestamps {
@@ -263,6 +404,7 @@ export interface DashboardState {
   presence: PresenceSnapshot | null;
   selection: SelectionInfo;
   detected: DetectedApp[];
+  running: RunningApp[];
   environment: EnvironmentInfo;
   timestamps: Timestamps;
 }

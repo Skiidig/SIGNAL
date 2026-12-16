@@ -976,7 +976,27 @@ fn is_win32_error(error: &windows::core::Error, code: u32) -> bool {
     (error.code().0 as u32 & 0xFFFF) == (code & 0xFFFF)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SPY_PIPE_OPENS: std::cell::Cell<Option<usize>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
 fn open_pipe(path: &str) -> Result<HANDLE, u32> {
+    #[cfg(test)]
+    if SPY_PIPE_OPENS.with(|attempts| {
+        if let Some(count) = attempts.get() {
+            attempts.set(Some(count + 1));
+            true
+        } else {
+            false
+        }
+    }) {
+        // Intercept at the actual CreateFile boundary. A regression in mock
+        // routing is countable without touching any Windows pipe.
+        return Err(ERROR_FILE_NOT_FOUND.0);
+    }
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let flags = FILE_FLAGS_AND_ATTRIBUTES(
         FILE_ATTRIBUTE_NORMAL.0
@@ -1017,29 +1037,22 @@ fn verify_discord_server(handle: HANDLE) -> bool {
     is_discord_image_path(&path)
 }
 
-/// Discord installs into a versioned `app-*` directory under one of these
-/// product folders. Requiring the known executable name *and* that layout makes
-/// accidental or trivial pipe-squatting harder. Authenticode is intentionally
-/// not invoked in the hot path; this is an additional local check, not a
-/// substitute for OS access controls.
+/// Basename-only check for the pipe server image path resolved by
+/// `verify_discord_server` (`GetNamedPipeServerProcessId` +
+/// `image_path_for_pid`). Only official Discord client executable names
+/// are accepted, in any install layout (Squirrel `app-*`, Phoenix
+/// `phoenix-*`, or unversioned/custom directories); helper processes
+/// such as `DiscordSystemHelper.exe` are not the IPC server and are
+/// rejected. Authenticode is intentionally not invoked in the hot
+/// path; this is an additional local check, not a substitute for OS
+/// access controls.
 fn is_discord_image_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let file = lower.rsplit(['\\', '/']).next().unwrap_or("");
-    let recognized = matches!(
+    matches!(
         file,
         "discord.exe" | "discordptb.exe" | "discordcanary.exe" | "discorddevelopment.exe"
-    );
-    if !recognized {
-        return false;
-    }
-    [
-        "\\discord\\app-",
-        "\\discordptb\\app-",
-        "\\discordcanary\\app-",
-        "\\discorddevelopment\\app-",
-    ]
-    .iter()
-    .any(|fragment| lower.contains(fragment))
+    )
 }
 
 fn map_close_error(code: Option<i64>, message: &str) -> TransportError {
@@ -1377,7 +1390,8 @@ mod tests {
     // -- Existing tests ----------------------------------------------------
 
     #[test]
-    fn recognizes_stable_ptb_and_canary_layouts() {
+    fn recognizes_official_discord_basenames_in_any_layout() {
+        // Squirrel `app-*` layouts.
         assert!(is_discord_image_path(
             r"C:\Users\a\AppData\Local\Discord\app-1.0.9270\Discord.exe"
         ));
@@ -1387,14 +1401,44 @@ mod tests {
         assert!(is_discord_image_path(
             r"C:\Users\a\AppData\Local\DiscordCanary\app-1.0.9270\DiscordCanary.exe"
         ));
+        assert!(is_discord_image_path(
+            r"C:\Users\a\AppData\Local\DiscordDevelopment\app-1.0.9270\DiscordDevelopment.exe"
+        ));
+        // Phoenix `phoenix-*` layouts, including a representative Phoenix install path.
+        assert!(is_discord_image_path(
+            r"C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+        ));
+        assert!(is_discord_image_path(
+            r"C:\Users\a\AppData\Local\DiscordPTB\phoenix-2.0.101652\DiscordPTB.exe"
+        ));
+        assert!(is_discord_image_path(
+            r"C:\Users\a\AppData\Local\DiscordCanary\phoenix-2.0.101652\DiscordCanary.exe"
+        ));
+        assert!(is_discord_image_path(
+            r"C:\Users\a\AppData\Local\DiscordDevelopment\phoenix-2.0.101652\DiscordDevelopment.exe"
+        ));
+        // Unversioned and custom-directory installs.
+        assert!(is_discord_image_path(
+            r"C:\Users\a\AppData\Local\Discord\Discord.exe"
+        ));
+        assert!(is_discord_image_path(r"D:\CustomApps\Discord.exe"));
     }
 
     #[test]
-    fn rejects_lookalikes_and_unversioned_installs() {
-        assert!(!is_discord_image_path(r"C:\evil\Discord.exe"));
-        assert!(!is_discord_image_path(r"C:\discord\app-1\NotDiscord.exe"));
+    fn rejects_non_discord_basenames_and_missing_executable_names() {
         assert!(!is_discord_image_path(
-            r"C:\Users\a\AppData\Local\Discord\Discord.exe"
+            r"C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101652\DiscordSystemHelper.exe"
+        ));
+        assert!(!is_discord_image_path(
+            r"C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101652\Discord Helper (Crash Handler).exe"
+        ));
+        assert!(!is_discord_image_path(r"C:\discord\app-1\NotDiscord.exe"));
+        assert!(!is_discord_image_path(""));
+        assert!(!is_discord_image_path(
+            r"C:\Users\a\AppData\Local\Discord\phoenix-2.0.101652\Discord"
+        ));
+        assert!(!is_discord_image_path(
+            r"C:\Users\a\AppData\Local\Discord\phoenix-2.0.101652\"
         ));
     }
 
@@ -1873,6 +1917,9 @@ mod tests {
 
     #[test]
     fn invalid_app_id_closes_the_opened_pipe() {
+        let _handle_lock = crate::platform::windows::NATIVE_TEST_HANDLE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _lock = PIPE_TEST_LOCK.write().unwrap_or_else(|e| e.into_inner());
         // Warm up allocator and harness state before taking the handle baseline.
         {

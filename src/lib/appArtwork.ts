@@ -41,6 +41,28 @@ export function getAuthorizedAssetPreview(assetKey: unknown): string | null {
   return typeof assetKey === "string" ? (bundledArtwork.get(assetKey.trim()) ?? null) : null;
 }
 
+/** Human-readable labels for the keys SIGNAL is allowed to preview locally. */
+export const AUTHORIZED_ARTWORK_LABELS: Record<string, string> = {
+  signal_neutral: "SIGNAL neutral fallback",
+  app_opencode: "OpenCode",
+  app_codex: "Codex",
+  app_antigravity: "Antigravity",
+  app_command_code: "Command Code",
+  app_hermes: "Hermes Agent",
+  app_deepseek: "DeepSeek Harness",
+  app_claude: "Claude Code",
+  app_orca: "Orca",
+  app_vscode: "Visual Studio Code",
+  app_blender: "Blender",
+  app_figma: "Figma",
+  app_github_desktop: "GitHub Desktop",
+  app_comet: "Comet",
+};
+
+export const AUTHORIZED_ARTWORK_KEYS = Object.keys(AUTHORIZED_ARTWORK_LABELS).filter(
+  (key) => key !== "signal_neutral",
+);
+
 // Local dashboard UI icons for built-in profiles (transparent RGBA PNGs).
 export function getProfileIcon(profileId: unknown): string | null {
   return typeof profileId === "string" ? (profileIcons.get(profileId.trim()) ?? null) : null;

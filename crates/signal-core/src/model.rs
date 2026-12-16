@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::identity::AppSource;
+
 /// Built-in profile identifiers. Custom profiles may not reuse these.
 pub const BUILTIN_PROFILE_IDS: &[&str] = &[
     "opencode",
@@ -149,6 +151,10 @@ pub struct DetectedApp {
     pub integration_configured: bool,
     /// Suggested asset key for the owner-uploaded icon. Not sent automatically.
     pub recommended_artwork_key: Option<String>,
+    /// Canonical local key for a user-approved universal application.
+    pub app_key: Option<String>,
+    /// Where the profile came from. Built-in and custom profiles are unchanged.
+    pub source: AppSource,
 }
 
 /// Whether Discord has acknowledged the undocumented dynamic activity title.

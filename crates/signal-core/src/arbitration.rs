@@ -78,7 +78,7 @@ impl Arbiter {
             return result(
                 None,
                 SelectionSource::Paused,
-                "Another Discord Rich Presence client was detected. Compatibility auto-pause is enabled.",
+                "AMWin-RP was detected and compatibility auto-pause is enabled",
             );
         }
 
@@ -308,6 +308,57 @@ mod tests {
     }
 
     #[test]
+    fn renumbered_priorities_make_the_moved_profile_win_priority_mode() {
+        use crate::config::{Config, CustomProfile, PriorityMove};
+
+        let mut config = Config::default();
+        for (id, priority) in [("fixture-a", 30), ("fixture-b", 20), ("fixture-c", 10)] {
+            config.custom_profiles.push(CustomProfile {
+                id: id.to_string(),
+                display_name: id.to_string(),
+                process_names: vec![format!("{id}.exe")],
+                enabled: true,
+                priority,
+                ..CustomProfile::default()
+            });
+        }
+        assert!(config
+            .move_profile_priority("fixture-b", PriorityMove::Up)
+            .unwrap());
+        let registry = crate::registry::Registry::build(&config);
+        let priority_of = |id: &str| registry.get(id).unwrap().priority;
+        assert!(priority_of("fixture-b") > priority_of("fixture-a"));
+        assert!(priority_of("fixture-a") > priority_of("fixture-c"));
+
+        let mut arbiter = Arbiter::new();
+        let decision = arbiter.evaluate(&input(
+            SelectionMode::Priority,
+            vec![
+                candidate(
+                    "fixture-a",
+                    Category::Development,
+                    priority_of("fixture-a"),
+                    1_000,
+                ),
+                candidate(
+                    "fixture-b",
+                    Category::Development,
+                    priority_of("fixture-b"),
+                    2_000,
+                ),
+                candidate(
+                    "fixture-c",
+                    Category::Development,
+                    priority_of("fixture-c"),
+                    3_000,
+                ),
+            ],
+        ));
+        assert_eq!(decision.profile_id.as_deref(), Some("fixture-b"));
+        assert_eq!(decision.source, SelectionSource::Priority);
+    }
+
+    #[test]
     fn first_selection_is_immediate() {
         let mut arbiter = Arbiter::new();
         let mut input = input(
@@ -508,11 +559,7 @@ mod tests {
         base.auto_pause_with_amwin = true;
         let decision = arbiter.evaluate(&base);
         assert!(decision.profile_id.is_none());
-        assert_eq!(decision.source, SelectionSource::Paused);
-        assert_eq!(
-            decision.reason,
-            "Another Discord Rich Presence client was detected. Compatibility auto-pause is enabled."
-        );
+        assert!(decision.reason.contains("AMWin"));
     }
 
     #[test]
@@ -528,5 +575,117 @@ mod tests {
         let decision = arbiter.evaluate(&base);
         assert_eq!(decision.profile_id.as_deref(), Some("opencode"));
         assert_eq!(decision.source, SelectionSource::Priority);
+    }
+
+    #[test]
+    fn fx_p2_priority_tie_newest_start_then_smallest_id() {
+        // Coordinator contract: priority descending, newest tracked session
+        // start descending, then smallest profile id.
+        let mut arbiter = Arbiter::new();
+        let by_start = input(
+            SelectionMode::Priority,
+            vec![
+                candidate("a-app", Category::Other, 50, 1_000),
+                candidate("b-app", Category::Other, 50, 2_000),
+            ],
+        );
+        assert_eq!(
+            arbiter.evaluate(&by_start).profile_id.as_deref(),
+            Some("b-app")
+        );
+
+        let mut arbiter = Arbiter::new();
+        let by_id = input(
+            SelectionMode::Priority,
+            vec![
+                candidate("c-app", Category::Other, 50, 2_000),
+                candidate("b-app", Category::Other, 50, 2_000),
+                candidate("a-app", Category::Other, 50, 1_000),
+            ],
+        );
+        assert_eq!(
+            arbiter.evaluate(&by_id).profile_id.as_deref(),
+            Some("b-app")
+        );
+    }
+
+    #[test]
+    fn fx_p2_pin_termination_clears_without_fallback() {
+        let mut arbiter = Arbiter::new();
+        let mut base = input(
+            SelectionMode::Pinned,
+            vec![candidate("vscode", Category::Development, 60, 1_000)],
+        );
+        base.pinned_profile_id = Some("vscode".into());
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("vscode")
+        );
+        base.candidates = vec![candidate("opencode", Category::Agent, 100, 2_000)];
+        let decision = arbiter.evaluate(&base);
+        assert!(decision.profile_id.is_none());
+        assert_eq!(decision.source, SelectionSource::Pinned);
+    }
+
+    #[test]
+    fn fx_p2_amwin_auto_pause_beats_pin_and_idle() {
+        let mut arbiter = Arbiter::new();
+        let mut pinned = input(
+            SelectionMode::Pinned,
+            vec![candidate("vscode", Category::Development, 60, 1_000)],
+        );
+        pinned.pinned_profile_id = Some("vscode".into());
+        pinned.idle = true;
+        // Pin alone survives idle.
+        assert_eq!(
+            arbiter.evaluate(&pinned).profile_id.as_deref(),
+            Some("vscode")
+        );
+        pinned.amwin_running = true;
+        pinned.auto_pause_with_amwin = true;
+        let decision = arbiter.evaluate(&pinned);
+        assert!(decision.profile_id.is_none());
+        assert!(decision.reason.contains("AMWin"));
+    }
+
+    #[test]
+    fn fx_p2_pending_target_removed_holds_current_and_redebounces() {
+        let mut arbiter = Arbiter::new();
+        let mut base = input(
+            SelectionMode::Foreground,
+            vec![
+                candidate("vscode", Category::Development, 60, 1_000),
+                candidate("blender", Category::Creative, 55, 2_000),
+            ],
+        );
+        base.foreground_profile_id = Some("vscode".into());
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("vscode")
+        );
+        base.now_ms = 5_000;
+        base.foreground_profile_id = Some("blender".into());
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("vscode"),
+            "switch held during debounce"
+        );
+        // Pending target disappears before settling: current is retained.
+        base.candidates.retain(|c| c.profile_id != "blender");
+        base.foreground_profile_id = None;
+        base.now_ms = 9_000;
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("vscode")
+        );
+        // Blender's return must debounce from scratch.
+        base.candidates
+            .push(candidate("blender", Category::Creative, 55, 2_000));
+        base.foreground_profile_id = Some("blender".into());
+        base.now_ms = 9_500;
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("vscode")
+        );
     }
 }

@@ -70,8 +70,9 @@ pub fn current_pid() -> Option<u32> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
-            let cached = FOREGROUND_PID.load(Ordering::Relaxed);
-            return (cached != 0).then_some(cached);
+            // The desktop, Task View or a secure surface has no foreground
+            // window. Do not keep attributing a previous app to this state.
+            return None;
         }
         let mut pid = 0u32;
         let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));

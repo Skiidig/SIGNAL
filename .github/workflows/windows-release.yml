@@ -46,8 +46,8 @@ jobs:
         with:
           name: signal-windows-x64
           path: |
-            target/windows-release/assets/SIGNAL_1.0.0_x64-setup.exe
-            target/windows-release/assets/SIGNAL_1.0.0_x64-portable.zip
+            target/windows-release/assets/SIGNAL_2.1.0_x64-setup.exe
+            target/windows-release/assets/SIGNAL_2.1.0_x64-portable.zip
             target/windows-release/assets/SHA256SUMS.txt
             target/windows-release/SOURCE-COMMIT.txt
           if-no-files-found: error

@@ -1,18 +1,14 @@
-// Primary Overview: current presence, one-sentence selection intent, running apps.
+// Primary Overview: the current selection, honest publication state, and the
+// applications that are running now. A row is never labelled "shared" unless a
+// configured, enabled profile is actually selected.
 import type { ReactNode } from "react";
 import type { DashboardState, SelectionMode } from "../lib/types";
 import type { SignalActions } from "../state/useSignal";
 import type { SettingsTab } from "../lib/ui";
 import { PresenceCard } from "../components/PresenceCard";
-import {
-  AppGlyph,
-  Button,
-  EmptyState,
-  IconButton,
-  Segmented,
-  useNow,
-} from "../components/ui";
-import { agentStateLabel, formatClock, modeLabel } from "../lib/format";
+import { Badge, Button, EmptyState, IconButton, Segmented, useNow } from "../components/ui";
+import { AppIconView } from "./Applications";
+import { formatClock, modeLabel } from "../lib/format";
 
 type Intent = "auto" | "pinned" | "paused";
 
@@ -25,23 +21,17 @@ const intentOptions: Array<{ value: Intent; label: string }> = [
 export function Overview({
   state,
   actions,
-  onOpenAgent,
+  onOpenApplications,
   onOpenSettings,
 }: {
   state: DashboardState;
   actions: SignalActions;
-  onOpenAgent: (profileId?: string) => void;
+  onOpenApplications: (profileId?: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
 }) {
   const now = useNow(1000);
-  const running = state.detected
-    .filter((app) => app.running)
-    .sort(
-      (a, b) =>
-        Number(b.foreground) - Number(a.foreground) ||
-        b.priority - a.priority ||
-        a.displayName.localeCompare(b.displayName),
-    );
+  const running = state.running;
+  const previewOnly = !state.environment.livePublicationAvailable || state.connection.mode === "mock";
   const policy: SelectionMode = state.selection.mode;
   const intent: Intent =
     policy === "pinned" ? "pinned" : policy === "paused" ? "paused" : "auto";
@@ -51,15 +41,10 @@ export function Overview({
     ? state.detected.find((app) => app.profileId === pinnedId)
     : undefined;
   const pinCandidate =
-    running.find((app) => app.enabled && app.foreground) ??
-    running.find((app) => app.enabled);
+    state.detected.find((app) => app.enabled && app.running && app.foreground) ??
+    state.detected.find((app) => app.enabled && app.running);
   const sharedProfileId = state.presence?.profileId ?? null;
-  const sharedLabel =
-    state.connection.mode === "mock"
-      ? "Previewing"
-      : state.connection.state === "ready"
-        ? "Sharing"
-        : "Selected";
+  const selectedRunning = running.filter((app) => app.configured && app.enabled);
 
   const changeIntent = (next: Intent) => {
     if (next === "paused") {
@@ -85,12 +70,8 @@ export function Overview({
   if (advanced) {
     helper = (
       <>
-        <span>Using advanced selection: {modeLabel(policy)}.</span>
-        <button
-          type="button"
-          className="link-btn"
-          onClick={() => onOpenSettings("behavior")}
-        >
+        <span>Advanced selection: {modeLabel(policy)}.</span>
+        <button type="button" className="link-btn" onClick={() => onOpenSettings("behavior")}>
           Change in Settings
         </button>
       </>
@@ -102,24 +83,25 @@ export function Overview({
         : `Pinned to ${pinnedApp.displayName}. It will be selected when the app is running.`
       : pinnedId
         ? "The pinned app is not available right now. Choose another below."
-        : "Pin a running app below to share it.";
+        : "Pin a running application to keep it selected.";
   } else if (intent === "paused") {
-    helper = "Activity is hidden from Discord until you resume.";
+    helper = previewOnly
+      ? "The preview is paused. Detection continues locally."
+      : "Activity is hidden from Discord until you resume.";
   } else {
-    helper = "Follows the app in focus and switches automatically.";
+    helper = "Follows the application in focus and switches with a short settle time.";
   }
 
   return (
     <div className="overview-stack view-enter">
-      <section className="presence-hero" aria-label="Current Rich Presence">
+      <section className="presence-hero" aria-label="Current Rich Presence preview">
         <div className="presence-hero-head">
           <span className="presence-kicker">Current presence</span>
+          <Badge tone={previewOnly ? "warn" : "accent"}>
+            {previewOnly ? "Preview only" : "Live"}
+          </Badge>
         </div>
-        <PresenceCard
-          presence={state.presence}
-          connection={state.connection}
-          compact
-        />
+        <PresenceCard presence={state.presence} connection={state.connection} compact />
         <div className="presence-hero-foot">
           <div className="presence-controls">
             <Segmented
@@ -132,21 +114,28 @@ export function Overview({
           </div>
           <p className="presence-helper">{helper}</p>
         </div>
+        <div className="presence-scope">
+          <span className="status-dot is-preview" aria-hidden="true" />
+          <span>{state.environment.publicationScope}</span>
+          <Button variant="ghost" size="sm" trailingIcon="arrowRight" onClick={() => onOpenSettings("connection")}>
+            What this means
+          </Button>
+        </div>
       </section>
 
-      <section className="section-block" aria-labelledby="detected-agents-heading">
+      <section className="section-block" aria-labelledby="running-heading">
         <div className="section-head">
           <div className="section-head-copy">
-            <h2 id="detected-agents-heading" className="section-title">
-              Detected agents
+            <h2 id="running-heading" className="section-title">
+              Running applications
             </h2>
             <p className="section-desc">
               {running.length === 0
-                ? "Nothing running right now"
-                : `${running.length} running`}
+                ? "No user-facing windows observed"
+                : `${running.length} observed · ${selectedRunning.length} shared`}
             </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => onOpenAgent()}>
+          <Button variant="ghost" size="sm" onClick={() => onOpenApplications()}>
             Manage all
           </Button>
         </div>
@@ -155,46 +144,45 @@ export function Overview({
           <div className="agents-empty">
             <EmptyState
               icon="apps"
-              title="No running apps detected"
-              body="Open an AI coding agent or another monitored application. SIGNAL lists detected apps here automatically."
+              title="Nothing running right now"
+              body="Open an application with a window. SIGNAL lists user-facing applications and never reads window titles or documents."
               action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="plus"
-                  onClick={() => onOpenAgent()}
-                >
-                  Manage profiles
+                <Button variant="secondary" size="sm" icon="plus" onClick={() => onOpenApplications()}>
+                  Add an application
                 </Button>
               }
             />
           </div>
         ) : (
           <ul className="agent-list" aria-label="Running applications">
-            {running.map((app) => {
+            {running.slice(0, 8).map((app) => {
               const session = app.sessionStartMs ? now - app.sessionStartMs : null;
-              const isPinned = pinnedId === app.profileId;
-              const isShared = sharedProfileId === app.profileId;
+              const isPinned = app.profileId !== null && pinnedId === app.profileId;
+              const isShared = app.profileId !== null && sharedProfileId === app.profileId;
               return (
-                <li
-                  key={app.profileId}
-                  className={`agent-card ${isShared ? "is-shared" : ""}`.trim()}
-                >
+                <li key={app.key} className={`agent-card ${isShared ? "is-shared" : ""}`.trim()}>
                   <div className="agent-card-id">
-                    <AppGlyph
+                    <AppIconView
+                      appKey={app.key}
                       name={app.displayName}
                       category={app.category}
-                      profileId={app.profileId}
-                      size={36}
+                      profileId={app.profileId ?? undefined}
+                      size={34}
                     />
                     <div className="agent-card-copy">
                       <div className="agent-card-name">
                         <span>{app.displayName}</span>
-                        {isShared ? (
-                          <span className="agent-card-shared">{sharedLabel}</span>
-                        ) : null}
+                        {isShared ? <span className="agent-card-shared">Selected</span> : null}
+                        {!app.configured ? <Badge tone="outline">Not shared</Badge> : null}
                       </div>
-                      <span className="agent-card-state">{agentStateLabel(app)}</span>
+                      <span className="agent-card-state">
+                        {app.foreground ? "In focus" : "Running in background"}
+                        {app.configured
+                          ? app.enabled
+                            ? " · Sharing enabled"
+                            : " · Sharing off"
+                          : ""}
+                      </span>
                     </div>
                   </div>
                   <span className="agent-card-clock">
@@ -202,20 +190,34 @@ export function Overview({
                     {session !== null ? formatClock(session) : "—"}
                   </span>
                   <div className="agent-card-actions">
-                    <IconButton
-                      icon="pin"
-                      label={`${isPinned ? "Unpin" : "Pin"} ${app.displayName}`}
-                      active={isPinned}
-                      onClick={() => void actions.pin(isPinned ? null : app.profileId)}
-                    />
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon="edit"
-                      onClick={() => onOpenAgent(app.profileId)}
-                    >
-                      Edit
-                    </Button>
+                    {app.configured && app.profileId ? (
+                      <>
+                        <IconButton
+                          icon="pin"
+                          label={`${isPinned ? "Unpin" : "Pin"} ${app.displayName}`}
+                          active={isPinned}
+                          disabled={!app.enabled}
+                          onClick={() => void actions.pin(isPinned ? null : app.profileId)}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon="edit"
+                          onClick={() => onOpenApplications(app.profileId ?? undefined)}
+                        >
+                          Edit
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon="plus"
+                        onClick={() => onOpenApplications()}
+                      >
+                        Add
+                      </Button>
+                    )}
                   </div>
                 </li>
               );

@@ -6,6 +6,7 @@
 //! Code), and a missing path never causes a broad match for those profiles.
 
 use crate::config::{ArtworkConfig, Config, ProfileOverride};
+use crate::identity::AppSource;
 use crate::model::{AdapterKind, CapabilityLevel, Category};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +35,11 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         id: "opencode",
         display_name: "OpenCode",
         category: Category::Agent,
-        process_names: &["opencode.exe", "opencode-pty.exe", "OpenCode.exe"],
+        // opencode-pty.exe is a PTY helper process (not a primary session
+        // anchor) and may outlive or precede OpenCode.exe. It is classified as
+        // a helper in `identity::HELPER_PROCESS_NAMES` so child helpers fold
+        // into OpenCode's process count without dragging or holding the session.
+        process_names: &["opencode.exe", "OpenCode.exe"],
         path_contains: &[],
         exclude_path_contains: &[],
         capability: CapabilityLevel::L1,
@@ -259,6 +264,13 @@ pub struct ResolvedProfile {
     pub artwork: ArtworkConfig,
     pub recommended_artwork_key: Option<String>,
     pub bridge_enabled: bool,
+    /// Canonical identity for user-approved applications.
+    pub app_key: Option<String>,
+    pub source: AppSource,
+    /// Package family matcher for a verified packaged application.
+    pub package_family: Option<String>,
+    /// Publisher matcher for a user-approved executable.
+    pub company: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -304,6 +316,10 @@ impl Registry {
                 artwork: artwork_for_builtin(def, &over),
                 recommended_artwork_key: Some(def.recommended_artwork_key.to_string()),
                 bridge_enabled: over.bridge_enabled,
+                app_key: None,
+                source: AppSource::Builtin,
+                package_family: None,
+                company: None,
             });
         }
 
@@ -341,6 +357,50 @@ impl Registry {
                 artwork: custom.artwork.clone(),
                 recommended_artwork_key: None,
                 bridge_enabled: false,
+                app_key: None,
+                source: AppSource::Custom,
+                package_family: None,
+                company: None,
+            });
+        }
+
+        for app in &config.universal_apps {
+            profiles.push(ResolvedProfile {
+                id: app.profile_id(),
+                display_name: app.display_name.clone(),
+                category: app.category,
+                process_names: app
+                    .exe_names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect(),
+                path_contains: app
+                    .install_dir_hint
+                    .iter()
+                    .filter_map(|hint| normalized_install_dir_hint(hint))
+                    .collect(),
+                exclude_path_contains: Vec::new(),
+                capability: CapabilityLevel::L1,
+                adapter: AdapterKind::ProcessOnly,
+                bridge_supported: false,
+                builtin: false,
+                enabled: app.enabled,
+                priority: app.priority,
+                activity_label: app.activity_label.clone(),
+                discord_app_id: app.discord_app_id.clone(),
+                details_template: app.details.clone(),
+                state_template: app.state.clone(),
+                show_session_timer: app.show_session_timer,
+                artwork: app.artwork.clone(),
+                recommended_artwork_key: None,
+                bridge_enabled: false,
+                app_key: Some(app.key.clone()),
+                source: AppSource::Universal,
+                package_family: app
+                    .package_family
+                    .as_ref()
+                    .map(|family| family.to_ascii_lowercase()),
+                company: app.company.clone(),
             });
         }
 
@@ -358,12 +418,59 @@ impl Registry {
     /// Map one process to at most one profile. Exclusions are evaluated before
     /// inclusions. A profile with constraints cannot match without a path.
     pub fn classify(&self, exe_name: &str, exe_path: &str) -> Option<&ResolvedProfile> {
+        self.classify_observed(exe_name, exe_path, "", None)
+    }
+
+    /// Classify with all identity evidence. Package and publisher evidence are
+    /// only consulted for user-approved universal rules so built-in behavior is
+    /// unchanged when metadata is unavailable.
+    pub fn classify_observed(
+        &self,
+        exe_name: &str,
+        exe_path: &str,
+        company: &str,
+        package_family: Option<&str>,
+    ) -> Option<&ResolvedProfile> {
         let exe_name = exe_name.to_ascii_lowercase();
         let exe_path = exe_path.to_ascii_lowercase();
+        let company = company.trim().to_ascii_lowercase();
+        let package_family = package_family.map(|family| family.to_ascii_lowercase());
         let mut best: Option<(&ResolvedProfile, i32)> = None;
 
         for profile in &self.profiles {
-            if !profile
+            let universal = profile.source == AppSource::Universal;
+            if universal {
+                // A universal rule without a package family, publisher or
+                // directory boundary is only a basename claim. Do not let it
+                // inherit eligibility for an unrelated same-named executable.
+                let constrained = profile.package_family.is_some()
+                    || profile
+                        .company
+                        .as_deref()
+                        .map(|company| !company.trim().is_empty())
+                        .unwrap_or(false)
+                    || !profile.path_contains.is_empty();
+                if !constrained {
+                    continue;
+                }
+            }
+            if universal && profile.package_family.is_some() {
+                // A verified package family is authoritative. The executable
+                // name may legitimately differ from the shortcut target.
+                let family_matches = package_family
+                    .as_deref()
+                    .map(|observed| {
+                        profile
+                            .package_family
+                            .as_deref()
+                            .map(|expected| observed == expected)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if !family_matches {
+                    continue;
+                }
+            } else if !profile
                 .process_names
                 .iter()
                 .any(|candidate| candidate == &exe_name)
@@ -371,9 +478,19 @@ impl Registry {
                 continue;
             }
 
-            let constrained =
-                !profile.path_contains.is_empty() || !profile.exclude_path_contains.is_empty();
-            if constrained && exe_path.is_empty() {
+            if universal {
+                if let Some(expected) = profile.company.as_deref() {
+                    let expected = expected.trim().to_ascii_lowercase();
+                    if !expected.is_empty() && company != expected {
+                        continue;
+                    }
+                }
+            }
+
+            let constrained = profile.package_family.is_some()
+                || !profile.path_contains.is_empty()
+                || !profile.exclude_path_contains.is_empty();
+            if constrained && exe_path.is_empty() && profile.package_family.is_none() {
                 continue;
             }
 
@@ -385,7 +502,9 @@ impl Registry {
                 continue;
             }
 
-            let score = if profile.path_contains.is_empty() {
+            let score = if profile.package_family.is_some() {
+                300
+            } else if profile.path_contains.is_empty() {
                 10
             } else {
                 let mut best_fragment = 0usize;
@@ -398,6 +517,12 @@ impl Registry {
                     continue;
                 }
                 100 + best_fragment as i32
+            };
+
+            let score = if universal && !company.is_empty() {
+                score + 40
+            } else {
+                score
             };
 
             let replace = match best {
@@ -414,6 +539,43 @@ impl Registry {
 
         best.map(|(profile, _)| profile)
     }
+}
+
+/// Turn a saved install-directory hint into a literal directory prefix.
+///
+/// The hint is local-only and never published. A boundary separator prevents a
+/// prefix-sharing sibling (`C:\Apps\Tool2`) from inheriting `C:\Apps\Tool`.
+/// Relative, device, wildcard and dot-component hints fail closed.
+fn normalized_install_dir_hint(hint: &str) -> Option<String> {
+    let trimmed = hint.trim();
+    if trimmed.is_empty() || trimmed.len() > 260 {
+        return None;
+    }
+    let normalized = trimmed.replace('/', "\\").to_ascii_lowercase();
+    let trimmed = normalized.trim_end_matches('\\');
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if trimmed.starts_with("\\\\?\\") || trimmed.starts_with("\\\\.\\") {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .any(|ch| matches!(ch, '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let drive_root = bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let absolute = (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || trimmed.starts_with("\\\\");
+    if !absolute || drive_root {
+        return None;
+    }
+    if trimmed.split('\\').any(|part| part == "." || part == "..") {
+        return None;
+    }
+    Some(format!("{trimmed}\\"))
 }
 
 #[cfg(test)]
@@ -480,6 +642,21 @@ mod tests {
     }
 
     #[test]
+    fn opencode_pty_helper_is_not_classified_as_a_primary_profile() {
+        let registry = Registry::build(&Config::default());
+        assert!(
+            registry
+                .classify(
+                    "opencode-pty.exe",
+                    r"C:\Users\user\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode-pty.exe",
+                )
+                .is_none(),
+            "opencode-pty.exe is a helper process and must not anchor OpenCode sessions"
+        );
+        assert!(crate::identity::is_helper_process("opencode-pty.exe"));
+    }
+
+    #[test]
     fn codex_helper_is_not_a_standalone_cli() {
         let registry = Registry::build(&Config::default());
         assert!(registry
@@ -538,11 +715,6 @@ mod tests {
                 "opencode",
             ),
             (
-                "opencode-pty.exe",
-                r"C:\Users\user\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode-pty.exe",
-                "opencode",
-            ),
-            (
                 "ChatGPT.exe",
                 r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1123.13983.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
                 "codex-desktop",
@@ -584,7 +756,7 @@ mod tests {
             ),
             (
                 "Orca.exe",
-                r"C:\Users\user\AppData\Local\Orca\daemon-host-profiles\0123456789abcdef\1.2.3\build-0123456789ab\Orca.exe",
+                r"C:\Users\user\AppData\Local\Orca\daemon-host-profiles\89bfcd3143c49096\1.4.290\build-d534a430c983\Orca.exe",
                 "orca",
             ),
             (
@@ -594,7 +766,7 @@ mod tests {
             ),
             (
                 "blender.exe",
-                r"Q:\ExampleLibrary\steamapps\common\Blender\blender.exe",
+                r"D:\SteamLibrary\steamapps\common\Blender\blender.exe",
                 "blender",
             ),
             (
@@ -788,5 +960,178 @@ mod tests {
         let profile = registry.get("opencode").unwrap();
         assert!(!profile.enabled);
         assert_eq!(profile.priority, 3);
+    }
+
+    #[test]
+    fn universal_exe_rule_matches_publisher_metadata_and_rejects_another_company() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:studio.exe#acme".into(),
+            display_name: "Acme Studio".into(),
+            exe_names: vec!["studio.exe".into()],
+            company: Some("Acme Ltd".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        let matched = registry
+            .classify_observed("Studio.exe", r"C:\Apps\Studio\Studio.exe", "Acme Ltd", None)
+            .expect("approved publisher should match");
+        assert_eq!(matched.display_name, "Acme Studio");
+        assert_eq!(matched.source, crate::identity::AppSource::Universal);
+        assert!(registry
+            .classify_observed("Studio.exe", r"C:\Other\Studio.exe", "Other Corp", None)
+            .is_none());
+        assert!(registry
+            .classify_observed("Studio.exe", r"C:\Apps\Studio\Studio.exe", "", None)
+            .is_none());
+    }
+
+    #[test]
+    fn universal_package_rule_matches_the_family_even_with_a_different_exe() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "pkg:acme.studio_abc123".into(),
+            display_name: "Acme Studio".into(),
+            exe_names: vec!["launcher.exe".into()],
+            package_family: Some("acme.studio_abc123".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(registry
+            .classify_observed(
+                "Studio.exe",
+                r"C:\Program Files\WindowsApps\Acme.Studio_1.0.0.0_x64__abc123\app\Studio.exe",
+                "Acme",
+                Some("acme.studio_abc123"),
+            )
+            .is_some());
+        assert!(registry
+            .classify_observed("Studio.exe", r"C:\Apps\Studio.exe", "Acme", None)
+            .is_none());
+    }
+
+    #[test]
+    fn install_dir_hint_requires_a_real_directory_boundary() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:tool.exe".into(),
+            display_name: "Tool".into(),
+            exe_names: vec!["tool.exe".into()],
+            install_dir_hint: Some(r"C:\Apps\Tool".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        let matched = registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool\bin\tool.exe", "", None)
+            .expect("a descendant of the approved directory should match");
+        assert_eq!(matched.display_name, "Tool");
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool2\tool.exe", "", None)
+            .is_none());
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool-old\tool.exe", "", None)
+            .is_none());
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Toolbox\tool.exe", "", None)
+            .is_none());
+        assert!(registry
+            .classify_observed("other.exe", r"C:\Apps\Tool\other.exe", "", None)
+            .is_none());
+    }
+
+    #[test]
+    fn install_dir_hint_is_case_and_separator_insensitive() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:tool.exe".into(),
+            display_name: "Tool".into(),
+            exe_names: vec!["tool.exe".into()],
+            install_dir_hint: Some("C:/Apps/Tool/".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(registry
+            .classify_observed("TOOL.EXE", r"c:\apps\tool\Tool.exe", "", None)
+            .is_some());
+    }
+
+    #[test]
+    fn invalid_install_dir_hints_fail_closed() {
+        for hint in [
+            Some(r"C:\"),
+            Some(r"C:"),
+            Some(r"relative\Tool"),
+            Some(r"C:\Apps\.\Tool"),
+            Some(r"C:\Apps\..\Tool"),
+            Some(r"\\?\C:\Apps\Tool"),
+            Some(r"C:\Apps\To*l"),
+            None,
+        ] {
+            let mut config = Config::default();
+            config.universal_apps.push(crate::config::UniversalApp {
+                key: "exe:tool.exe".into(),
+                display_name: "Tool".into(),
+                exe_names: vec!["tool.exe".into()],
+                install_dir_hint: hint.map(str::to_string),
+                enabled: true,
+                ..Default::default()
+            });
+            let registry = Registry::build(&config);
+            assert!(registry
+                .classify_observed("tool.exe", r"C:\Apps\Tool\tool.exe", "", None)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn install_dir_hint_does_not_merge_distinct_publishers_or_locations() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:tool.exe#publisher-a".into(),
+            display_name: "Publisher A Tool".into(),
+            exe_names: vec!["tool.exe".into()],
+            company: Some("Publisher A".into()),
+            install_dir_hint: Some(r"C:\Apps\Tool".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool\tool.exe", "Publisher A", None)
+            .is_some());
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool2\tool.exe", "Publisher A", None)
+            .is_none());
+        assert!(registry
+            .classify_observed("tool.exe", r"C:\Apps\Tool\tool.exe", "Publisher B", None)
+            .is_none());
+    }
+
+    #[test]
+    fn fx_p1_custom_path_matching_is_lexical_substring_not_boundary_aware() {
+        // Contrast `install_dir_hint` (boundary-aware, tested above): a raw
+        // custom-profile `path_contains` fragment is a plain lexical
+        // substring, so a sibling sharing the prefix matches. This is
+        // classification only; payload redaction is separate (see the
+        // `privacy` tests exercised via `presence`).
+        let mut config = Config::default();
+        config.custom_profiles.push(crate::config::CustomProfile {
+            id: "my-tool".into(),
+            display_name: "My Tool".into(),
+            process_names: vec!["tool.exe".into()],
+            path_contains: vec![r"\custom\tool".into()],
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(registry
+            .classify("tool.exe", r"C:\custom\toolbox\tool.exe")
+            .is_some());
+        assert!(registry
+            .classify("tool.exe", r"C:\other\tool.exe")
+            .is_none());
     }
 }

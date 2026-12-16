@@ -18,9 +18,11 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 struct GateState {
     revision: u64,
+    observation_generation: u64,
     applied: u64,
     in_flight: bool,
     dirty: bool,
+    closed: bool,
 }
 
 pub struct PublicationGate {
@@ -40,9 +42,11 @@ impl PublicationGate {
         Arc::new(Self {
             state: Mutex::new(GateState {
                 revision: 0,
+                observation_generation: 0,
                 applied: 0,
                 in_flight: false,
                 dirty: false,
+                closed: false,
             }),
         })
     }
@@ -56,7 +60,7 @@ impl PublicationGate {
     /// after any blocking connection work has completed.
     pub fn begin(self: &Arc<Self>, revision: u64) -> Option<PublicationPermit> {
         let mut state = self.lock();
-        if state.revision != revision || state.in_flight {
+        if state.closed || state.revision != revision || state.in_flight {
             return None;
         }
         state.in_flight = true;
@@ -69,12 +73,41 @@ impl PublicationGate {
     /// Makes a new configuration revision effective. Returns the new revision.
     pub fn bump(&self) -> u64 {
         let mut state = self.lock();
+        Self::advance_revision(&mut state)
+    }
+
+    /// A resume boundary invalidates old dispatch permits and old observations
+    /// in the same critical section.
+    pub fn advance_observation(&self) -> u64 {
+        let mut state = self.lock();
+        state.observation_generation += 1;
+        Self::advance_revision(&mut state);
+        state.observation_generation
+    }
+
+    pub fn observation_generation(&self) -> u64 {
+        self.lock().observation_generation
+    }
+
+    fn advance_revision(state: &mut GateState) -> u64 {
         state.revision = state.revision.wrapping_add(1);
         state.applied = state.revision.wrapping_sub(1);
         if state.in_flight {
             state.dirty = true;
         }
         state.revision
+    }
+
+    /// Permanently withhold new activity dispatch when the engine quits.
+    /// The publisher's separate teardown may still clear its own connection.
+    pub fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        state.dirty |= state.in_flight;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
     }
 
     /// True when a dispatch was in flight while the revision changed. The
@@ -146,6 +179,17 @@ mod tests {
         let gate = PublicationGate::new();
         let _first = gate.begin(0).expect("first");
         assert!(gate.begin(0).is_none());
+    }
+
+    #[test]
+    fn shutdown_closes_dispatch_even_after_another_revision() {
+        let gate = PublicationGate::new();
+        let first = gate.begin(0).unwrap();
+        gate.close();
+        assert!(gate.is_closed());
+        drop(first);
+        let next = gate.bump();
+        assert!(gate.begin(next).is_none());
     }
 
     #[test]

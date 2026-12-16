@@ -13,8 +13,12 @@ use crate::activity::valid_asset_key;
 use crate::model::{Category, SelectionMode, BUILTIN_PROFILE_IDS};
 use crate::privacy::MAX_ACTIVITY_TEXT_CHARS;
 
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 pub const MAX_CUSTOM_PROFILES: usize = 64;
+pub const MAX_UNIVERSAL_APPS: usize = 200;
+/// Upper bound for user-muted observed application keys. Muting only
+/// hides unconfigured rows in the Running views; it never alters sharing.
+pub const MAX_MUTED_APPS: usize = 256;
 pub const MIN_PRIORITY: i32 = 0;
 pub const MAX_PRIORITY: i32 = 1000;
 
@@ -71,6 +75,11 @@ pub struct Config {
     pub discord: DiscordConfig,
     pub selection: SelectionConfig,
     pub idle: IdleConfig,
+    /// Optional Smart AFK detection. Backward-compatible: files without
+    /// this section load with the default (disabled, 15 minutes), leaving
+    /// existing behavior completely unaffected until explicitly enabled.
+    #[serde(default)]
+    pub idle_detection: IdleDetectionConfig,
     pub privacy: PrivacyConfig,
     pub reconnect: ReconnectConfig,
     pub tray: TrayConfig,
@@ -80,6 +89,23 @@ pub struct Config {
     pub diagnostics: DiagnosticsConfig,
     pub profile_overrides: BTreeMap<String, ProfileOverride>,
     pub custom_profiles: Vec<CustomProfile>,
+    /// Owner-approved non-built-in applications. Empty by default: discovery is
+    /// never publication consent.
+    pub universal_apps: Vec<UniversalApp>,
+    /// Canonical app/executable keys hidden from the default Running
+    /// views by one-click Hide on unconfigured observed apps. Purely a
+    /// local display filter: it never disables or unpublishes a
+    /// configured rule. Legacy files without this key load empty.
+    #[serde(default)]
+    pub muted_apps: Vec<String>,
+    pub automation: AutomationConfig,
+    // Wire key is frozen as `backgroundPreview` (via the struct-level
+    // camelCase rename): existing config.json files must keep loading
+    // with zero settings loss across the 2.1 storage migration.
+    #[serde(deserialize_with = "deserialize_background_preview")]
+    pub background_preview: BackgroundPreviewPreferences,
+    pub discovery: DiscoveryConfig,
+    pub experience: ExperienceConfig,
 }
 
 impl Default for Config {
@@ -89,6 +115,7 @@ impl Default for Config {
             discord: DiscordConfig::default(),
             selection: SelectionConfig::default(),
             idle: IdleConfig::default(),
+            idle_detection: IdleDetectionConfig::default(),
             privacy: PrivacyConfig::default(),
             reconnect: ReconnectConfig::default(),
             tray: TrayConfig::default(),
@@ -98,7 +125,100 @@ impl Default for Config {
             diagnostics: DiagnosticsConfig::default(),
             profile_overrides: BTreeMap::new(),
             custom_profiles: Vec::new(),
+            universal_apps: Vec::new(),
+            muted_apps: Vec::new(),
+            automation: AutomationConfig::default(),
+            background_preview: BackgroundPreviewPreferences::default(),
+            discovery: DiscoveryConfig::default(),
+            experience: ExperienceConfig::default(),
         }
+    }
+}
+
+/// Preferences for the preview settings UI, independent of OS and IPC permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackgroundPreviewPreferences {
+    version: u32,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub startup: bool,
+    #[serde(default)]
+    pub tray: bool,
+}
+
+impl Default for BackgroundPreviewPreferences {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            background: false,
+            startup: false,
+            tray: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundPreviewPreference {
+    Background,
+    Startup,
+    Tray,
+}
+
+impl BackgroundPreviewPreferences {
+    pub fn set(&mut self, preference: BackgroundPreviewPreference, enabled: bool) {
+        match preference {
+            BackgroundPreviewPreference::Background => self.background = enabled,
+            BackgroundPreviewPreference::Startup => self.startup = enabled,
+            BackgroundPreviewPreference::Tray => self.tray = enabled,
+        }
+    }
+
+    pub fn supported(self) -> bool {
+        self.version == Self::default().version
+    }
+}
+
+fn deserialize_background_preview<'de, D>(
+    source: D,
+) -> Result<BackgroundPreviewPreferences, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Preferences(BackgroundPreviewPreferences),
+        Invalid(serde::de::IgnoredAny),
+    }
+
+    // An invalid section is recoverable on disk and fails normal command/save
+    // validation. It must not discard independently valid approval rules.
+    match Wire::deserialize(source)? {
+        Wire::Preferences(preferences) => Ok(preferences),
+        Wire::Invalid(serde::de::IgnoredAny) => Ok(BackgroundPreviewPreferences {
+            version: 0,
+            ..BackgroundPreviewPreferences::default()
+        }),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct AutomationConfig {
+    pub enabled: bool,
+    pub excluded_package_keys: BTreeSet<String>,
+}
+
+impl AutomationConfig {
+    fn is_valid(&self) -> bool {
+        self.excluded_package_keys.len() <= MAX_UNIVERSAL_APPS
+            && self
+                .excluded_package_keys
+                .iter()
+                .all(|key| crate::identity::is_automatic_package_key(key))
     }
 }
 
@@ -121,6 +241,99 @@ impl Default for DiscordConfig {
             clear_on_exit: true,
             neutral_artwork: ArtworkConfig::default(),
         }
+    }
+}
+
+/// Version of the separate durable-consent record (`consent.json`). This is
+/// deliberately independent of `CONFIG_VERSION`: consent corruption or an
+/// unsupported future consent format must never force a main-configuration
+/// migration, and a main-configuration migration must never invent consent.
+pub const CONSENT_VERSION: u32 = 1;
+
+/// The consent policy revision the owner most recently granted against.
+/// Increment when the meaning of the approved rules changes (which
+/// applications, metadata, or transport behaviour a grant covers). A record
+/// granted under any other revision is stale and resolves to not granted.
+pub const CURRENT_CONSENT_POLICY_REVISION: u64 = 1;
+
+/// Durable, default-off opt-in for live publication, persisted separately
+/// from `Config` (see `config_store` in the desktop crate). Legacy saved
+/// `discord.mode` remains only a preference; this record is the durable
+/// authority a future unattended arm must check, and it is also what a
+/// crash/restart must honour (absent, corrupt, unsupported, stale, or
+/// mismatched records all resolve to not granted — never auto-repaired).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct DurableConsent {
+    pub version: u32,
+    pub granted: bool,
+    /// The one owner-controlled public application ID this grant covers.
+    pub app_id: Option<String>,
+    /// Policy revision the grant was made against; see
+    /// `CURRENT_CONSENT_POLICY_REVISION`.
+    pub policy_revision: u64,
+    /// Unix milliseconds when the grant was recorded.
+    pub granted_at: Option<i64>,
+}
+
+impl Default for DurableConsent {
+    fn default() -> Self {
+        Self {
+            version: CONSENT_VERSION,
+            granted: false,
+            app_id: None,
+            policy_revision: CURRENT_CONSENT_POLICY_REVISION,
+            granted_at: None,
+        }
+    }
+}
+
+impl DurableConsent {
+    /// A fresh grant bound to one validated application identity.
+    pub fn granted_for(app_id: &str, granted_at_ms: i64) -> Self {
+        Self {
+            version: CONSENT_VERSION,
+            granted: true,
+            app_id: Some(app_id.to_string()),
+            policy_revision: CURRENT_CONSENT_POLICY_REVISION,
+            granted_at: Some(granted_at_ms.max(0)),
+        }
+    }
+
+    /// An explicit revocation tombstone: current version, not granted.
+    pub fn revoked() -> Self {
+        Self::default()
+    }
+
+    /// The fail-closed consent pair consumed by connection-readiness
+    /// checks: `Some((app_id, policy_revision))` only when the record is
+    /// granted, at the current versions, bound to a well-formed identity
+    /// with a grant timestamp, and matching `expected_app_id` when given.
+    /// Every other shape resolves to `None` (not granted).
+    pub fn valid_pair(&self, expected_app_id: Option<&str>) -> Option<(&str, u64)> {
+        if !self.granted
+            || self.version != CONSENT_VERSION
+            || self.policy_revision != CURRENT_CONSENT_POLICY_REVISION
+            || self.granted_at.is_none()
+        {
+            return None;
+        }
+        let app_id = self.app_id.as_deref()?;
+        if !is_valid_app_id(app_id) {
+            return None;
+        }
+        if let Some(expected) = expected_app_id {
+            if expected.trim() != app_id {
+                return None;
+            }
+        }
+        Some((app_id, self.policy_revision))
+    }
+
+    /// Whether this record is a currently valid grant for the expected
+    /// (or, when `None`, any well-formed) application identity.
+    pub fn is_valid_for(&self, expected_app_id: Option<&str>) -> bool {
+        self.valid_pair(expected_app_id).is_some()
     }
 }
 
@@ -153,10 +366,47 @@ pub struct IdleConfig {
 
 impl Default for IdleConfig {
     fn default() -> Self {
+        // Unified with Smart AFK: idle clearing is opt-in. Fresh installs
+        // default to OFF in both sections; files persisted by older
+        // builds keep whatever they explicitly stored (deserialization
+        // is unchanged), and the Settings UI presents one effective
+        // toggle that writes both sections in sync.
         Self {
-            enabled: true,
+            enabled: false,
             timeout_secs: 15 * 60,
         }
+    }
+}
+
+/// Optional Smart AFK idle detection, distinct from the legacy `idle`
+/// selection timeout above. **Defaults to disabled**: when `enabled` is
+/// false the runtime must not query system idle time or alter publication
+/// at all, so existing users and continuous timers are unaffected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IdleDetectionConfig {
+    pub enabled: bool,
+    pub timeout_minutes: u32,
+}
+
+impl Default for IdleDetectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            timeout_minutes: 15,
+        }
+    }
+}
+
+impl IdleDetectionConfig {
+    /// Pure Smart AFK gate: active only when enabled *and* a measured
+    /// system idle duration meets or exceeds the timeout. A missing
+    /// measurement (probe failure) never pauses. When the user returns,
+    /// the next measurement drops below the threshold and this clears,
+    /// so publication resumes automatically on the next tick.
+    pub fn is_active(&self, idle_seconds: Option<u64>) -> bool {
+        self.enabled
+            && idle_seconds.is_some_and(|secs| secs >= u64::from(self.timeout_minutes) * 60)
     }
 }
 
@@ -226,9 +476,9 @@ pub struct StartupConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompatibilityConfig {
-    /// Legacy compatibility setting for process-name discovery.
+    /// Detect AMWin-RP using process-name discovery only.
     pub detect_amwin: bool,
-    /// Optional: pause SIGNAL while the recognized client is running. Off by default; the
+    /// Optional: pause SIGNAL while AMWin-RP is running. Off by default; the
     /// relationship between two RPC clients is not deterministic.
     pub auto_pause_with_amwin: bool,
 }
@@ -344,6 +594,93 @@ impl Default for CustomProfile {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UniversalApp {
+    /// Canonical local key from `identity::canonical_key`. Never published.
+    pub key: String,
+    pub display_name: String,
+    /// Executable names this rule may match. Always lowercased on save.
+    pub exe_names: Vec<String>,
+    pub package_family: Option<String>,
+    /// Publisher metadata captured when the owner approved the app.
+    pub company: Option<String>,
+    /// Local install-directory fragment used only to disambiguate a shared
+    /// executable name. Never published or shown in the dashboard.
+    pub install_dir_hint: Option<String>,
+    pub category: Category,
+    pub activity_label: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub discord_app_id: Option<String>,
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub show_session_timer: bool,
+    pub artwork: ArtworkConfig,
+    /// Unix milliseconds when the owner added the app.
+    pub added_at_ms: i64,
+}
+
+impl Default for UniversalApp {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            display_name: String::new(),
+            exe_names: Vec::new(),
+            package_family: None,
+            company: None,
+            install_dir_hint: None,
+            category: Category::Other,
+            activity_label: "In use".to_string(),
+            enabled: false,
+            priority: 10,
+            discord_app_id: None,
+            details: None,
+            state: None,
+            show_session_timer: true,
+            artwork: ArtworkConfig::default(),
+            added_at_ms: 0,
+        }
+    }
+}
+
+impl UniversalApp {
+    /// Stable profile id used by pinning, sessions and presence snapshots.
+    pub fn profile_id(&self) -> String {
+        crate::identity::profile_id_for_key(&self.key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiscoveryConfig {
+    /// Show unapproved running applications in the local dashboard. This is a
+    /// local UI preference, never publication consent.
+    pub show_running_apps: bool,
+    /// Upper bound for the observed running list (10-60).
+    pub max_running_apps: u32,
+    /// Bound for a local installed-application scan (50-1000).
+    pub max_catalog_entries: u32,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            show_running_apps: true,
+            max_running_apps: 60,
+            max_catalog_entries: 500,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExperienceConfig {
+    /// Set after the owner dismisses the first-run introduction. Onboarding
+    /// never enables an application, a connection or startup.
+    pub onboarding_completed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum IssueSeverity {
@@ -380,6 +717,13 @@ impl ConfigIssue {
 /// Strict validation used before persisting user changes.
 pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
     let mut issues = Vec::new();
+
+    if !config.background_preview.supported() {
+        issues.push(ConfigIssue::error(
+            "backgroundPreview",
+            "malformed or unsupported background preview preferences",
+        ));
+    }
 
     if config.version != CONFIG_VERSION {
         issues.push(ConfigIssue::error(
@@ -435,6 +779,13 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
         issues.push(ConfigIssue::error(
             "idle.timeoutSecs",
             "must be between 60 and 86400 seconds",
+        ));
+    }
+
+    if !(1..=240).contains(&config.idle_detection.timeout_minutes) {
+        issues.push(ConfigIssue::error(
+            "idleDetection.timeoutMinutes",
+            "must be between 1 and 240 minutes",
         ));
     }
 
@@ -546,7 +897,180 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
         ));
     }
 
+    validate_discovery(&mut issues, &config.discovery);
+    if !config.automation.is_valid() {
+        issues.push(ConfigIssue::error(
+            "automation.excludedPackageKeys",
+            "provide at most 200 canonical package keys",
+        ));
+    }
+
+    if config.universal_apps.len() > MAX_UNIVERSAL_APPS {
+        issues.push(ConfigIssue::error(
+            "universalApps",
+            format!("at most {MAX_UNIVERSAL_APPS} applications are supported"),
+        ));
+    }
+    let mut universal_keys = BTreeSet::new();
+    let mut universal_ids = BTreeSet::new();
+    for (index, app) in config.universal_apps.iter().enumerate() {
+        let field = format!("universalApps[{index}]");
+        if !crate::identity::is_valid_app_key(&app.key) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.key"),
+                "application key is not a canonical local identity",
+            ));
+        }
+        if !universal_keys.insert(app.key.clone()) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.key"),
+                "duplicate application key",
+            ));
+        }
+        if !universal_ids.insert(app.profile_id()) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.key"),
+                "application identity collides with another entry",
+            ));
+        }
+        validate_universal_app(&mut issues, &field, app);
+    }
+
+    if config.muted_apps.len() > MAX_MUTED_APPS {
+        issues.push(ConfigIssue::error(
+            "mutedApps",
+            format!("at most {MAX_MUTED_APPS} muted applications are supported"),
+        ));
+    }
+    let mut muted_seen = BTreeSet::new();
+    for (index, key) in config.muted_apps.iter().enumerate() {
+        let field = format!("mutedApps[{index}]");
+        if normalize_muted_app_key(key).as_deref() != Some(key.as_str()) {
+            issues.push(ConfigIssue::error(
+                &field,
+                "muted application key is not a canonical local identity",
+            ));
+            continue;
+        }
+        if !muted_seen.insert(key.clone()) {
+            issues.push(ConfigIssue::error(
+                &field,
+                "duplicate muted application key",
+            ));
+        }
+    }
+
     issues
+}
+
+fn validate_discovery(issues: &mut Vec<ConfigIssue>, discovery: &DiscoveryConfig) {
+    if !(10..=60).contains(&discovery.max_running_apps) {
+        issues.push(ConfigIssue::error(
+            "discovery.maxRunningApps",
+            "must be between 10 and 60",
+        ));
+    }
+    if !(50..=1000).contains(&discovery.max_catalog_entries) {
+        issues.push(ConfigIssue::error(
+            "discovery.maxCatalogEntries",
+            "must be between 50 and 1000",
+        ));
+    }
+}
+
+fn validate_universal_app(issues: &mut Vec<ConfigIssue>, field: &str, app: &UniversalApp) {
+    let name_len = app.display_name.trim().chars().count();
+    if name_len == 0 || name_len > 64 || app.display_name.chars().any(char::is_control) {
+        issues.push(ConfigIssue::error(
+            format!("{field}.displayName"),
+            "display name must be a single line of 1-64 characters",
+        ));
+    }
+    if app.exe_names.is_empty() || app.exe_names.len() > 3 {
+        issues.push(ConfigIssue::error(
+            format!("{field}.exeNames"),
+            "provide 1-3 executable names",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (i, name) in app.exe_names.iter().enumerate() {
+        if !is_valid_process_name(name) || !name.to_ascii_lowercase().ends_with(".exe") {
+            issues.push(ConfigIssue::error(
+                format!("{field}.exeNames[{i}]"),
+                "use an executable file name ending in .exe, without a path",
+            ));
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.exeNames[{i}]"),
+                "duplicate executable name",
+            ));
+        }
+    }
+    if let Some(family) = &app.package_family {
+        let valid = !family.is_empty()
+            && family.chars().count() <= 128
+            && family
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !valid {
+            issues.push(ConfigIssue::error(
+                format!("{field}.packageFamily"),
+                "package family contains unsupported characters",
+            ));
+        }
+    }
+    if let Some(company) = &app.company {
+        if company.chars().count() > 96 || company.chars().any(char::is_control) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.company"),
+                "publisher metadata must be a single line of at most 96 characters",
+            ));
+        }
+    }
+    if let Some(hint) = &app.install_dir_hint {
+        if hint.chars().count() > 260 || hint.contains('\0') || hint.trim().is_empty() {
+            issues.push(ConfigIssue::error(
+                format!("{field}.installDirHint"),
+                "install hint must be 1-260 characters",
+            ));
+        }
+    }
+    if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&app.priority) {
+        issues.push(ConfigIssue::error(
+            format!("{field}.priority"),
+            "priority must be between 0 and 1000",
+        ));
+    }
+    let label_len = app.activity_label.trim().chars().count();
+    if label_len == 0 || label_len > 64 || app.activity_label.contains('\n') {
+        issues.push(ConfigIssue::error(
+            format!("{field}.activityLabel"),
+            "activity label must be a single line of 1-64 characters",
+        ));
+    }
+    for (name, value) in [("details", &app.details), ("state", &app.state)] {
+        if let Some(text) = value {
+            if text.chars().count() > MAX_ACTIVITY_TEXT_CHARS
+                || text.contains('\r')
+                || text.contains('\n')
+            {
+                issues.push(ConfigIssue::error(
+                    format!("{field}.{name}"),
+                    "must be a single line of at most 128 characters",
+                ));
+            }
+        }
+    }
+    if let Some(app_id) = &app.discord_app_id {
+        if !is_valid_app_id(app_id) {
+            issues.push(ConfigIssue::error(
+                format!("{field}.discordAppId"),
+                "application ID must be 17-20 digits",
+            ));
+        }
+    }
+    validate_artwork(issues, &format!("{field}.artwork"), &app.artwork);
 }
 
 fn validate_custom_profile(issues: &mut Vec<ConfigIssue>, field: &str, profile: &CustomProfile) {
@@ -659,10 +1183,66 @@ fn validate_artwork(issues: &mut Vec<ConfigIssue>, field: &str, artwork: &Artwor
 pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
     let mut issues = Vec::new();
 
+    if !config.background_preview.supported()
+        || (config.version != CONFIG_VERSION
+            && config.background_preview != BackgroundPreviewPreferences::default())
+    {
+        config.background_preview = BackgroundPreviewPreferences::default();
+        issues.push(ConfigIssue::warning(
+            "backgroundPreview",
+            "background preview preferences were reset to off",
+        ));
+    }
+
+    // Muted apps are a display-only filter. Repair them first so a bad
+    // hand-edited list can never trip the strict validation below (or
+    // the automation policy check that consults it).
+    let sanitized_muted = sanitize_muted_app_keys(&config.muted_apps);
+    if sanitized_muted != config.muted_apps {
+        issues.push(ConfigIssue::warning(
+            "mutedApps",
+            "invalid or duplicate muted application keys were removed",
+        ));
+        config.muted_apps = sanitized_muted;
+    }
+
+    if !config.automation.is_valid()
+        || (config.version != CONFIG_VERSION && config.automation != AutomationConfig::default())
+        || (config.automation.enabled
+            && validate_config(&config)
+                .iter()
+                .any(|issue| issue.severity == IssueSeverity::Error))
+    {
+        config.automation.enabled = false;
+        let exclusions = &mut config.automation.excluded_package_keys;
+        exclusions.retain(|key| crate::identity::is_automatic_package_key(key));
+        if exclusions.len() > MAX_UNIVERSAL_APPS {
+            let retained: BTreeSet<_> = exclusions
+                .iter()
+                .take(MAX_UNIVERSAL_APPS)
+                .cloned()
+                .collect();
+            for rule in &mut config.universal_apps {
+                if exclusions.contains(&rule.key) && !retained.contains(&rule.key) {
+                    rule.enabled = false;
+                }
+            }
+            *exclusions = retained;
+        }
+        config.selection.mode = SelectionMode::Paused;
+        issues.push(ConfigIssue::warning(
+            "automation",
+            "invalid approved-app policy was disabled and preview was paused",
+        ));
+    }
+
     if config.version != CONFIG_VERSION {
         issues.push(ConfigIssue::warning(
             "version",
-            format!("migrated to configuration version {CONFIG_VERSION}"),
+            format!(
+                "migrated configuration from version {} to {CONFIG_VERSION}",
+                config.version
+            ),
         ));
         config.version = CONFIG_VERSION;
     }
@@ -709,6 +1289,14 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             "idle timeout was clamped to 60-86400 seconds",
         ));
         config.idle.timeout_secs = idle_timeout;
+    }
+    let smart_afk_timeout = config.idle_detection.timeout_minutes.clamp(1, 240);
+    if smart_afk_timeout != config.idle_detection.timeout_minutes {
+        issues.push(ConfigIssue::warning(
+            "idleDetection.timeoutMinutes",
+            "smart AFK timeout was clamped to 1-240 minutes",
+        ));
+        config.idle_detection.timeout_minutes = smart_afk_timeout;
     }
     let initial = config.reconnect.initial_delay_ms.clamp(250, 120_000);
     if initial != config.reconnect.initial_delay_ms {
@@ -758,14 +1346,28 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             .map(|id| {
                 BUILTIN_PROFILE_IDS.contains(&id)
                     || config.custom_profiles.iter().any(|p| p.id == id)
+                    || config.universal_apps.iter().any(|p| p.profile_id() == id)
             })
             .unwrap_or(false);
-        if !valid_pin {
-            config.selection.mode = SelectionMode::Foreground;
+        // Approved-app mode keeps a well-formed missing target as a pin.
+        // It must not pick a replacement simply because a rule was removed.
+        let retained_pin = config.automation.enabled
+            && config
+                .selection
+                .pinned_profile_id
+                .as_deref()
+                .is_some_and(is_valid_profile_id);
+        if !valid_pin && !retained_pin {
+            let replacement_mode = if config.automation.enabled {
+                SelectionMode::Paused
+            } else {
+                SelectionMode::Foreground
+            };
+            config.selection.mode = replacement_mode;
             config.selection.pinned_profile_id = None;
             issues.push(ConfigIssue::warning(
                 "selection",
-                "pinned profile was missing; policy reset to foreground",
+                "pinned profile was missing; selection policy was reset",
             ));
         }
     }
@@ -887,6 +1489,113 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
     custom.truncate(MAX_CUSTOM_PROFILES);
     config.custom_profiles = custom;
 
+    // Universal applications: repair every field the same way custom profiles
+    // are repaired. An invalid approval is dropped, never broadened.
+    let mut universal_keys = BTreeSet::new();
+    let mut universal_ids = BTreeSet::new();
+    let mut universal = Vec::new();
+    for mut app in std::mem::take(&mut config.universal_apps) {
+        app.key = app.key.trim().to_ascii_lowercase();
+        if !crate::identity::is_valid_app_key(&app.key) {
+            issues.push(ConfigIssue::warning(
+                "universalApps",
+                "application with an invalid identity was dropped",
+            ));
+            continue;
+        }
+        if !universal_keys.insert(app.key.clone()) {
+            issues.push(ConfigIssue::warning(
+                "universalApps",
+                format!("duplicate application '{}' was dropped", app.key),
+            ));
+            continue;
+        }
+        let profile_id = app.profile_id();
+        if !universal_ids.insert(profile_id) {
+            issues.push(ConfigIssue::warning(
+                "universalApps",
+                format!("application '{}' collides with another entry", app.key),
+            ));
+            continue;
+        }
+        app.display_name = crate::privacy::sanitize_single_line(&app.display_name, 64)
+            .unwrap_or_else(|| crate::identity::friendly_name(&app.key, "", ""));
+        app.exe_names = app
+            .exe_names
+            .into_iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty() && is_valid_process_name(name))
+            .take(3)
+            .collect();
+        if app.exe_names.is_empty() {
+            issues.push(ConfigIssue::warning(
+                "universalApps",
+                format!(
+                    "application '{}' has no usable executable name and was dropped",
+                    app.key
+                ),
+            ));
+            continue;
+        }
+        app.package_family = app
+            .package_family
+            .map(|family| family.trim().to_ascii_lowercase())
+            .filter(|family| {
+                !family.is_empty()
+                    && family.chars().count() <= 128
+                    && family
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            });
+        app.company = app
+            .company
+            .and_then(|company| crate::privacy::sanitize_single_line(&company, 96))
+            .filter(|company| !company.is_empty());
+        app.install_dir_hint = app
+            .install_dir_hint
+            .map(|hint| hint.trim().to_string())
+            .filter(|hint| !hint.is_empty() && hint.chars().count() <= 260 && !hint.contains('\0'));
+        app.priority = app.priority.clamp(MIN_PRIORITY, MAX_PRIORITY);
+        app.activity_label = crate::privacy::sanitize_single_line(&app.activity_label, 64)
+            .unwrap_or_else(|| "In use".to_string());
+        for slot in [&mut app.details, &mut app.state] {
+            if let Some(text) = slot.take() {
+                *slot = crate::privacy::sanitize_single_line(&text, MAX_ACTIVITY_TEXT_CHARS);
+            }
+        }
+        if app
+            .discord_app_id
+            .as_ref()
+            .map(|id| !is_valid_app_id(id))
+            .unwrap_or(false)
+        {
+            app.discord_app_id = None;
+        }
+        app.artwork = sanitize_artwork(
+            app.artwork,
+            &mut issues,
+            &format!("universalApps.{}.artwork", app.key),
+        );
+        universal.push(app);
+    }
+    universal.truncate(MAX_UNIVERSAL_APPS);
+    config.universal_apps = universal;
+
+    if !(10..=60).contains(&config.discovery.max_running_apps) {
+        config.discovery.max_running_apps = config.discovery.max_running_apps.clamp(10, 60);
+        issues.push(ConfigIssue::warning(
+            "discovery.maxRunningApps",
+            "running-application limit was clamped to 10-60",
+        ));
+    }
+    if !(50..=1000).contains(&config.discovery.max_catalog_entries) {
+        config.discovery.max_catalog_entries = config.discovery.max_catalog_entries.clamp(50, 1000);
+        issues.push(ConfigIssue::warning(
+            "discovery.maxCatalogEntries",
+            "catalog limit was clamped to 50-1000",
+        ));
+    }
+
     if config.discord.mode == TransportMode::Live && config.discord.app_id.is_none() {
         config.discord.mode = TransportMode::Mock;
     }
@@ -973,8 +1682,204 @@ impl Config {
                 return custom.discord_app_id.clone();
             }
         }
+        if let Some(universal) = self
+            .universal_apps
+            .iter()
+            .find(|p| p.profile_id() == profile_id)
+        {
+            if universal.discord_app_id.is_some() {
+                return universal.discord_app_id.clone();
+            }
+        }
         self.discord.app_id.clone()
     }
+
+    /// Find an approved universal rule by its canonical key.
+    pub fn universal_app(&self, key: &str) -> Option<&UniversalApp> {
+        self.universal_apps.iter().find(|app| app.key == key)
+    }
+
+    /// Find an approved universal rule by the profile id used in snapshots.
+    pub fn universal_app_by_profile(&self, profile_id: &str) -> Option<&UniversalApp> {
+        self.universal_apps
+            .iter()
+            .find(|app| app.profile_id() == profile_id)
+    }
+
+    /// Whether this canonical key is currently muted in the Running views.
+    /// Muting is display-only: configured rules keep their enabled state
+    /// and publication behavior regardless of this list.
+    pub fn is_muted_app(&self, key: &str) -> bool {
+        normalize_muted_app_key(key)
+            .is_some_and(|normalized| self.muted_apps.iter().any(|m| m == &normalized))
+    }
+
+    /// Mutes one observed app by canonical key. Returns `Ok(true)` when
+    /// the key was newly added, `Ok(false)` when it was already muted.
+    pub fn mute_observed_app(&mut self, key: &str) -> Result<bool, String> {
+        let normalized = normalize_muted_app_key(key).ok_or_else(|| {
+            "Use a canonical application key to hide an observed app.".to_string()
+        })?;
+        if self
+            .muted_apps
+            .iter()
+            .any(|existing| existing == &normalized)
+        {
+            return Ok(false);
+        }
+        if self.muted_apps.len() >= MAX_MUTED_APPS {
+            return Err(format!(
+                "At most {MAX_MUTED_APPS} muted applications are supported."
+            ));
+        }
+        self.muted_apps.push(normalized);
+        Ok(true)
+    }
+
+    /// Removes one muted key. Returns `Ok(true)` when a key was removed,
+    /// `Ok(false)` when it was not muted.
+    pub fn unmute_observed_app(&mut self, key: &str) -> Result<bool, String> {
+        let normalized = normalize_muted_app_key(key).ok_or_else(|| {
+            "Use a canonical application key to restore an observed app.".to_string()
+        })?;
+        let before = self.muted_apps.len();
+        self.muted_apps.retain(|existing| existing != &normalized);
+        Ok(self.muted_apps.len() != before)
+    }
+
+    /// Sets one profile's priority wherever it is stored (built-in
+    /// override, custom profile, or universal rule). Returns false for
+    /// unknown profiles or out-of-range values.
+    pub fn set_profile_priority(&mut self, profile_id: &str, priority: i32) -> bool {
+        if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) {
+            return false;
+        }
+        if BUILTIN_PROFILE_IDS.contains(&profile_id) {
+            self.override_entry(profile_id).priority = Some(priority);
+            return true;
+        }
+        if let Some(profile) = self
+            .custom_profiles
+            .iter_mut()
+            .find(|profile| profile.id == profile_id)
+        {
+            profile.priority = priority;
+            return true;
+        }
+        if let Some(app) = self
+            .universal_apps
+            .iter_mut()
+            .find(|app| app.profile_id() == profile_id)
+        {
+            app.priority = priority;
+            return true;
+        }
+        false
+    }
+
+    /// Deterministic profile order used by priority fallback and the
+    /// Configured list: priority descending, then display name, then id.
+    pub fn ordered_profile_ids(&self) -> Vec<String> {
+        let registry = crate::registry::Registry::build(self);
+        let mut profiles: Vec<_> = registry.all().iter().collect();
+        profiles.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| {
+                    a.display_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        profiles.iter().map(|profile| profile.id.clone()).collect()
+    }
+
+    /// Moves one profile one step up (higher priority) or down in the
+    /// deterministic order, then renumbers every priority across the
+    /// full range so relative order is strictly preserved elsewhere.
+    /// Returns `Ok(true)` when the order changed.
+    pub fn move_profile_priority(
+        &mut self,
+        profile_id: &str,
+        direction: PriorityMove,
+    ) -> Result<bool, String> {
+        let mut order = self.ordered_profile_ids();
+        let Some(index) = order.iter().position(|id| id == profile_id) else {
+            return Err("Unknown application profile.".to_string());
+        };
+        let target = match direction {
+            PriorityMove::Up => {
+                if index == 0 {
+                    return Ok(false);
+                }
+                index - 1
+            }
+            PriorityMove::Down => {
+                if index + 1 >= order.len() {
+                    return Ok(false);
+                }
+                index + 1
+            }
+        };
+        order.swap(index, target);
+        let count = order.len();
+        if count < 2 {
+            return Ok(false);
+        }
+        let span = i64::from(MAX_PRIORITY - MIN_PRIORITY);
+        for (rank, id) in order.iter().enumerate() {
+            let priority =
+                MIN_PRIORITY + (span - (rank as i64 * span) / ((count - 1) as i64)) as i32;
+            // Every id came from the registry built from this config, so
+            // a miss here would mean the config changed under us.
+            debug_assert!(self.set_profile_priority(id, priority));
+        }
+        Ok(true)
+    }
+}
+
+/// Direction for one-step priority reordering in the Configured list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PriorityMove {
+    Up,
+    Down,
+}
+
+/// Normalizes a muted-app candidate to a canonical lowercase key, or
+/// `None` when it is not a safe local identity. Path separators and
+/// whitespace are rejected so a key can never smuggle a filesystem path.
+pub fn normalize_muted_app_key(key: &str) -> Option<String> {
+    let normalized = key.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || normalized.contains('\\')
+        || normalized.contains('/')
+        || !crate::identity::is_valid_app_key(&normalized)
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn sanitize_muted_app_keys(values: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for value in values {
+        let Some(normalized) = normalize_muted_app_key(value) else {
+            continue;
+        };
+        if seen.insert(normalized.clone()) {
+            out.push(normalized);
+        }
+        if out.len() >= MAX_MUTED_APPS {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -982,9 +1887,402 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_preview_wire_key_is_frozen_as_background_preview() {
+        // Existing on-disk configs carry `backgroundPreview`; it must
+        // serialize under exactly that key and load back losslessly.
+        let mut config = Config::default();
+        config
+            .background_preview
+            .set(BackgroundPreviewPreference::Tray, true);
+        let wire = serde_json::to_string(&config).unwrap();
+        assert!(
+            wire.contains("\"backgroundPreview\""),
+            "wire key drifted: {wire}"
+        );
+        assert!(!wire.contains("backgroundPreferences"));
+        let parsed: Config = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed, config);
+
+        // A minimal legacy file containing only the frozen key loads its
+        // opt-in instead of resetting it.
+        let legacy = r#"{"version":2,"backgroundPreview":{"version":1,"background":true,"startup":false,"tray":true}}"#;
+        let loaded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(loaded.background_preview.background);
+        assert!(loaded.background_preview.tray);
+        assert!(!loaded.background_preview.startup);
+    }
+
+    #[test]
+    fn legacy_config_without_idle_detection_defaults_off() {
+        // A pre-2.1B persisted file has no `idleDetection` section at all;
+        // it must deserialize cleanly with Smart AFK disabled at 15 min.
+        let legacy = r#"{"version":2,"idle":{"enabled":true,"timeoutSecs":900}}"#;
+        let loaded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(!loaded.idle_detection.enabled);
+        // Fresh installs default idle clearing OFF in both sections; the
+        // unified toggle is the only way to turn it on.
+        assert!(!Config::default().idle.enabled);
+        assert!(!Config::default().idle_detection.enabled);
+        assert_eq!(loaded.idle_detection.timeout_minutes, 15);
+        assert!(loaded.idle.enabled);
+        assert_eq!(loaded.idle.timeout_secs, 900);
+
+        // Serialized form carries the frozen camelCase wire key and the
+        // section round-trips when explicitly enabled.
+        let mut config = Config::default();
+        config.idle_detection.enabled = true;
+        config.idle_detection.timeout_minutes = 30;
+        let wire = serde_json::to_string(&config).unwrap();
+        assert!(
+            wire.contains("\"idleDetection\""),
+            "wire key drifted: {wire}"
+        );
+        assert!(wire.contains("\"timeoutMinutes\":30"));
+        let parsed: Config = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed.idle_detection, config.idle_detection);
+    }
+
+    #[test]
+    fn smart_afk_gate_off_never_pauses_on_pauses_past_threshold_and_resumes() {
+        let off = IdleDetectionConfig {
+            enabled: false,
+            timeout_minutes: 15,
+        };
+        // OFF: no measured idle duration (however large) ever activates.
+        assert!(!off.is_active(None));
+        assert!(!off.is_active(Some(0)));
+        assert!(!off.is_active(Some(60 * 60 * 24)));
+
+        let on = IdleDetectionConfig {
+            enabled: true,
+            timeout_minutes: 15,
+        };
+        assert!(!on.is_active(None), "unknown idle must never pause");
+        assert!(!on.is_active(Some(14 * 60 + 59)));
+        assert!(on.is_active(Some(15 * 60)), "threshold is inclusive");
+        assert!(on.is_active(Some(15 * 60 + 1)));
+        // User returns: idle resets, gate clears on the next measurement.
+        assert!(!on.is_active(Some(0)));
+        assert!(!on.is_active(Some(30)));
+    }
+
+    #[test]
+    fn smart_afk_timeout_is_validated_and_sanitized_to_range() {
+        let mut config = Config::default();
+        config.idle_detection.timeout_minutes = 0;
+        assert!(validate_config(&config)
+            .iter()
+            .any(|issue| issue.field == "idleDetection.timeoutMinutes"));
+        let (sanitized, issues) = sanitize_config(config);
+        assert_eq!(sanitized.idle_detection.timeout_minutes, 1);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "idleDetection.timeoutMinutes"));
+
+        let mut config = Config::default();
+        config.idle_detection.enabled = true;
+        config.idle_detection.timeout_minutes = 999;
+        let (sanitized, _) = sanitize_config(config);
+        assert_eq!(sanitized.idle_detection.timeout_minutes, 240);
+        assert!(sanitized.idle_detection.enabled);
+    }
+
+    #[test]
+    fn legacy_config_without_muted_apps_deserializes_cleanly() {
+        let legacy = r#"{"version":2,"idle":{"enabled":true,"timeoutSecs":900}}"#;
+        let loaded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(loaded.muted_apps.is_empty());
+        let wire = serde_json::to_string(&loaded).unwrap();
+        assert!(
+            wire.contains("\"mutedApps\":[]"),
+            "wire key drifted: {wire}"
+        );
+    }
+
+    #[test]
+    fn mute_dedupes_normalizes_caps_and_unmute_restores() {
+        let mut config = Config::default();
+        assert!(config
+            .mute_observed_app(" exe:Discord.EXE#Discord ")
+            .unwrap());
+        assert!(!config.mute_observed_app("exe:discord.exe#discord").unwrap());
+        assert!(config.is_muted_app("EXE:DISCORD.EXE#DISCORD"));
+        assert_eq!(
+            config.muted_apps,
+            vec!["exe:discord.exe#discord".to_string()]
+        );
+        assert!(config
+            .mute_observed_app("pkg:microsoft.windows_terminal_8wekyb3d8bbwe")
+            .unwrap());
+        assert!(config.mute_observed_app("not-a-key").is_err());
+        assert!(config
+            .mute_observed_app(r"exe:C:\apps\terminal.exe")
+            .is_err());
+        assert!(config
+            .unmute_observed_app("exe:discord.exe#discord")
+            .unwrap());
+        assert!(!config
+            .unmute_observed_app("exe:discord.exe#discord")
+            .unwrap());
+        assert!(!config.is_muted_app("exe:discord.exe#discord"));
+
+        let mut full = Config::default();
+        for index in 0..MAX_MUTED_APPS {
+            assert!(full
+                .mute_observed_app(&format!("exe:app{index}.exe"))
+                .unwrap());
+        }
+        assert!(full.mute_observed_app("exe:one-more.exe").is_err());
+        assert_eq!(full.muted_apps.len(), MAX_MUTED_APPS);
+    }
+
+    #[test]
+    fn muted_apps_are_validated_and_sanitized_on_load() {
+        let mut config = Config::default();
+        config.muted_apps = vec![
+            "Exe:Terminal.EXE".to_string(),
+            "exe:terminal.exe".to_string(),
+            "bad key".to_string(),
+            r"exe:C:\path\app.exe".to_string(),
+        ];
+        let issues = validate_config(&config);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field.starts_with("mutedApps")));
+        let (sanitized, warnings) = sanitize_config(config);
+        assert_eq!(sanitized.muted_apps, vec!["exe:terminal.exe".to_string()]);
+        assert!(warnings.iter().any(|issue| issue.field == "mutedApps"));
+        assert!(validate_config(&sanitized)
+            .iter()
+            .all(|issue| !issue.field.starts_with("mutedApps")));
+    }
+
+    #[test]
+    fn priority_move_renumbers_deterministically_and_persists_in_sources() {
+        let mut config = Config::default();
+        let builtin = BUILTIN_PROFILE_IDS[0].to_string();
+        config.custom_profiles.push(CustomProfile {
+            id: "fixture-editor".to_string(),
+            display_name: "Fixture Editor".to_string(),
+            process_names: vec!["fixture.exe".to_string()],
+            enabled: true,
+            priority: 95,
+            ..CustomProfile::default()
+        });
+        config.universal_apps.push(UniversalApp {
+            key: "exe:fixture.exe#acme".to_string(),
+            display_name: "Fixture Universal".to_string(),
+            exe_names: vec!["fixture.exe".to_string()],
+            enabled: true,
+            priority: 85,
+            ..UniversalApp::default()
+        });
+        let universal_id = config.universal_apps[0].profile_id();
+        let before = config.ordered_profile_ids();
+        let fixture_pos = before.iter().position(|id| id == "fixture-editor").unwrap();
+        assert!(config
+            .move_profile_priority("fixture-editor", PriorityMove::Up)
+            .unwrap());
+        let after = config.ordered_profile_ids();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[fixture_pos - 1], "fixture-editor");
+        assert_eq!(after[fixture_pos], before[fixture_pos - 1]);
+        // Every other relative pair keeps its order.
+        let mut expected: Vec<_> = before.clone();
+        expected.swap(fixture_pos, fixture_pos - 1);
+        assert_eq!(after, expected);
+        // Values were renumbered strictly descending and written back to
+        // each storage source.
+        let priorities: Vec<i32> = after
+            .iter()
+            .map(|id| {
+                let registry = crate::registry::Registry::build(&config);
+                registry.get(id).unwrap().priority
+            })
+            .collect();
+        assert!(priorities.windows(2).all(|pair| pair[0] > pair[1]));
+        assert!(
+            config
+                .custom_profiles
+                .iter()
+                .find(|p| p.id == "fixture-editor")
+                .unwrap()
+                .priority
+                > 95
+        );
+        assert!(
+            config
+                .universal_apps
+                .iter()
+                .find(|app| app.profile_id() == universal_id)
+                .unwrap()
+                .priority
+                <= MAX_PRIORITY
+        );
+        // Moving the top profile up is a no-op; unknown ids are rejected.
+        assert!(!config
+            .move_profile_priority(&after[0].clone(), PriorityMove::Up)
+            .unwrap());
+        assert!(config
+            .move_profile_priority("no-such-profile", PriorityMove::Down)
+            .is_err());
+        // set_profile_priority reaches built-in overrides too.
+        assert!(config.set_profile_priority(&builtin, 123));
+        assert_eq!(config.profile_overrides[&builtin].priority, Some(123));
+        assert!(!config.set_profile_priority(&builtin, MAX_PRIORITY + 1));
+        let _ = universal_id;
+    }
+
+    #[test]
     fn default_config_is_valid() {
         let issues = validate_config(&Config::default());
         assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(Config::default().version, 2);
+        assert!(Config::default().universal_apps.is_empty());
+        assert!(!Config::default().experience.onboarding_completed);
+    }
+
+    #[test]
+    fn absent_consent_defaults_off_and_never_pairs() {
+        let consent = DurableConsent::default();
+        assert!(!consent.granted);
+        assert_eq!(consent.version, CONSENT_VERSION);
+        assert_eq!(consent.valid_pair(None), None);
+        assert_eq!(consent.valid_pair(Some("111111111111111111")), None);
+        assert!(!consent.is_valid_for(None));
+    }
+
+    #[test]
+    fn granted_consent_pairs_for_its_identity_only() {
+        let consent = DurableConsent::granted_for("111111111111111111", 1_700_000_000_000);
+        assert_eq!(
+            consent.valid_pair(Some("111111111111111111")),
+            Some(("111111111111111111", CURRENT_CONSENT_POLICY_REVISION))
+        );
+        assert_eq!(
+            consent.valid_pair(None),
+            Some(("111111111111111111", CURRENT_CONSENT_POLICY_REVISION))
+        );
+        // A grant for one identity never covers another.
+        assert_eq!(consent.valid_pair(Some("222222222222222222")), None);
+        // Serialized roundtrip keeps the pair.
+        let wire = serde_json::to_string(&consent).unwrap();
+        let parsed: DurableConsent = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed, consent);
+    }
+
+    #[test]
+    fn partial_stale_and_unsupported_consent_fails_closed() {
+        // Partial record: granted flag present, identity/timestamp missing.
+        let partial: DurableConsent =
+            serde_json::from_str(r#"{"version":1,"granted":true}"#).unwrap();
+        assert_eq!(partial.valid_pair(None), None);
+
+        let mut stale = DurableConsent::granted_for("111111111111111111", 100);
+        stale.policy_revision = CURRENT_CONSENT_POLICY_REVISION - 1;
+        assert_eq!(stale.valid_pair(None), None, "stale revision must not pair");
+
+        let mut future = DurableConsent::granted_for("111111111111111111", 100);
+        future.version = CONSENT_VERSION + 1;
+        assert_eq!(
+            future.valid_pair(None),
+            None,
+            "unsupported version must not pair"
+        );
+
+        let mut malformed = DurableConsent::granted_for("not-an-app-id", 100);
+        malformed.app_id = Some("not-an-app-id".into());
+        assert_eq!(malformed.valid_pair(None), None);
+
+        let mut timeless = DurableConsent::granted_for("111111111111111111", 100);
+        timeless.granted_at = None;
+        assert_eq!(timeless.valid_pair(None), None);
+
+        assert_eq!(DurableConsent::revoked().valid_pair(None), None);
+    }
+
+    #[test]
+    fn universal_application_validation_rejects_duplicates_and_bad_keys() {
+        let mut config = Config::default();
+        let app = UniversalApp {
+            key: "exe:studio.exe#acme".into(),
+            display_name: "Studio".into(),
+            exe_names: vec!["studio.exe".into()],
+            enabled: true,
+            ..Default::default()
+        };
+        config.universal_apps = vec![app.clone(), app.clone()];
+        let issues = validate_config(&config);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("duplicate")));
+
+        config.universal_apps[0].key = "../etc/passwd".into();
+        let issues = validate_config(&config);
+        assert!(issues.iter().any(|issue| issue.field.ends_with(".key")));
+
+        config.universal_apps[0].key = "exe:studio.exe#acme".into();
+        config.universal_apps[0].exe_names = vec![r"C:\Studio.exe".into()];
+        let issues = validate_config(&config);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("executable file name")));
+    }
+
+    #[test]
+    fn universal_application_is_dropped_when_it_has_no_usable_executable() {
+        let mut config = Config::default();
+        config.universal_apps.push(UniversalApp {
+            key: "exe:nothing.exe".into(),
+            display_name: "Nothing".into(),
+            exe_names: vec!["bad path\\app.exe".into()],
+            enabled: true,
+            ..Default::default()
+        });
+        let (config, issues) = sanitize_config(config);
+        assert!(config.universal_apps.is_empty());
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("no usable")));
+    }
+
+    #[test]
+    fn universal_approval_survives_a_v1_configuration_migration() {
+        let v1 = serde_json::json!({
+            "version": 1,
+            "discord": {"mode": "mock"},
+            "selection": {"mode": "foreground"}
+        });
+        let parsed: Config = serde_json::from_value(v1).unwrap();
+        let (config, issues) = sanitize_config(parsed);
+        assert_eq!(config.version, 2);
+        assert!(config.universal_apps.is_empty());
+        assert!(config.discovery.show_running_apps);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("migrated")));
+    }
+
+    #[test]
+    fn pinned_universal_profile_survives_sanitization() {
+        let mut config = Config::default();
+        let app = UniversalApp {
+            key: "exe:studio.exe#acme".into(),
+            display_name: "Studio".into(),
+            exe_names: vec!["studio.exe".into()],
+            enabled: true,
+            ..Default::default()
+        };
+        let profile_id = app.profile_id();
+        config.universal_apps.push(app);
+        config.selection.mode = SelectionMode::Pinned;
+        config.selection.pinned_profile_id = Some(profile_id.clone());
+        let (config, _) = sanitize_config(config);
+        assert_eq!(config.selection.mode, SelectionMode::Pinned);
+        assert_eq!(
+            config.selection.pinned_profile_id.as_deref(),
+            Some(profile_id.as_str())
+        );
     }
 
     #[test]

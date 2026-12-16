@@ -260,4 +260,32 @@ mod tests {
         tracker.update(&[group("vscode", 11, 5_000)], 6_000);
         assert_eq!(tracker.get("vscode").unwrap().start_ms, 5_000);
     }
+
+    #[test]
+    fn fx_p1_partial_identity_survival_retains_anchor() {
+        let mut tracker = SessionTracker::new(4000);
+        let both = |reused_start: i64| {
+            vec![ProfileProcesses {
+                profile_id: "vscode".into(),
+                processes: vec![
+                    ProcessIdentity {
+                        pid: 10,
+                        start_ms: reused_start,
+                    },
+                    ProcessIdentity {
+                        pid: 11,
+                        start_ms: 1_000,
+                    },
+                ],
+            }]
+        };
+        tracker.update(&both(1_000), 2_000);
+        // pid 10 is reused (new start); pid 11 survives as a complete
+        // (pid, start_ms) identity, so the anchor is retained.
+        tracker.update(&both(20_000), 21_000);
+        assert_eq!(tracker.get("vscode").unwrap().start_ms, 1_000);
+        // No complete identity survives: anchor resets to the new process.
+        tracker.update(&[group("vscode", 10, 30_000)], 31_000);
+        assert_eq!(tracker.get("vscode").unwrap().start_ms, 30_000);
+    }
 }

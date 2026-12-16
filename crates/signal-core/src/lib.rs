@@ -3,20 +3,29 @@
 
 pub mod activity;
 pub mod arbitration;
+pub mod automation;
 pub mod bridge;
+pub mod capabilities;
 pub mod config;
 pub mod discord;
 pub mod discovery;
+pub mod identity;
 pub mod model;
 pub mod presence;
 pub mod privacy;
 pub mod publication;
+pub mod recap;
 pub mod registry;
 pub mod session;
+pub mod universal;
 
 pub use activity::{Activity, PresenceSnapshot};
 pub use arbitration::{Arbiter, ArbitrationInput, ArbitrationResult, Candidate};
 pub use config::{Config, ReconnectConfig, TransportMode};
 pub use discovery::{DiscoverySnapshot, ProcessEntry};
+pub use identity::{
+    canonical_key, friendly_name, profile_id_for_key, AppSource, IdentityConfidence,
+};
 pub use model::{CapabilityLevel, Category, ConnectionState, DetectedApp, SelectionMode};
 pub use registry::{Registry, ResolvedProfile};
+pub use universal::{InstalledCatalog, RunningApp};

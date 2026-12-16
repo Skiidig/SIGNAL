@@ -3,7 +3,7 @@
  * These are intentionally separate from the backend serde contracts in types.ts.
  */
 
-export type View = "overview" | "agents" | "settings";
+export type View = "overview" | "applications" | "settings" | "diagnostics";
 
 /**
  * User-intent settings groups. Internal ids stay stable so deep links from
