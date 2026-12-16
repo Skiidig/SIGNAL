@@ -16,6 +16,20 @@ function Resolve-BuildArch {
     }
 }
 
+function Get-ReleaseVersion {
+    param([string]$Path)
+    $parsedConfig = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $property = $parsedConfig.PSObject.Properties['version']
+    if ($null -eq $property -or $property.Value -isnot [string]) {
+        throw "Missing string version in $Path"
+    }
+    $value = $property.Value
+    if ($value -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+        throw "Invalid version '$value' in $Path"
+    }
+    return $value
+}
+
 $Arch = Resolve-BuildArch $Arch
 $ExpectedRunnerArch = if ($Arch -eq 'x64') { 'X64' } else { 'ARM64' }
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -24,9 +38,12 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$Version = Get-ReleaseVersion (Join-Path $Repo 'src-tauri/tauri.conf.json')
+$BaselineConfig = Join-Path $Repo 'packaging/upgrade-baseline.json'
+$BaselineVersion = Get-ReleaseVersion $BaselineConfig
 $Output = Join-Path $Repo 'target/windows-release'
-$Installer = Join-Path $Output "assets/SIGNAL_2.1.0_${Arch}-setup.exe"
-$Baseline = Join-Path $Output "fixtures/SIGNAL_0.9.0_${Arch}-setup.exe"
+$Installer = Join-Path $Output "assets/SIGNAL_${Version}_${Arch}-setup.exe"
+$Baseline = Join-Path $Output "fixtures/SIGNAL_${BaselineVersion}_${Arch}-setup.exe"
 $Probe = Join-Path $Output 'fixtures/ci_release_probe.exe'
 $RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $RunValueName = 'SIGNAL V2.1 Preview'
@@ -253,7 +270,7 @@ Assert-That (-not (Test-Path -LiteralPath $UninstallKey) -and -not (Test-Path -L
 Assert-That (-not (Get-Process -Name signal,Discord -ErrorAction SilentlyContinue)) 'An unrelated app is running on the runner.'
 
 Invoke-Setup $Installer @('/S')
-Assert-Installed '2.1.0'
+Assert-Installed $Version
 Assert-That (-not (Get-StartupValue)) 'Clean setup registered startup without consent.'
 Write-Host 'Passed: clean per-user installation, installed notice hashes, and no unsolicited startup registration.'
 Assert-AppStarts
@@ -274,18 +291,18 @@ Invoke-Probe verify
 Write-Host 'Passed: default uninstall retained configuration and removed startup registration.'
 
 Invoke-Setup $Baseline @('/S')
-Assert-Installed '0.9.0'
+Assert-Installed $BaselineVersion
 Set-UpgradeFixture
 $savedHash = (Get-FileHash -LiteralPath $ConfigPath).Hash
 $savedStartup = Get-StartupValue
 Assert-That ($savedStartup -eq ('"{0}" --profile daily' -f $InstalledExe)) 'Upgrade baseline lacks startup registration.'
 
 Invoke-Setup $Installer @('/S')
-Assert-Installed '2.1.0'
+Assert-Installed $Version
 Assert-That ((Get-FileHash -LiteralPath $ConfigPath).Hash -eq $savedHash) 'Upgrade changed the configuration file.'
 Assert-That ((Get-StartupValue) -eq $savedStartup) 'Upgrade changed the startup registry value.'
 Invoke-Probe verify
-Write-Host 'Passed: synthetic 0.9.0 to 2.1.0 upgrade preserved configuration and startup registration.'
+Write-Host "Passed: synthetic $BaselineVersion to $Version upgrade preserved configuration and startup registration."
 
 Invoke-Setup $Uninstaller @('/S', '/DELETEAPPDATA')
 Wait-For {

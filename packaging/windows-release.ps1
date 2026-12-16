@@ -22,6 +22,20 @@ function Resolve-BuildArch {
     }
 }
 
+function Get-ReleaseVersion {
+    param([string]$Path)
+    $parsedConfig = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $property = $parsedConfig.PSObject.Properties['version']
+    if ($null -eq $property -or $property.Value -isnot [string]) {
+        throw "Missing string version in $Path"
+    }
+    $value = $property.Value
+    if ($value -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+        throw "Invalid version '$value' in $Path"
+    }
+    return $value
+}
+
 $Arch = Resolve-BuildArch $Arch
 $Target = switch ($Arch) {
     'x64' { 'x86_64-pc-windows-msvc' }
@@ -33,11 +47,13 @@ $Output = Join-Path $Repo 'target/windows-release'
 $Notices = Join-Path $Repo 'src-tauri/release-notices'
 $Config = Join-Path $Repo 'src-tauri/tauri.release.conf.json'
 $BaselineConfig = Join-Path $Repo 'packaging/upgrade-baseline.json'
+$Version = Get-ReleaseVersion (Join-Path $Repo 'src-tauri/tauri.conf.json')
+$BaselineVersion = Get-ReleaseVersion $BaselineConfig
 $BinaryDir = Join-Path $Repo "target/$Target/release"
 $InstallerDir = Join-Path $BinaryDir 'bundle/nsis'
-$Installer = "SIGNAL_2.1.0_${Arch}-setup.exe"
-$BaselineInstaller = "SIGNAL_0.9.0_${Arch}-setup.exe"
-$Portable = "SIGNAL_2.1.0_${Arch}-portable.zip"
+$Installer = "SIGNAL_${Version}_${Arch}-setup.exe"
+$BaselineInstaller = "SIGNAL_${BaselineVersion}_${Arch}-setup.exe"
+$Portable = "SIGNAL_${Version}_${Arch}-portable.zip"
 $Cli = 'node_modules/@tauri-apps/cli/tauri.js'
 
 if (Test-Path -LiteralPath $Output) { throw 'Use a fresh output directory for each release build.' }

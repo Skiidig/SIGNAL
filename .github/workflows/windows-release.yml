@@ -4,11 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v*']
+    # GitHub Actions does not evaluate path filters for tag pushes.
     paths:
       - .github/workflows/windows-release.yml
       - packaging/**
       - src-tauri/examples/ci_release_probe.rs
       - src-tauri/tauri.release.conf.json
+      - src-tauri/tauri.conf.json
       - LICENSE
       - Cargo.lock
       - package-lock.json
@@ -62,9 +65,154 @@ jobs:
         with:
           name: windows-release-${{ matrix.arch }}
           path: |
-            target/windows-release/assets/SIGNAL_2.1.0_${{ matrix.arch }}-setup.exe
-            target/windows-release/assets/SIGNAL_2.1.0_${{ matrix.arch }}-portable.zip
+            target/windows-release/assets/SIGNAL_*_${{ matrix.arch }}-setup.exe
+            target/windows-release/assets/SIGNAL_*_${{ matrix.arch }}-portable.zip
             target/windows-release/assets/SHA256SUMS.txt
             target/windows-release/SOURCE-COMMIT.txt
           if-no-files-found: error
           retention-days: 3
+
+  publish-release:
+    needs: [accept]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: windows-release-x64
+          path: release-artifacts/x64
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: windows-release-arm64
+          path: release-artifacts/arm64
+      - name: Verify version and artifacts, then publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if ! jq -e '.version | type == "string" and length > 0' src-tauri/tauri.conf.json >/dev/null; then
+            echo "::error::src-tauri/tauri.conf.json does not contain a string version."
+            exit 1
+          fi
+          version="$(jq -r '.version' src-tauri/tauri.conf.json)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid application version '$version'."
+            exit 1
+          fi
+          expected_tag="v${version}"
+          if [[ "$TAG" != "$expected_tag" ]]; then
+            echo "::error::Tag '$TAG' does not match src-tauri/tauri.conf.json version '$version' (expected '$expected_tag')."
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" != "refs/tags/${TAG}" ]]; then
+            echo "::error::Unexpected GITHUB_REF '${GITHUB_REF:-}' for tag '$TAG'."
+            exit 1
+          fi
+
+          setup_x64="SIGNAL_${version}_x64-setup.exe"
+          portable_x64="SIGNAL_${version}_x64-portable.zip"
+          setup_arm64="SIGNAL_${version}_arm64-setup.exe"
+          portable_arm64="SIGNAL_${version}_arm64-portable.zip"
+
+          for spec in "x64:${setup_x64}" "x64:${portable_x64}" "arm64:${setup_arm64}" "arm64:${portable_arm64}"; do
+            arch="${spec%%:*}"
+            name="${spec#*:}"
+            file="release-artifacts/${arch}/assets/${name}"
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Missing expected artifact: $file"
+              exit 1
+            fi
+          done
+
+          recorded_hash() {
+            local sums="$1" target="$2" matches
+            if [[ ! -f "$sums" ]]; then
+              echo "::error::Missing per-architecture SHA256SUMS.txt: $sums" >&2
+              return 1
+            fi
+            matches="$(tr -d '\r' < "$sums" | awk -v target="$target" '{ f=$2; sub(/^\*/, "", f); if (f == target) print toupper($1) }')"
+            if [[ "$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l)" -ne 1 ]]; then
+              echo "::error::Expected exactly one SHA256SUMS entry for $target in $sums" >&2
+              return 1
+            fi
+            printf '%s\n' "$matches"
+          }
+
+          unified="release-artifacts/SHA256SUMS.txt"
+          : > "$unified"
+          for spec in "x64:${setup_x64}" "x64:${portable_x64}" "arm64:${setup_arm64}" "arm64:${portable_arm64}"; do
+            arch="${spec%%:*}"
+            name="${spec#*:}"
+            file="release-artifacts/${arch}/assets/${name}"
+            sums="release-artifacts/${arch}/assets/SHA256SUMS.txt"
+            actual="$(sha256sum "$file" | awk '{ print toupper($1) }')"
+            recorded="$(recorded_hash "$sums" "$name")"
+            if [[ "$actual" != "$recorded" ]]; then
+              echo "::error::Digest mismatch for $name: computed $actual, SHA256SUMS.txt has $recorded."
+              exit 1
+            fi
+            printf '%s  %s\n' "$actual" "$name" >> "$unified"
+          done
+
+          mkdir -p release-upload
+          cp "release-artifacts/x64/assets/${setup_x64}" "release-upload/${setup_x64}"
+          cp "release-artifacts/x64/assets/${portable_x64}" "release-upload/${portable_x64}"
+          cp "release-artifacts/arm64/assets/${setup_arm64}" "release-upload/${setup_arm64}"
+          cp "release-artifacts/arm64/assets/${portable_arm64}" "release-upload/${portable_arm64}"
+          cp "$unified" "release-upload/SHA256SUMS.txt"
+
+          size_of() { stat -c '%s' "$1"; }
+          hash_of() { awk -v name="$2" '$2 == name { print $1 }' "$unified"; }
+          size_setup_x64="$(size_of "release-upload/${setup_x64}")"
+          size_portable_x64="$(size_of "release-upload/${portable_x64}")"
+          size_setup_arm64="$(size_of "release-upload/${setup_arm64}")"
+          size_portable_arm64="$(size_of "release-upload/${portable_arm64}")"
+          hash_setup_x64="$(hash_of "$unified" "$setup_x64")"
+          hash_portable_x64="$(hash_of "$unified" "$portable_x64")"
+          hash_setup_arm64="$(hash_of "$unified" "$setup_arm64")"
+          hash_portable_arm64="$(hash_of "$unified" "$portable_arm64")"
+
+          {
+            printf '## SIGNAL v%s\n\n' "$version"
+            printf '%s\n\n' 'Local-first Windows Discord Rich Presence utility. Zero telemetry, no tokens.'
+            printf '%s\n\n' '### Downloads'
+            printf '%s\n' '| File | Size (bytes) | SHA-256 |' '|---|---:|---|'
+            printf '| %s | %s | %s |\n' "$setup_x64" "$size_setup_x64" "$hash_setup_x64"
+            printf '| %s | %s | %s |\n' "$portable_x64" "$size_portable_x64" "$hash_portable_x64"
+            printf '| %s | %s | %s |\n' "$setup_arm64" "$size_setup_arm64" "$hash_setup_arm64"
+            printf '| %s | %s | %s |\n' "$portable_arm64" "$size_portable_arm64" "$hash_portable_arm64"
+            printf '\n%s\n\n' 'Verify downloads on Windows with:'
+            printf '%s\n' '```powershell'
+            printf 'Get-FileHash -Algorithm SHA256 .\\%s, .\\%s, .\\%s, .\\%s\n' "$setup_x64" "$portable_x64" "$setup_arm64" "$portable_arm64"
+            printf '%s\n\n' '```'
+            printf '%s\n\n' '### Install with Scoop'
+            printf '%s\n' '```powershell'
+            printf '%s\n' 'scoop bucket add skiidig https://github.com/Skiidig/scoop-bucket'
+            printf '%s\n' 'scoop install skiidig/signal'
+            printf '%s\n\n' '```'
+            printf '%s\n' 'Artifacts are unsigned. Built and installer-accepted on clean GitHub-hosted Windows x64 (`windows-2025`) and Windows ARM64 (`windows-11-arm`) runners.'
+          } > release-notes.md
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$TAG" \
+            "release-upload/${setup_x64}" \
+            "release-upload/${portable_x64}" \
+            "release-upload/${setup_arm64}" \
+            "release-upload/${portable_arm64}" \
+            "release-upload/SHA256SUMS.txt" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "SIGNAL v${version}" \
+            --notes-file release-notes.md \
+            --verify-tag
