@@ -1151,6 +1151,9 @@ fn automatic_presence_profile(profile: &ResolvedProfile) -> ResolvedProfile {
     profile.details_template = None;
     profile.state_template = None;
     profile.artwork = ArtworkConfig::default();
+    profile.icon_url = None;
+    profile.buttons.clear();
+    profile.suppress_auto_artwork = true;
     profile
 }
 

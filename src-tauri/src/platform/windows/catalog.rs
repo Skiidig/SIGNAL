@@ -250,8 +250,9 @@ fn is_reparse_point(_metadata: &std::fs::Metadata) -> bool {
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     unsafe {
         let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let text = raw.to_string().ok()?;
+        let text = raw.to_string();
         windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        let text = text.ok()?;
         let path = PathBuf::from(text);
         path.is_dir().then_some(path)
     }

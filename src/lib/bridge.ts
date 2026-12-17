@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ActivityRecapView, BackgroundPreviewPreference, DashboardState, LogsPayload, SelectionMode } from "./types";
+import type { ActivityRecapView, BackgroundPreviewPreference, DashboardState, LogsPayload, SelectionMode, UpdateCheckResult } from "./types";
 import type { UniversalApp, AppIcon, InstalledCatalogView, PreviewText } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -112,10 +112,11 @@ export const commands = {
     invokeCommand<DashboardState>("set_startup_enabled", { enabled }),
   getActivityRecap: () => invokeCommand<ActivityRecapView>("get_activity_recap"),
   clearActivityRecap: () => invokeCommand<ActivityRecapView>("clear_activity_recap"),
+  checkForUpdates: (force = false) =>
+    invokeCommand<UpdateCheckResult>("check_for_updates", { force }),
   openDiscordPortal: () => invokeCommand<void>("open_discord_portal"),
   openBridgeFolder: () => invokeCommand<void>("open_bridge_folder"),
   openLogFolder: () => invokeCommand<void>("open_log_folder"),
-  showWindow: () => invokeCommand<void>("show_window"),
   quit: () => invokeCommand<void>("quit_app"),
 };
 
@@ -138,6 +139,8 @@ export type UniversalAppDraft = Pick<
   | "state"
   | "showSessionTimer"
   | "artwork"
+  | "iconUrl"
+  | "buttons"
   | "enabled"
   | "discordAppId"
 > & { existingEnabled?: boolean | null };

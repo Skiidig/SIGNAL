@@ -12,19 +12,20 @@ pub const MAX_ACTIVITY_TEXT_CHARS: usize = 128;
 /// Collapse a string to a single trimmed line, removing control characters.
 /// Returns `None` when nothing meaningful remains.
 pub fn sanitize_single_line(input: &str, max_chars: usize) -> Option<String> {
-    let mut out = String::with_capacity(input.len().min(max_chars * 4));
+    let mut out = String::with_capacity(input.len().min(max_chars.saturating_mul(4)));
     let mut last_was_space = false;
     let mut used = 0usize;
     for ch in input.chars() {
+        if used >= max_chars {
+            break;
+        }
         if ch.is_control() || ch.is_whitespace() {
             if !last_was_space && !out.is_empty() {
                 out.push(' ');
+                used += 1;
                 last_was_space = true;
             }
             continue;
-        }
-        if used >= max_chars {
-            break;
         }
         out.push(ch);
         used += 1;
@@ -191,6 +192,25 @@ mod tests {
     fn truncates_on_character_boundary() {
         let value = sanitize_single_line("ééééé", 3).unwrap();
         assert_eq!(value.chars().count(), 3);
+    }
+
+    #[test]
+    fn counts_spaces_toward_max_chars() {
+        let at_limit = sanitize_single_line("ab cd ef", 5).unwrap();
+        assert_eq!(at_limit, "ab cd");
+        assert_eq!(at_limit.chars().count(), 5);
+
+        let unbroken = sanitize_single_line("abc def", 5).unwrap();
+        assert_eq!(unbroken, "abc d");
+        assert!(unbroken.chars().count() <= 5);
+
+        let long = sanitize_single_line(&"word ".repeat(100), 17).unwrap();
+        assert_eq!(long, "word word word wo");
+        assert_eq!(long.chars().count(), 17);
+
+        let trailing_space = sanitize_single_line("ab cd   ef", 6).unwrap();
+        assert_eq!(trailing_space, "ab cd");
+        assert!(trailing_space.chars().count() <= 6);
     }
 
     #[test]

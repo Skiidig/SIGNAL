@@ -1,12 +1,13 @@
 {
   "name": "signal",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.1",
   "type": "module",
   "description": "Your digital presence, unified.",
   "scripts": {
     "dev": "vite --port 1420 --strictPort",
-    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview --port 1420 --strictPort",
     "tauri": "tauri",
     "test": "vitest run",

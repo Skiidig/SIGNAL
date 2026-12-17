@@ -80,7 +80,7 @@ Window titles, command lines, working directories, repository names, project nam
 
 ### Command allowlist
 
-`get_dashboard_state`, `update_config`, `set_selection_mode`, `pin_profile`, `set_profile_enabled`, `set_profile_priority`, `upsert_custom_profile`, `delete_custom_profile`, `set_bridge_enabled`, `pause_broadcasting`, `resume_broadcasting`, `clear_activity`, `reconnect_discord`, `set_startup_enabled`, `get_logs`, `open_discord_portal`, `open_bridge_folder`, `open_log_folder`, `show_window`, `quit_app`.
+`get_dashboard_state`, `update_config`, `set_selection_mode`, `pin_profile`, `set_profile_enabled`, `set_profile_priority`, `upsert_custom_profile`, `delete_custom_profile`, `set_bridge_enabled`, `pause_broadcasting`, `resume_broadcasting`, `clear_activity`, `reconnect_discord`, `set_startup_enabled`, `get_logs`, `open_discord_portal`, `open_bridge_folder`, `open_log_folder`, `quit_app`.
 
 - URLs are fixed constants, not frontend-supplied.
 - Only two fixed local folders can be opened.

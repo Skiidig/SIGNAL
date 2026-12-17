@@ -86,41 +86,42 @@ pub struct PipeConnection {
 
 impl PipeConnection {
     pub fn connect(app_id: &str, now_ms: i64) -> Result<Self, TransportError> {
+        let candidates = (0..10u32).map(|index| format!(r"\\.\pipe\discord-ipc-{index}"));
+        Self::connect_candidates(candidates, app_id, now_ms)
+    }
+
+    /// Scans candidate pipes in order. A candidate whose server is not Discord
+    /// is closed and skipped; the scan only returns `Fatal` if a verified pipe
+    /// yields an invalid session, never merely because a candidate was
+    /// unrecognized.
+    fn connect_candidates<I>(
+        candidates: I,
+        app_id: &str,
+        now_ms: i64,
+    ) -> Result<Self, TransportError>
+    where
+        I: IntoIterator<Item = String>,
+    {
         let mut busy_seen = false;
-        for index in 0..10u32 {
-            let path = format!(r"\\.\pipe\discord-ipc-{index}");
-            match open_pipe(&path) {
-                Ok(handle) => {
-                    if !verify_discord_server(handle) {
-                        unsafe {
-                            let _ = CloseHandle(handle);
-                        }
-                        return Err(TransportError::new(
-                            TransportErrorKind::Fatal,
-                            "the Discord IPC pipe is owned by an unrecognized process",
-                        ));
-                    }
+        for path in candidates {
+            match open_verified_pipe(&path) {
+                Ok(Some(handle)) => {
                     let mut connection = Self::new(handle, app_id, now_ms)?;
                     connection.handshake(now_ms)?;
                     return Ok(connection);
                 }
+                Ok(None) => continue,
                 Err(code) if code == ERROR_FILE_NOT_FOUND.0 => continue,
                 Err(code) if code == ERROR_PIPE_BUSY.0 => {
                     busy_seen = true;
                     if wait_named_pipe(&path, 150) {
-                        if let Ok(handle) = open_pipe(&path) {
-                            if !verify_discord_server(handle) {
-                                unsafe {
-                                    let _ = CloseHandle(handle);
-                                }
-                                return Err(TransportError::new(
-                                    TransportErrorKind::Fatal,
-                                    "the Discord IPC pipe is owned by an unrecognized process",
-                                ));
+                        match open_verified_pipe(&path) {
+                            Ok(Some(handle)) => {
+                                let mut connection = Self::new(handle, app_id, now_ms)?;
+                                connection.handshake(now_ms)?;
+                                return Ok(connection);
                             }
-                            let mut connection = Self::new(handle, app_id, now_ms)?;
-                            connection.handshake(now_ms)?;
-                            return Ok(connection);
+                            Ok(None) | Err(_) => continue,
                         }
                     }
                 }
@@ -1021,6 +1022,24 @@ fn open_pipe(path: &str) -> Result<HANDLE, u32> {
     }
 }
 
+/// Opens a candidate pipe and verifies its server is a Discord executable.
+/// Returns `Ok(None)` after closing the handle when the server is unrecognized;
+/// `Err(code)` carries the Win32 open error so the caller can apply busy/retry
+/// handling.
+fn open_verified_pipe(path: &str) -> Result<Option<HANDLE>, u32> {
+    let handle = open_pipe(path)?;
+    if verify_discord_server(handle) {
+        Ok(Some(handle))
+    } else {
+        // Safety: `handle` has not been submitted to any operation and the
+        // unrecognized pipe is closed before scanning the next candidate.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        Ok(None)
+    }
+}
+
 fn wait_named_pipe(path: &str, timeout_ms: u32) -> bool {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), timeout_ms).as_bool() }
@@ -1404,7 +1423,7 @@ mod tests {
         assert!(is_discord_image_path(
             r"C:\Users\a\AppData\Local\DiscordDevelopment\app-1.0.9270\DiscordDevelopment.exe"
         ));
-        // Phoenix `phoenix-*` layouts, including a representative Phoenix install path.
+        // Phoenix `phoenix-*` layouts, including the live-verified path.
         assert!(is_discord_image_path(
             r"C:\Users\fixture\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
         ));
@@ -1964,6 +1983,56 @@ mod tests {
             after <= baseline + 1,
             "invalid app id leaked a pipe handle ({baseline} -> {after})"
         );
+    }
+
+    #[test]
+    fn rejected_pipe_candidates_are_closed_and_scan_continues() {
+        let _lock = PIPE_TEST_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let saw_eof_first = Arc::new(AtomicBool::new(false));
+        let saw_eof_second = Arc::new(AtomicBool::new(false));
+        let flag_first = Arc::clone(&saw_eof_first);
+        let flag_second = Arc::clone(&saw_eof_second);
+        let server_one = TestServer::start("reject-scan-1", 4_096, move |handle, stop| {
+            // The test process is not Discord.exe, so verification must reject
+            // this candidate, close its handle, and move on.
+            let observed = server_wait_for_peer_eof(handle, &stop, SERVER_TIMEOUT);
+            flag_first.store(observed, Ordering::SeqCst);
+        });
+        let server_two = TestServer::start("reject-scan-2", 4_096, move |handle, stop| {
+            let observed = server_wait_for_peer_eof(handle, &stop, SERVER_TIMEOUT);
+            flag_second.store(observed, Ordering::SeqCst);
+        });
+
+        let error = PipeConnection::connect_candidates(
+            [server_one.path.clone(), server_two.path.clone()],
+            APP_ID,
+            1_000,
+        )
+        .err()
+        .expect("unrecognized pipe servers must not connect");
+
+        assert_eq!(error.kind, TransportErrorKind::Unavailable);
+        assert_eq!(
+            error.message,
+            "Discord is not running or local IPC is unavailable"
+        );
+
+        let eof_deadline = Instant::now() + SERVER_TIMEOUT;
+        while (!saw_eof_first.load(Ordering::SeqCst) || !saw_eof_second.load(Ordering::SeqCst))
+            && Instant::now() < eof_deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            saw_eof_first.load(Ordering::SeqCst),
+            "first rejected pipe handle was not closed"
+        );
+        assert!(
+            saw_eof_second.load(Ordering::SeqCst),
+            "second rejected pipe handle was not closed"
+        );
+        server_one.join();
+        server_two.join();
     }
 
     #[test]

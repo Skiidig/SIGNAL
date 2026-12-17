@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSignal, type SaveStatus } from "./state/useSignal";
-import type { DashboardState } from "./lib/types";
+import type { DashboardState, UpdateCheckResult } from "./lib/types";
 import { ToastProvider } from "./components/ui";
 import { commands, getLogs } from "./lib/bridge";
 import { BrandMark, Icon } from "./v2/Icons";
@@ -91,6 +91,10 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const passiveUpdateChecked = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const clearNoticeTimer = useRef<number | null>(null);
@@ -101,14 +105,25 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const resumeSupersededClear = useRef(false);
   const catalogRequested = useRef(false);
   const toastId = useRef(1);
+  const toastTimers = useRef<Set<number>>(new Set());
 
   const notify = useCallback(
     (tone: UiToastTone, message: string) => {
       const id = toastId.current++;
       setToasts((current) => [...current.slice(-2), { id, tone, message }]);
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        toastTimers.current.delete(timer);
         setToasts((current) => current.filter((item) => item.id !== id));
       }, 3000);
+      toastTimers.current.add(timer);
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      toastTimers.current.forEach((timer) => window.clearTimeout(timer));
+      toastTimers.current.clear();
     },
     [],
   );
@@ -122,6 +137,29 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
       setLogsError(error instanceof Error ? error.message : "Local logs are unavailable.");
     }
   }, []);
+
+  const checkForUpdates = useCallback(async (force = false) => {
+    setCheckingUpdates(true);
+    try {
+      const result = await commands.checkForUpdates(force);
+      setUpdateResult(result);
+      if (result.status === "updateAvailable") {
+        setUpdateDismissed(false);
+      }
+    } catch {
+      // Passive/manual update checks fail closed without disrupting the app.
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (passiveUpdateChecked.current) return;
+    passiveUpdateChecked.current = true;
+    if (state.config.checkForUpdates) {
+      void checkForUpdates(false);
+    }
+  }, [checkForUpdates, state.config.checkForUpdates]);
 
   useEffect(() => {
     if (view === "diagnostics") void loadLogs();
@@ -321,7 +359,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
             <BrandMark size={26} className="rail-brand-mark" />
             <div className="rail-brand-copy">
               <span className="rail-brand-name">SIGNAL</span>
-              <span className="rail-brand-sub">v2.1.0</span>
+              <span className="rail-brand-sub">v{state.environment.version}</span>
             </div>
           </div>
           <button
@@ -389,6 +427,29 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
             </div>
 
             <div className="topbar-actions">
+              {updateResult?.status === "updateAvailable" &&
+              updateResult.releaseUrl &&
+              !updateDismissed ? (
+                <div className="update-pill" role="status">
+                  <a
+                    href={updateResult.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="update-pill-link"
+                    title={`Open SIGNAL v${updateResult.latestVersion ?? ""} release on GitHub`}
+                  >
+                    Update v{updateResult.latestVersion}
+                  </a>
+                  <button
+                    type="button"
+                    className="update-pill-dismiss"
+                    aria-label="Dismiss update notice"
+                    onClick={() => setUpdateDismissed(true)}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                </div>
+              ) : null}
               <SaveChip status={saveStatus} error={saveError} />
               {statusPill}
               <Button
@@ -510,6 +571,10 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 settings={ui.settings}
                 rules={ui.rules}
                 amwinDetected={state.environment.amwinDetected}
+                appVersion={state.environment.version}
+                updateResult={updateResult}
+                checkingUpdates={checkingUpdates}
+                onCheckForUpdates={(force) => void checkForUpdates(force)}
                 onSelectGroup={setSettingsGroup}
                 onSetApprovedAppAutomation={async (enabled) =>
                   Boolean(await actions.setApprovedAppAutomation(enabled))
@@ -527,6 +592,8 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onActivateLive={() => void ui.activateLive()}
                 onGrantLiveConsent={() => void ui.grantConsent()}
                 onRevokeLiveConsent={() => void ui.revokeConsent()}
+                onOpenPortal={() => void actions.openPortal()}
+                onOpenBridgeFolder={() => void actions.openBridgeFolder()}
                 onOpenDiagnostics={() => setView("diagnostics")}
                 onQuit={() => {
                   void commands.quit().then(() => {
@@ -549,6 +616,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onOpenAdvancedSettings={() => openSettings("advanced")}
                 onNotify={(tone, message) => notify(tone, message)}
                 onRefreshLogs={() => void loadLogs()}
+                onOpenLogFolder={() => void actions.openLogFolder()}
                 onReconnect={() => void actions.reconnect()}
               />
             ) : null}
@@ -599,7 +667,7 @@ function LoadingShell() {
           <BrandMark size={26} />
           <div className="rail-brand-copy">
             <span className="rail-brand-name">SIGNAL</span>
-            <span className="rail-brand-sub">v2.1.0</span>
+            <span className="rail-brand-sub" aria-hidden="true">&nbsp;</span>
           </div>
         </div>
       </aside>

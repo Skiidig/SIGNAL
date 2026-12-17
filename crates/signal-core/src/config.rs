@@ -9,13 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::valid_asset_key;
+use crate::activity::{valid_asset_key, MAX_BUTTON_LABEL_CHARS, MAX_BUTTON_URL_CHARS};
+use crate::icon::{is_valid_https_url, is_valid_icon_url};
 use crate::model::{Category, SelectionMode, BUILTIN_PROFILE_IDS};
 use crate::privacy::MAX_ACTIVITY_TEXT_CHARS;
 
 pub const CONFIG_VERSION: u32 = 2;
 pub const MAX_CUSTOM_PROFILES: usize = 64;
 pub const MAX_UNIVERSAL_APPS: usize = 200;
+pub const MAX_PRESENCE_BUTTONS: usize = 2;
 /// Upper bound for user-muted observed application keys. Muting only
 /// hides unconfigured rows in the Running views; it never alters sharing.
 pub const MAX_MUTED_APPS: usize = 256;
@@ -106,6 +108,13 @@ pub struct Config {
     pub background_preview: BackgroundPreviewPreferences,
     pub discovery: DiscoveryConfig,
     pub experience: ExperienceConfig,
+    /// Passive GitHub Releases update check preference (enabled by default).
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -131,6 +140,7 @@ impl Default for Config {
             background_preview: BackgroundPreviewPreferences::default(),
             discovery: DiscoveryConfig::default(),
             experience: ExperienceConfig::default(),
+            check_for_updates: true,
         }
     }
 }
@@ -535,6 +545,13 @@ pub struct ArtworkConfig {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct PresenceButton {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProfileOverride {
     pub enabled: Option<bool>,
     pub priority: Option<i32>,
@@ -545,6 +562,12 @@ pub struct ProfileOverride {
     pub state: Option<String>,
     pub show_session_timer: Option<bool>,
     pub artwork: ArtworkConfig,
+    /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
+    #[serde(default)]
+    pub buttons: Vec<PresenceButton>,
     /// Explicit opt-in; bridge files are never read merely because they exist.
     pub bridge_enabled: bool,
     /// Set when the owner has saved artwork fields, including clearing them.
@@ -571,6 +594,12 @@ pub struct CustomProfile {
     pub state: Option<String>,
     pub show_session_timer: bool,
     pub artwork: ArtworkConfig,
+    /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
+    #[serde(default)]
+    pub buttons: Vec<PresenceButton>,
 }
 
 impl Default for CustomProfile {
@@ -590,6 +619,8 @@ impl Default for CustomProfile {
             state: None,
             show_session_timer: true,
             artwork: ArtworkConfig::default(),
+            icon_url: None,
+            buttons: Vec::new(),
         }
     }
 }
@@ -617,6 +648,12 @@ pub struct UniversalApp {
     pub state: Option<String>,
     pub show_session_timer: bool,
     pub artwork: ArtworkConfig,
+    /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
+    #[serde(default)]
+    pub buttons: Vec<PresenceButton>,
     /// Unix milliseconds when the owner added the app.
     pub added_at_ms: i64,
 }
@@ -639,6 +676,8 @@ impl Default for UniversalApp {
             state: None,
             show_session_timer: true,
             artwork: ArtworkConfig::default(),
+            icon_url: None,
+            buttons: Vec::new(),
             added_at_ms: 0,
         }
     }
@@ -863,6 +902,16 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
             &format!("profileOverrides.{id}.artwork"),
             &over.artwork,
         );
+        validate_icon_url(
+            &mut issues,
+            &format!("profileOverrides.{id}.iconUrl"),
+            over.icon_url.as_deref(),
+        );
+        validate_buttons(
+            &mut issues,
+            &format!("profileOverrides.{id}.buttons"),
+            &over.buttons,
+        );
     }
 
     let mut seen = BTreeSet::new();
@@ -1071,6 +1120,8 @@ fn validate_universal_app(issues: &mut Vec<ConfigIssue>, field: &str, app: &Univ
         }
     }
     validate_artwork(issues, &format!("{field}.artwork"), &app.artwork);
+    validate_icon_url(issues, &format!("{field}.iconUrl"), app.icon_url.as_deref());
+    validate_buttons(issues, &format!("{field}.buttons"), &app.buttons);
 }
 
 fn validate_custom_profile(issues: &mut Vec<ConfigIssue>, field: &str, profile: &CustomProfile) {
@@ -1145,6 +1196,53 @@ fn validate_custom_profile(issues: &mut Vec<ConfigIssue>, field: &str, profile: 
         }
     }
     validate_artwork(issues, &format!("{field}.artwork"), &profile.artwork);
+    validate_icon_url(issues, &format!("{field}.iconUrl"), profile.icon_url.as_deref());
+    validate_buttons(issues, &format!("{field}.buttons"), &profile.buttons);
+}
+
+pub fn is_valid_button_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_BUTTON_LABEL_CHARS
+        && !label.chars().any(char::is_control)
+}
+
+pub fn is_valid_button_url(url: &str) -> bool {
+    is_valid_https_url(url, MAX_BUTTON_URL_CHARS)
+}
+
+fn validate_buttons(issues: &mut Vec<ConfigIssue>, field: &str, buttons: &[PresenceButton]) {
+    if buttons.len() > MAX_PRESENCE_BUTTONS {
+        issues.push(ConfigIssue::error(
+            field,
+            format!("Discord allows at most {MAX_PRESENCE_BUTTONS} buttons"),
+        ));
+    }
+    for (index, button) in buttons.iter().enumerate() {
+        if !is_valid_button_label(&button.label) {
+            issues.push(ConfigIssue::error(
+                format!("{field}[{index}].label"),
+                format!("button label must be 1-{MAX_BUTTON_LABEL_CHARS} characters"),
+            ));
+        }
+        if !is_valid_button_url(&button.url) {
+            issues.push(ConfigIssue::error(
+                format!("{field}[{index}].url"),
+                format!("button URL must be a valid https:// URL of at most {MAX_BUTTON_URL_CHARS} characters without whitespace"),
+            ));
+        }
+    }
+}
+
+fn validate_icon_url(issues: &mut Vec<ConfigIssue>, field: &str, icon_url: Option<&str>) {
+    if let Some(url) = icon_url {
+        if !is_valid_icon_url(url) {
+            issues.push(ConfigIssue::error(
+                field,
+                "icon URL must be a valid https:// URL of at most 256 characters without whitespace",
+            ));
+        }
+    }
 }
 
 fn validate_artwork(issues: &mut Vec<ConfigIssue>, field: &str, artwork: &ArtworkConfig) {
@@ -1407,6 +1505,16 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             &mut issues,
             &format!("profileOverrides.{id}.artwork"),
         );
+        sanitize_icon_url(
+            &mut over.icon_url,
+            &mut issues,
+            &format!("profileOverrides.{id}.iconUrl"),
+        );
+        over.buttons = sanitize_buttons(
+            std::mem::take(&mut over.buttons),
+            &mut issues,
+            &format!("profileOverrides.{id}.buttons"),
+        );
         cleaned_overrides.insert(id, over);
     }
     config.profile_overrides = cleaned_overrides;
@@ -1483,6 +1591,16 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             profile.artwork,
             &mut issues,
             &format!("customProfiles.{}.artwork", profile.id),
+        );
+        sanitize_icon_url(
+            &mut profile.icon_url,
+            &mut issues,
+            &format!("customProfiles.{}.iconUrl", profile.id),
+        );
+        profile.buttons = sanitize_buttons(
+            std::mem::take(&mut profile.buttons),
+            &mut issues,
+            &format!("customProfiles.{}.buttons", profile.id),
         );
         custom.push(profile);
     }
@@ -1576,6 +1694,16 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             &mut issues,
             &format!("universalApps.{}.artwork", app.key),
         );
+        sanitize_icon_url(
+            &mut app.icon_url,
+            &mut issues,
+            &format!("universalApps.{}.iconUrl", app.key),
+        );
+        app.buttons = sanitize_buttons(
+            std::mem::take(&mut app.buttons),
+            &mut issues,
+            &format!("universalApps.{}.buttons", app.key),
+        );
         universal.push(app);
     }
     universal.truncate(MAX_UNIVERSAL_APPS);
@@ -1629,6 +1757,55 @@ fn sanitize_artwork(
         }
     }
     artwork
+}
+
+fn sanitize_icon_url(slot: &mut Option<String>, issues: &mut Vec<ConfigIssue>, field: &str) {
+    if let Some(value) = slot.take() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if is_valid_icon_url(trimmed) {
+            *slot = Some(trimmed.to_string());
+        } else {
+            issues.push(ConfigIssue::warning(
+                field,
+                "invalid icon URL was cleared",
+            ));
+        }
+    }
+}
+
+fn sanitize_buttons(
+    buttons: Vec<PresenceButton>,
+    issues: &mut Vec<ConfigIssue>,
+    field: &str,
+) -> Vec<PresenceButton> {
+    let mut cleaned = Vec::new();
+    let mut dropped = false;
+    for button in buttons {
+        let label = button.label.trim();
+        let url = button.url.trim();
+        if !is_valid_button_label(label) || !is_valid_button_url(url) {
+            dropped = true;
+            continue;
+        }
+        if cleaned.len() >= MAX_PRESENCE_BUTTONS {
+            dropped = true;
+            continue;
+        }
+        cleaned.push(PresenceButton {
+            label: label.to_string(),
+            url: url.to_string(),
+        });
+    }
+    if dropped {
+        issues.push(ConfigIssue::warning(
+            field,
+            "invalid or excess presence buttons were removed",
+        ));
+    }
+    cleaned
 }
 
 pub fn is_valid_app_id(value: &str) -> bool {
@@ -2038,13 +2215,15 @@ mod tests {
 
     #[test]
     fn muted_apps_are_validated_and_sanitized_on_load() {
-        let mut config = Config::default();
-        config.muted_apps = vec![
-            "Exe:Terminal.EXE".to_string(),
-            "exe:terminal.exe".to_string(),
-            "bad key".to_string(),
-            r"exe:C:\path\app.exe".to_string(),
-        ];
+        let config = Config {
+            muted_apps: vec![
+                "Exe:Terminal.EXE".to_string(),
+                "exe:terminal.exe".to_string(),
+                "bad key".to_string(),
+                r"exe:C:\path\app.exe".to_string(),
+            ],
+            ..Default::default()
+        };
         let issues = validate_config(&config);
         assert!(issues
             .iter()
@@ -2419,5 +2598,137 @@ mod tests {
             config.discord_app_id_for("vscode").as_deref(),
             Some("111111111111111111")
         );
+    }
+
+    #[test]
+    fn v210_config_without_icon_url_deserializes_cleanly() {
+        let v210_json = r#"{
+            "version": 2,
+            "profileOverrides": {
+                "opencode": {
+                    "enabled": true,
+                    "priority": 100,
+                    "artwork": { "largeImage": "app_opencode" },
+                    "bridgeEnabled": false
+                }
+            },
+            "customProfiles": [
+                {
+                    "id": "my-cad",
+                    "displayName": "AutoCAD 2025",
+                    "processNames": ["acad.exe"],
+                    "category": "creative",
+                    "activityLabel": "CAD drafting",
+                    "enabled": true,
+                    "priority": 50,
+                    "showSessionTimer": true,
+                    "artwork": {}
+                }
+            ],
+            "universalApps": [
+                {
+                    "key": "exe:cursor.exe#anysphere",
+                    "displayName": "Cursor",
+                    "exeNames": ["cursor.exe"],
+                    "company": "Anysphere",
+                    "category": "development",
+                    "activityLabel": "Code editor",
+                    "enabled": true,
+                    "priority": 60,
+                    "showSessionTimer": true,
+                    "artwork": {},
+                    "addedAtMs": 1760000000000
+                }
+            ]
+        }"#;
+        let parsed: Config = serde_json::from_str(v210_json).expect("v2.1.0 config should deserialize");
+        assert!(parsed.profile_overrides["opencode"].icon_url.is_none());
+        assert!(parsed.profile_overrides["opencode"].buttons.is_empty());
+        assert!(parsed.custom_profiles[0].icon_url.is_none());
+        assert!(parsed.custom_profiles[0].buttons.is_empty());
+        assert!(parsed.universal_apps[0].icon_url.is_none());
+        assert!(parsed.universal_apps[0].buttons.is_empty());
+        assert!(parsed.check_for_updates);
+        assert!(validate_config(&parsed).is_empty());
+    }
+
+    #[test]
+    fn presence_buttons_validate_constraints_and_sanitize_invalid_entries() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "btn-test".into(),
+            display_name: "Button Test".into(),
+            process_names: vec!["btn.exe".into()],
+            buttons: vec![
+                PresenceButton {
+                    label: "Valid 1".into(),
+                    url: "https://example.com/1".into(),
+                },
+                PresenceButton {
+                    label: "   ".into(),
+                    url: "https://example.com/empty-label".into(),
+                },
+                PresenceButton {
+                    label: "a".repeat(33),
+                    url: "https://example.com/long-label".into(),
+                },
+                PresenceButton {
+                    label: "Bad URL".into(),
+                    url: "http://insecure.example.com".into(),
+                },
+                PresenceButton {
+                    label: "Valid 2".into(),
+                    url: "https://example.com/2".into(),
+                },
+                PresenceButton {
+                    label: "Valid 3 Overflow".into(),
+                    url: "https://example.com/3".into(),
+                },
+            ],
+            ..Default::default()
+        });
+
+        let issues = validate_config(&config);
+        assert!(issues.iter().any(|i| i.field == "customProfiles[0].buttons"));
+        assert!(issues
+            .iter()
+            .any(|i| i.field == "customProfiles[0].buttons[1].label"));
+        assert!(issues
+            .iter()
+            .any(|i| i.field == "customProfiles[0].buttons[2].label"));
+        assert!(issues
+            .iter()
+            .any(|i| i.field == "customProfiles[0].buttons[3].url"));
+
+        let (sanitized, warn_issues) = sanitize_config(config);
+        assert!(warn_issues
+            .iter()
+            .any(|i| i.field == "customProfiles.btn-test.buttons"));
+        assert_eq!(sanitized.custom_profiles[0].buttons.len(), 2);
+        assert_eq!(sanitized.custom_profiles[0].buttons[0].label, "Valid 1");
+        assert_eq!(sanitized.custom_profiles[0].buttons[1].label, "Valid 2");
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn custom_profile_icon_url_rejects_non_https_and_sanitizes_on_load() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "bad-icon".into(),
+            display_name: "Bad Icon App".into(),
+            process_names: vec!["bad.exe".into()],
+            icon_url: Some("http://insecure.example.com/icon.png".into()),
+            ..Default::default()
+        });
+        assert!(validate_config(&config)
+            .iter()
+            .any(|issue| issue.field == "customProfiles[0].iconUrl"));
+
+        let (sanitized, issues) = sanitize_config(config);
+        assert!(sanitized.custom_profiles[0].icon_url.is_none());
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "customProfiles.bad-icon.iconUrl"));
+        assert!(validate_config(&sanitized).is_empty());
     }
 }

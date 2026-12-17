@@ -1522,3 +1522,169 @@
     transition: none;
   }
 }
+
+/* Optional HTTPS Icon URL input with compact live preview */
+.icon-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-url-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.icon-url-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-elevated);
+  color: var(--text-muted);
+  overflow: hidden;
+}
+
+.icon-url-thumb.is-loaded {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-recessed);
+}
+
+.icon-url-thumb img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Custom Presence Buttons editor */
+.buttons-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.buttons-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.buttons-editor-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.buttons-editor-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.35fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 560px) {
+  .buttons-editor-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .buttons-editor-row input:nth-child(2) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Discord preview native-style button pills */
+.discord-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.discord-btn-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+/* Passive update checker UI */
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.update-pill-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.update-pill-link:hover {
+  text-decoration: underline;
+}
+
+.update-pill-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.update-pill-dismiss:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.update-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

@@ -4,7 +4,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PresenceCard } from "../components/PresenceCard";
 import { AppGlyph } from "../components/ui";
 import { getMockState, resolveEffectiveArtwork } from "../dev/mock";
-import { getAuthorizedAssetPreview } from "./appArtwork";
+import {
+  getAuthorizedAssetPreview,
+  isValidButtonLabel,
+  isValidHttpsButtonUrl,
+  isValidHttpsIconUrl,
+  MAX_BUTTON_URL_LENGTH,
+  MAX_ICON_URL_LENGTH,
+  resolveAutoIconUrl,
+} from "./appArtwork";
 import { commands } from "./bridge";
 
 const UNKNOWN_KEYS = ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"];
@@ -135,5 +143,68 @@ describe("built-in artwork defaults and previews", () => {
       artworkConfigured: true,
     };
     expect(resolveEffectiveArtwork(config, "comet", "Comet").largeImage).toBeNull();
+  });
+});
+
+describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
+  it("accepts 256-char HTTPS URLs and rejects 257-char or non-HTTPS URLs", () => {
+    const prefix = "https://example.com/";
+    const suffix = ".png";
+    const fillLen = MAX_ICON_URL_LENGTH - prefix.length - suffix.length;
+    const exact256 = `${prefix}${"a".repeat(fillLen)}${suffix}`;
+    const over257 = `${prefix}${"a".repeat(fillLen + 1)}${suffix}`;
+
+    expect(exact256.length).toBe(256);
+    expect(over257.length).toBe(257);
+    expect(isValidHttpsIconUrl(exact256)).toBe(true);
+    expect(isValidHttpsIconUrl(over257)).toBe(false);
+    expect(isValidHttpsIconUrl("http://example.com/icon.png")).toBe(false);
+    expect(isValidHttpsIconUrl("file:///C:/icon.png")).toBe(false);
+    expect(isValidHttpsIconUrl("javascript:alert(1)")).toBe(false);
+  });
+
+  it("auto-resolves curated app slugs to dashboard-icons CDN URLs", () => {
+    expect(resolveAutoIconUrl("Blender", "blender.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/blender.png",
+    );
+    expect(resolveAutoIconUrl("Cursor", "Cursor.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cursor.png",
+    );
+    expect(resolveAutoIconUrl("Zed", "zed.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/zed.png",
+    );
+    expect(resolveAutoIconUrl("Obsidian", "Obsidian.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/obsidian.png",
+    );
+    expect(resolveAutoIconUrl("DeepSeek Harness", "dsh.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/deepseek.png",
+    );
+    expect(resolveAutoIconUrl("Gemini", "gemini.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/google-gemini.png",
+    );
+    expect(resolveAutoIconUrl("Zen Browser", "zen.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/zen-browser.png",
+    );
+    expect(resolveAutoIconUrl("AutoCAD Architecture 2027", "acad.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/autocad.png",
+    );
+    expect(resolveAutoIconUrl("Unknown Custom Tool", "unknown.exe")).toBeNull();
+  });
+
+  it("validates presence button labels (1-32 chars) and HTTPS URLs (max 512 chars)", () => {
+    expect(isValidButtonLabel("GitHub")).toBe(true);
+    expect(isValidButtonLabel("a".repeat(32))).toBe(true);
+    expect(isValidButtonLabel("a".repeat(33))).toBe(false);
+    expect(isValidButtonLabel("   ")).toBe(false);
+    expect(isValidButtonLabel("Line\nBreak")).toBe(false);
+
+    const prefix = "https://example.com/";
+    const exact512 = `${prefix}${"a".repeat(MAX_BUTTON_URL_LENGTH - prefix.length)}`;
+    const over513 = `${exact512}a`;
+    expect(exact512.length).toBe(512);
+    expect(isValidHttpsButtonUrl(exact512)).toBe(true);
+    expect(isValidHttpsButtonUrl(over513)).toBe(false);
+    expect(isValidHttpsButtonUrl("http://example.com")).toBe(false);
+    expect(isValidHttpsButtonUrl("javascript:alert(1)")).toBe(false);
   });
 });

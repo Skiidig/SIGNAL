@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Category, ConnectionInfo } from "../../lib/types";
+import type { Category, ConnectionInfo, PresenceButton } from "../../lib/types";
 import type {
   UiCatalogEntry,
   UiRule,
@@ -8,7 +8,18 @@ import type {
   UiTrace,
 } from "../types";
 import { elapsedMsSince, formatSessionClock } from "../sessionClock";
-import { AUTHORIZED_ARTWORK_KEYS, AUTHORIZED_ARTWORK_LABELS } from "../../lib/appArtwork";
+import {
+  AUTHORIZED_ARTWORK_KEYS,
+  AUTHORIZED_ARTWORK_LABELS,
+  isValidButtonLabel,
+  isValidHttpsButtonUrl,
+  isValidHttpsIconUrl,
+  MAX_BUTTON_LABEL_LENGTH,
+  MAX_BUTTON_URL_LENGTH,
+  MAX_ICON_URL_LENGTH,
+  MAX_PRESENCE_BUTTONS,
+  resolveAutoIconUrl,
+} from "../../lib/appArtwork";
 import { commands } from "../../lib/bridge";
 import { AppIcon, Icon } from "../Icons";
 import { DiscordPreviewCard } from "../DiscordPreviewCard";
@@ -52,6 +63,188 @@ const emptySanitizedDraft: SanitizedDraft = {
   status: "ready",
 };
 
+function IconUrlField({
+  id,
+  value,
+  appName = "",
+  exeName = "",
+  allowAutoIcon = true,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  appName?: string;
+  exeName?: string;
+  allowAutoIcon?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const trimmed = value.trim();
+  const validUrl = trimmed.length > 0 && isValidHttpsIconUrl(trimmed);
+  const invalidUrl = trimmed.length > 0 && !validUrl;
+  const autoUrl =
+    trimmed.length === 0 && allowAutoIcon ? resolveAutoIconUrl(appName, exeName) : null;
+  const previewSrc = validUrl ? trimmed : autoUrl;
+  const [loadError, setLoadError] = useState(false);
+
+  useEffect(() => {
+    setLoadError(false);
+  }, [previewSrc]);
+
+  return (
+    <div className="field">
+      <label className="field-label" htmlFor={id}>
+        Icon URL (HTTPS)
+      </label>
+      <div className="icon-url-row">
+        <div
+          className={`icon-url-thumb${previewSrc && !loadError ? " is-loaded" : ""}`}
+          aria-hidden="true"
+          title={
+            previewSrc
+              ? loadError
+                ? "Icon preview could not load"
+                : validUrl
+                  ? "Live icon preview"
+                  : "Auto-detected icon preview"
+              : "Automatic icon detection"
+          }
+        >
+          {previewSrc && !loadError ? (
+            <img
+              src={previewSrc}
+              alt=""
+              width={24}
+              height={24}
+              draggable={false}
+              onError={() => setLoadError(true)}
+            />
+          ) : (
+            <Icon name="apps" size={15} />
+          )}
+        </div>
+        <input
+          id={id}
+          type="url"
+          className="input is-mono"
+          value={value}
+          placeholder="https://cdn.example.com/icon.png"
+          maxLength={MAX_ICON_URL_LENGTH}
+          aria-invalid={invalidUrl || undefined}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </div>
+      {invalidUrl ? (
+        <span className="field-error" role="alert">
+          Must be a valid https:// URL (max {MAX_ICON_URL_LENGTH} characters, no spaces).
+        </span>
+      ) : loadError ? (
+        <span className="field-hint">
+          Preview could not load. Leave blank for automatic icon detection.
+        </span>
+      ) : (
+        <span className="field-hint">Leave blank for automatic icon detection.</span>
+      )}
+    </div>
+  );
+}
+
+function areButtonsEqual(a: PresenceButton[], b: PresenceButton[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((btn, i) => btn.label === b[i].label && btn.url === b[i].url);
+}
+
+function ButtonsEditor({
+  idPrefix,
+  buttons,
+  onChange,
+}: {
+  idPrefix: string;
+  buttons: PresenceButton[];
+  onChange: (next: PresenceButton[]) => void;
+}) {
+  const canAdd = buttons.length < MAX_PRESENCE_BUTTONS;
+
+  const updateRow = (index: number, patch: Partial<PresenceButton>) => {
+    onChange(buttons.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const removeRow = (index: number) => {
+    onChange(buttons.filter((_, i) => i !== index));
+  };
+
+  const addRow = () => {
+    if (!canAdd) return;
+    onChange([...buttons, { label: "", url: "" }]);
+  };
+
+  return (
+    <div className="field buttons-editor">
+      <div className="buttons-editor-head">
+        <span className="field-label">Buttons (max 2)</span>
+        {canAdd ? (
+          <Button variant="ghost" size="sm" onClick={addRow}>
+            + Add button
+          </Button>
+        ) : null}
+      </div>
+
+      {buttons.map((button, index) => {
+        const touched = button.label.trim().length > 0 || button.url.trim().length > 0;
+        const labelInvalid = touched && !isValidButtonLabel(button.label);
+        const urlInvalid = touched && !isValidHttpsButtonUrl(button.url.trim());
+        return (
+          <div key={`${idPrefix}-${index}`} className="buttons-editor-item">
+            <div className="buttons-editor-row">
+              <input
+                id={`${idPrefix}-label-${index}`}
+                type="text"
+                className="input"
+                value={button.label}
+                placeholder={`Button ${index + 1} label`}
+                aria-label={`Button ${index + 1} label`}
+                maxLength={MAX_BUTTON_LABEL_LENGTH}
+                aria-invalid={labelInvalid || undefined}
+                onChange={(e) => updateRow(index, { label: e.target.value })}
+              />
+              <input
+                id={`${idPrefix}-url-${index}`}
+                type="url"
+                className="input is-mono"
+                value={button.url}
+                placeholder="https://example.com"
+                aria-label={`Button ${index + 1} URL (HTTPS)`}
+                maxLength={MAX_BUTTON_URL_LENGTH}
+                aria-invalid={urlInvalid || undefined}
+                onChange={(e) => updateRow(index, { url: e.target.value })}
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Remove button ${index + 1}`}
+                title="Remove button"
+                onClick={() => removeRow(index)}
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            </div>
+            {labelInvalid || urlInvalid ? (
+              <span className="field-error" role="alert">
+                {labelInvalid
+                  ? `Label must be 1–${MAX_BUTTON_LABEL_LENGTH} characters.`
+                  : `URL must be a valid https:// URL (max ${MAX_BUTTON_URL_LENGTH} characters, no spaces).`}
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
+
+      <span className="field-hint">
+        Up to 2 buttons. On Discord, buttons are only clickable by other users.
+      </span>
+    </div>
+  );
+}
+
 function areRulesEqual(a: UiRule | null, b: UiRule | null): boolean {
   if (!a || !b) return true;
   return (
@@ -62,6 +255,8 @@ function areRulesEqual(a: UiRule | null, b: UiRule | null): boolean {
     a.priority === b.priority &&
     a.bridgeEnabled === b.bridgeEnabled &&
     a.discordAppId === b.discordAppId &&
+    (a.iconUrl ?? "") === (b.iconUrl ?? "") &&
+    areButtonsEqual(a.buttons ?? [], b.buttons ?? []) &&
     a.artwork.largeImage === b.artwork.largeImage &&
     a.artwork.smallImage === b.artwork.smallImage
   );
@@ -124,6 +319,8 @@ export function ApplicationsView({
     excludePath: string;
     category: Category;
     priority: number;
+    iconUrl?: string;
+    buttons?: PresenceButton[];
   }) => Promise<UiRule | null>;
   onDeleteRule: (ruleId: string) => void;
   onPin: (profileId: string | null) => void;
@@ -473,6 +670,8 @@ export function ApplicationsView({
   const [customExclude, setCustomExclude] = useState("");
   const [customCategory, setCustomCategory] = useState<Category>("development");
   const [customPriority, setCustomPriority] = useState(60);
+  const [customIconUrl, setCustomIconUrl] = useState("");
+  const [customButtons, setCustomButtons] = useState<PresenceButton[]>([]);
   const [customError, setCustomError] = useState<string | null>(null);
 
   const submitCustomRule = async () => {
@@ -484,6 +683,21 @@ export function ApplicationsView({
       setCustomError("Enter an executable name (for example, app.exe).");
       return;
     }
+    if (customIconUrl.trim() && !isValidHttpsIconUrl(customIconUrl.trim())) {
+      setCustomError("Icon URL must be a valid https:// URL.");
+      return;
+    }
+    const nonEmptyButtons = customButtons
+      .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
+      .filter((button) => button.label.length > 0 || button.url.length > 0);
+    if (
+      nonEmptyButtons.some(
+        (button) => !isValidButtonLabel(button.label) || !isValidHttpsButtonUrl(button.url),
+      )
+    ) {
+      setCustomError("Each button needs a 1–32 char label and a valid https:// URL.");
+      return;
+    }
     setCustomError(null);
     const created = await onCreateCustomRule({
       displayName: customName,
@@ -492,6 +706,8 @@ export function ApplicationsView({
       excludePath: customExclude,
       category: customCategory,
       priority: customPriority,
+      iconUrl: customIconUrl.trim() || undefined,
+      buttons: nonEmptyButtons,
     });
     if (!created) {
       setCustomError("The rule could not be saved. Review the values and try again.");
@@ -502,6 +718,8 @@ export function ApplicationsView({
     setCustomExe("");
     setCustomPath("");
     setCustomExclude("");
+    setCustomIconUrl("");
+    setCustomButtons([]);
     setCreatingCustom(false);
     setSelectedRuleId(created.id);
     setTab("configured");
@@ -567,6 +785,19 @@ export function ApplicationsView({
           hint="Rejects a match when the image path contains this fragment."
           mono
           onChange={setCustomExclude}
+        />
+        <IconUrlField
+          id="custom-icon-url"
+          value={customIconUrl}
+          appName={customName}
+          exeName={customExe}
+          allowAutoIcon
+          onChange={setCustomIconUrl}
+        />
+        <ButtonsEditor
+          idPrefix="custom-btn"
+          buttons={customButtons}
+          onChange={setCustomButtons}
         />
         <div className="form-grid-2">
           <div className="field">
@@ -825,6 +1056,21 @@ export function ApplicationsView({
           onChange={(val) => setDraft({ ...draft, state: val })}
         />
 
+        <IconUrlField
+          id="inspector-icon-url"
+          value={draft.iconUrl ?? ""}
+          appName={draft.displayName}
+          exeName={draft.exeName}
+          allowAutoIcon={draft.source !== "builtin"}
+          onChange={(val) => setDraft({ ...draft, iconUrl: val || null })}
+        />
+
+        <ButtonsEditor
+          idPrefix="inspector-btn"
+          buttons={draft.buttons ?? []}
+          onChange={(buttons) => setDraft({ ...draft, buttons })}
+        />
+
         <div className="field">
           <label className="field-label" htmlFor="inspector-artwork-select">
             Discord artwork
@@ -840,7 +1086,7 @@ export function ApplicationsView({
               })
             }
           >
-            <option value="">Automatic neutral fallback</option>
+            <option value="">Automatic (Auto-icon)</option>
             <option value="signal_neutral">SIGNAL neutral fallback</option>
             {AUTHORIZED_ARTWORK_KEYS
               .filter((key) => key !== "signal_neutral")

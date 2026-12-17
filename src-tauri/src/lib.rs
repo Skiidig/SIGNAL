@@ -338,10 +338,10 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             commands::reconnect_discord,
             commands::set_startup_enabled,
             commands::get_logs,
+            commands::check_for_updates,
             commands::open_discord_portal,
             commands::open_bridge_folder,
             commands::open_log_folder,
-            commands::show_window,
             commands::quit_app,
         ]);
 
@@ -378,7 +378,7 @@ mod tests {
     use super::{isolation_report, plan_paths, PathResolution};
     use crate::preview_profile::StorageMode;
     use crate::state::AppPaths;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn launch_plan_bare_defaults_to_daily_localappdata() {
@@ -470,7 +470,7 @@ mod tests {
         let new: FrontendDist = serde_json::from_value(relative).unwrap();
         assert!(matches!(old, FrontendDist::Url(_)));
         assert!(
-            matches!(new, FrontendDist::Directory(path) if path == PathBuf::from("../../../build/frontend-004"))
+            matches!(new, FrontendDist::Directory(path) if path.as_path() == Path::new("../../../build/frontend-004"))
         );
     }
 }

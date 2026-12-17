@@ -2,7 +2,7 @@
 // No parallel arbitration, no fixture timers, no invented bridge metadata.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Config, DashboardState, ProfileOverride } from "../lib/types";
+import type { Config, DashboardState, PresenceButton, ProfileOverride } from "../lib/types";
 import type { SignalActions } from "../state/useSignal";
 import { commands, type UniversalAppDraft as BridgeUniversalDraft } from "../lib/bridge";
 import { hasApprovedPackageRule, isAutomaticPackageKey } from "../lib/approvedApps";
@@ -103,6 +103,18 @@ function buildRules(state: DashboardState): UiRule[] {
       bridgeSupported: app.bridgeSupported,
       bridgeEnabled: app.bridgeEnabled,
       artwork,
+      iconUrl:
+        source === "universal"
+          ? universal?.iconUrl ?? null
+          : source === "custom"
+            ? custom?.iconUrl ?? null
+            : over.iconUrl ?? null,
+      buttons:
+        source === "universal"
+          ? (universal?.buttons ?? []).map((b) => ({ ...b }))
+          : source === "custom"
+            ? (custom?.buttons ?? []).map((b) => ({ ...b }))
+            : (over.buttons ?? []).map((b) => ({ ...b })),
       discordAppId:
         universal?.discordAppId ?? custom?.discordAppId ?? over.discordAppId ?? null,
       capability: app.capability,
@@ -191,6 +203,7 @@ function buildSettings(state: DashboardState): UiSettings {
     reconnectInitialMs: state.config.reconnect.initialDelayMs,
     reconnectMaxMs: state.config.reconnect.maxDelayMs,
     jitterPercent: state.config.reconnect.jitterPercent,
+    checkForUpdates: state.config.checkForUpdates ?? true,
   };
 }
 
@@ -233,6 +246,7 @@ function settingsToConfig(settings: UiSettings, base: Config): Config {
   next.reconnect.initialDelayMs = settings.reconnectInitialMs;
   next.reconnect.maxDelayMs = settings.reconnectMaxMs;
   next.reconnect.jitterPercent = settings.jitterPercent;
+  next.checkForUpdates = settings.checkForUpdates;
   return next;
 }
 
@@ -386,6 +400,9 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
 
   const saveRule = useCallback(
     async (rule: UiRule): Promise<boolean> => {
+      const cleanedButtons = (rule.buttons ?? [])
+        .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
+        .filter((button) => button.label.length > 0 || button.url.length > 0);
       if (rule.source === "universal") {
         const draft: BridgeUniversalDraft = {
           key: rule.key,
@@ -397,6 +414,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
           state: rule.state.trim() || null,
           showSessionTimer: rule.showSessionTimer,
           artwork: rule.artwork,
+          iconUrl: rule.iconUrl?.trim() || null,
+          buttons: cleanedButtons,
           enabled: rule.enabled,
           existingEnabled: state.config.universalApps.find((item) => item.key === rule.key)?.enabled ?? null,
           discordAppId: rule.discordAppId,
@@ -417,6 +436,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
           state: rule.state.trim() || null,
           showSessionTimer: rule.showSessionTimer,
           artwork: rule.artwork,
+          iconUrl: rule.iconUrl?.trim() || null,
+          buttons: cleanedButtons,
           discordAppId: rule.discordAppId,
         };
         return Boolean(await actions.saveCustom(next as unknown as Record<string, unknown>, true));
@@ -431,6 +452,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         state: rule.state.trim() || null,
         showSessionTimer: rule.showSessionTimer,
         artwork: rule.artwork,
+        iconUrl: rule.iconUrl?.trim() || null,
+        buttons: cleanedButtons,
         artworkConfigured: true,
         discordAppId: rule.discordAppId,
         bridgeEnabled: rule.bridgeEnabled,
@@ -457,6 +480,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         priority: 10,
         showSessionTimer: true,
         artwork: emptyArtwork,
+        iconUrl: null,
+        buttons: [],
         enabled: false,
         discordAppId: null,
         bridgeEnabled: false,
@@ -486,8 +511,14 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
       excludePath: string;
       category: UiRule["category"];
       priority: number;
+      iconUrl?: string;
+      buttons?: PresenceButton[];
     }): Promise<UiRule | null> => {
       const id = slugify(draft.displayName) || "custom-rule";
+      const iconUrl = draft.iconUrl?.trim() || null;
+      const buttons = (draft.buttons ?? [])
+        .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
+        .filter((button) => button.label.length > 0 || button.url.length > 0);
       const profile = {
         id,
         displayName: draft.displayName,
@@ -503,6 +534,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         state: null,
         showSessionTimer: true,
         artwork: emptyArtwork,
+        iconUrl,
+        buttons,
       };
       const result = await actions.saveCustom(profile as unknown as Record<string, unknown>, false);
       if (!result) return null;
@@ -525,6 +558,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         bridgeSupported: false,
         bridgeEnabled: false,
         artwork: emptyArtwork,
+        iconUrl,
+        buttons,
         discordAppId: null,
         capability: "L1",
         activityLabel: "In use",
@@ -566,6 +601,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         bridgeSupported: false,
         bridgeEnabled: false,
         artwork: suggestion.artwork,
+        iconUrl: null,
+        buttons: [],
         discordAppId: null,
         capability: "L1",
         activityLabel: suggestion.activityLabel,

@@ -9,6 +9,7 @@ pub mod capabilities;
 pub mod config;
 pub mod discord;
 pub mod discovery;
+pub mod icon;
 pub mod identity;
 pub mod model;
 pub mod presence;
@@ -18,6 +19,7 @@ pub mod recap;
 pub mod registry;
 pub mod session;
 pub mod universal;
+pub mod update;
 
 pub use activity::{Activity, PresenceSnapshot};
 pub use arbitration::{Arbiter, ArbitrationInput, ArbitrationResult, Candidate};

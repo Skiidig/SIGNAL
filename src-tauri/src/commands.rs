@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use signal_core::config::{
     validate_config, ArtworkConfig, BackgroundPreviewPreference, Config, CustomProfile,
-    IssueSeverity, PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_PRIORITY,
+    IssueSeverity, PresenceButton, PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_PRIORITY,
     MAX_UNIVERSAL_APPS, MIN_PRIORITY,
 };
 use signal_core::identity::{is_automatic_package_key, is_valid_app_key};
@@ -229,6 +229,7 @@ pub fn upsert_custom_profile(
     state.edit_config(|config| {
         let mut candidate = profile;
         candidate.id = candidate.id.trim().to_ascii_lowercase();
+        candidate.icon_url = candidate.icon_url.filter(|url| !url.is_empty());
         if signal_core::model::BUILTIN_PROFILE_IDS.contains(&candidate.id.as_str()) {
             return Err("That identifier is reserved by a built-in profile.".to_string());
         }
@@ -426,7 +427,12 @@ pub struct UniversalAppDraft {
     pub details: Option<String>,
     pub state: Option<String>,
     pub show_session_timer: bool,
+    #[serde(default)]
     pub artwork: ArtworkConfig,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub buttons: Vec<PresenceButton>,
     pub enabled: bool,
     pub discord_app_id: Option<String>,
 }
@@ -504,6 +510,8 @@ pub fn upsert_universal_app(
         rule.state = app.state;
         rule.show_session_timer = app.show_session_timer;
         rule.artwork = app.artwork;
+        rule.icon_url = app.icon_url.filter(|url| !url.is_empty());
+        rule.buttons = app.buttons;
         rule.enabled = app.enabled;
         rule.discord_app_id = app.discord_app_id;
         if rule.added_at_ms <= 0 {
@@ -681,6 +689,105 @@ pub struct LogsPayload {
     pub log_level: signal_core::config::LogLevel,
 }
 
+/// Passive, read-only GitHub Releases update check.
+/// Skips network requests when disabled (unless `force == true`) or when a
+/// cached result is less than 6 hours old. Never downloads or runs binaries.
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, Arc<AppState>>,
+    force: bool,
+) -> Result<signal_core::update::UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    if !force && !state.check_for_updates_enabled() {
+        return Ok(signal_core::update::UpdateCheckResult::unavailable(
+            current_version,
+            None,
+        ));
+    }
+    let now = crate::logging::now_ms();
+    if !force {
+        if let Some(cached) = state.cached_update_check(now) {
+            return Ok(cached);
+        }
+    }
+
+    let state_arc = Arc::clone(&*state);
+    let version_for_req = current_version.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        fetch_latest_release(&version_for_req, crate::logging::now_ms())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        signal_core::update::UpdateCheckResult::unavailable(
+            current_version,
+            Some(crate::logging::now_ms()),
+        )
+    });
+
+    state_arc.store_update_check(result.clone());
+    Ok(result)
+}
+
+/// Builds the `ureq` config for the passive update check.
+///
+/// The crate is compiled with `default-features = false` and only the
+/// `native-tls` feature, but ureq's default TLS provider is Rustls —
+/// requesting an `https://` URL with the default config panics because the
+/// `rustls` feature is not enabled. Pin the provider to `NativeTls` and use
+/// the platform verifier (the OS root store native-tls loads by default)
+/// explicitly so the agent can only ever use the compiled-in provider.
+fn update_checker_config() -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+}
+
+fn fetch_latest_release(
+    current_version: &str,
+    checked_at_ms: i64,
+) -> signal_core::update::UpdateCheckResult {
+    let agent: ureq::Agent = update_checker_config().into();
+    let user_agent = format!("SIGNAL/{current_version}");
+    let response = agent
+        .get(signal_core::update::GITHUB_LATEST_RELEASE_API_URL)
+        .header("User-Agent", &user_agent)
+        .header("Accept", "application/vnd.github+json")
+        .call();
+
+    let mut response = match response {
+        Ok(resp) => resp,
+        Err(_) => {
+            return signal_core::update::UpdateCheckResult::unavailable(
+                current_version,
+                Some(checked_at_ms),
+            )
+        }
+    };
+
+    let body = match response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
+    {
+        Ok(text) => text,
+        Err(_) => {
+            return signal_core::update::UpdateCheckResult::unavailable(
+                current_version,
+                Some(checked_at_ms),
+            )
+        }
+    };
+
+    signal_core::update::evaluate_release_json(current_version, &body, checked_at_ms)
+}
+
 #[tauri::command]
 pub fn get_logs(state: State<'_, Arc<AppState>>, limit: Option<usize>) -> LogsPayload {
     let limit = limit.unwrap_or(200).clamp(1, 1000);
@@ -715,11 +822,6 @@ pub fn open_bridge_folder(state: State<'_, Arc<AppState>>) -> Result<(), String>
 #[tauri::command]
 pub fn open_log_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     crate::platform::shell::open_path(&state.paths().log_dir)
-}
-
-#[tauri::command]
-pub fn show_window(state: State<'_, Arc<AppState>>) {
-    state.handle_window(crate::lifecycle::WindowIntent::Restore);
 }
 
 #[tauri::command]
@@ -996,5 +1098,29 @@ mod tests {
         assert_eq!(config.discord.app_id.as_deref(), Some("222222222222222222"));
         assert_eq!(config.selection.mode, SelectionMode::Priority);
         assert!(parse_runtime_config(json!({ "privacy": [false, true] })).is_err());
+    }
+
+    #[test]
+    fn update_checker_agent_uses_native_tls_provider() {
+        // Offline: building the config/agent must not panic, and the TLS
+        // provider must be the compiled-in `native-tls` backend rather than
+        // ureq's Rustls default (which panics on https:// without the
+        // `rustls` feature).
+        let config = update_checker_config();
+        assert_eq!(
+            config.tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls
+        );
+        assert!(matches!(
+            config.tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+        assert!(!config.tls_config().disable_verification());
+        assert_eq!(
+            config.timeouts().global,
+            Some(std::time::Duration::from_secs(5))
+        );
+        let agent: ureq::Agent = config.into();
+        let _ = agent;
     }
 }

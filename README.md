@@ -88,10 +88,10 @@ explicit profile with `SIGNAL_V21_DATA_ROOT`.
 ## Install on Windows
 
 Native Windows x64 and ARM64 release artifacts are published on the
-[v2.1.0 release](https://github.com/Skiidig/SIGNAL/releases/tag/v2.1.0):
+[v2.2.1 release](https://github.com/Skiidig/SIGNAL/releases/tag/v2.2.1):
 
-- **x64:** `SIGNAL_2.1.0_x64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.1.0_x64-portable.zip`
-- **Native ARM64:** `SIGNAL_2.1.0_arm64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.1.0_arm64-portable.zip`
+- **x64:** `SIGNAL_2.2.1_x64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.2.1_x64-portable.zip`
+- **Native ARM64:** `SIGNAL_2.2.1_arm64-setup.exe` (per-user NSIS installer) or `SIGNAL_2.2.1_arm64-portable.zip`
 
 Install the portable build with [Scoop](https://scoop.sh/):
 

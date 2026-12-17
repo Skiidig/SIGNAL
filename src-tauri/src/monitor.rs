@@ -1,6 +1,5 @@
-//! Background discovery thread: a 2 s process scan plus foreground and idle
-//! sampling. The foreground WinEvent hook updates an atomic immediately; the
-//! bounded 500 ms sample is a fallback, not a second source of truth.
+//! Background discovery thread: a 2 s process scan plus direct foreground and
+//! idle sampling on a bounded 500 ms cadence.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +25,6 @@ impl Monitor {
         tx: std::sync::mpsc::Sender<EngineMsg>,
         initial_watched: BTreeSet<String>,
     ) -> Result<Self, String> {
-        crate::platform::foreground::install();
         let stop = Arc::new(AtomicBool::new(false));
         let watched = Arc::new(RwLock::new(initial_watched));
         let stop_thread = stop.clone();

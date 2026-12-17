@@ -3,10 +3,14 @@
 //! assembled.
 
 use crate::activity::{
-    valid_asset_key, Activity, ActivityAssets, ActivityTimestamps, PresenceSnapshot,
+    valid_asset_key, Activity, ActivityAssets, ActivityButton, ActivityTimestamps,
+    PresenceSnapshot,
 };
 use crate::bridge::BridgeMetadata;
-use crate::config::{ArtworkConfig, PrivacyConfig};
+use crate::config::{
+    is_valid_button_label, is_valid_button_url, ArtworkConfig, PrivacyConfig, MAX_PRESENCE_BUTTONS,
+};
+use crate::icon::{is_valid_icon_url, resolve_app_icon, DEFAULT_SIGNAL_ASSET_KEY};
 use crate::model::{CapabilityLevel, SelectionSource};
 use crate::privacy::{redact_sensitive, sanitize_single_line};
 use crate::registry::ResolvedProfile;
@@ -187,7 +191,7 @@ fn build_activity(
         state: normalize_optional(state),
         timestamps: session_timestamps(input),
         assets: build_assets(input.profile, input.neutral_artwork, &app_name),
-        buttons: None,
+        buttons: build_buttons(input.profile),
         instance: false,
         activity_type: None,
     };
@@ -210,66 +214,120 @@ fn session_timestamps(input: &BuildInput<'_>) -> Option<ActivityTimestamps> {
     }
 }
 
-/// Profile artwork when it has a usable image, otherwise
-/// the neutral fallback. Tooltips follow the visible application identity.
+/// Profile artwork when it has a usable image, otherwise auto-resolved CDN icon
+/// (for non-builtin profiles) or the neutral fallback. Tooltips follow the
+/// visible application identity.
 fn build_assets(
     profile: &ResolvedProfile,
     neutral: &ArtworkConfig,
     app_name: &str,
 ) -> Option<ActivityAssets> {
-    let profile_has_image = profile
+    let custom_icon_url = profile
+        .icon_url
+        .as_deref()
+        .filter(|url| is_valid_icon_url(url))
+        .map(str::to_string);
+
+    let profile_large_key = profile
         .artwork
         .large_image
-        .as_deref()
-        .map(valid_asset_key)
-        .unwrap_or(false)
-        || profile
-            .artwork
-            .small_image
-            .as_deref()
-            .map(valid_asset_key)
-            .unwrap_or(false);
-    let neutral_has_image = neutral
-        .large_image
-        .as_deref()
-        .map(valid_asset_key)
-        .unwrap_or(false)
-        || neutral
-            .small_image
-            .as_deref()
-            .map(valid_asset_key)
-            .unwrap_or(false);
-
-    let artwork = if profile_has_image {
-        &profile.artwork
-    } else if neutral_has_image {
-        neutral
-    } else {
-        return None;
-    };
-
-    let large_image = artwork
-        .large_image
         .clone()
-        .filter(|key| valid_asset_key(key));
-    let small_image = artwork
+        .filter(|key| valid_asset_key(key) && key != DEFAULT_SIGNAL_ASSET_KEY);
+    let profile_small_key = profile
+        .artwork
         .small_image
         .clone()
         .filter(|key| valid_asset_key(key));
+    let neutral_large_key = neutral
+        .large_image
+        .clone()
+        .filter(|key| valid_asset_key(key));
+    let neutral_small_key = neutral
+        .small_image
+        .clone()
+        .filter(|key| valid_asset_key(key));
+
+    let primary_exe = profile
+        .process_names
+        .first()
+        .map(String::as_str)
+        .unwrap_or("");
+
+    let used_profile_artwork =
+        profile_large_key.is_some() || profile_small_key.is_some() || custom_icon_url.is_some();
+
+    let large_image = if let Some(url) = custom_icon_url {
+        Some(url)
+    } else if let Some(key) = profile_large_key {
+        Some(key)
+    } else if !profile.builtin && !profile.suppress_auto_artwork {
+        let resolved = resolve_app_icon(&profile.display_name, primary_exe, None);
+        if resolved.starts_with("https://") {
+            Some(resolved)
+        } else {
+            neutral_large_key.or(Some(resolved))
+        }
+    } else if profile.suppress_auto_artwork {
+        neutral_large_key
+    } else {
+        neutral_large_key.or_else(|| Some(DEFAULT_SIGNAL_ASSET_KEY.to_string()))
+    };
+
+    let small_image = if used_profile_artwork {
+        profile_small_key
+    } else {
+        neutral_small_key
+    };
+
     if large_image.is_none() && small_image.is_none() {
         return None;
     }
+
+    let text_source = if used_profile_artwork {
+        &profile.artwork
+    } else {
+        neutral
+    };
+
     Some(ActivityAssets {
         large_image: large_image.clone(),
         large_text: normalize_optional(
-            artwork
+            text_source
                 .large_text
                 .clone()
                 .or_else(|| large_image.as_ref().map(|_| app_name.to_string())),
         ),
         small_image,
-        small_text: normalize_optional(artwork.small_text.clone()),
+        small_text: normalize_optional(text_source.small_text.clone()),
     })
+}
+
+fn build_buttons(profile: &ResolvedProfile) -> Option<Vec<ActivityButton>> {
+    if profile.suppress_auto_artwork || profile.buttons.is_empty() {
+        return None;
+    }
+    let buttons: Vec<ActivityButton> = profile
+        .buttons
+        .iter()
+        .filter_map(|button| {
+            let label = button.label.trim();
+            let url = button.url.trim();
+            if is_valid_button_label(label) && is_valid_button_url(url) {
+                Some(ActivityButton {
+                    label: label.to_string(),
+                    url: url.to_string(),
+                })
+            } else {
+                None
+            }
+        })
+        .take(MAX_PRESENCE_BUTTONS)
+        .collect();
+    if buttons.is_empty() {
+        None
+    } else {
+        Some(buttons)
+    }
 }
 
 fn normalize_required(value: Option<String>, fallback: &str) -> Option<String> {
@@ -863,5 +921,186 @@ mod tests {
         );
         assert_eq!(hidden.snapshot.activity.state.as_deref(), Some("Note"));
         assert_eq!(hidden.snapshot.model, None);
+    }
+
+    #[test]
+    fn custom_https_icon_url_is_wired_into_large_image() {
+        let mut config = Config::default();
+        config.custom_profiles.push(crate::config::CustomProfile {
+            id: "my-tool".into(),
+            display_name: "My Tool".into(),
+            process_names: vec!["my-tool.exe".into()],
+            icon_url: Some("https://cdn.example.com/icons/my-tool.png".into()),
+            ..Default::default()
+        });
+        let profile = Registry::build(&config).get("my-tool").unwrap().clone();
+        let output = build(&profile, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.example.com/icons/my-tool.png")
+        );
+        assert_eq!(assets.large_text.as_deref(), Some("My Tool"));
+    }
+
+    #[test]
+    fn known_custom_app_auto_resolves_dashboard_icon_cdn_url() {
+        let mut config = Config::default();
+        config.universal_apps.push(UniversalApp {
+            key: "exe:cursor.exe#anysphere".into(),
+            display_name: "Cursor".into(),
+            exe_names: vec!["cursor.exe".into()],
+            company: Some("Anysphere".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        let profile = registry
+            .get(&crate::identity::profile_id_for_key("exe:cursor.exe#anysphere"))
+            .unwrap()
+            .clone();
+        let output = build(&profile, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cursor.png")
+        );
+    }
+
+    #[test]
+    fn unknown_custom_app_falls_back_to_default_signal_asset_key() {
+        let mut config = Config::default();
+        config.custom_profiles.push(crate::config::CustomProfile {
+            id: "obscure-tool".into(),
+            display_name: "Obscure Tool".into(),
+            process_names: vec!["obscure.exe".into()],
+            ..Default::default()
+        });
+        let profile = Registry::build(&config).get("obscure-tool").unwrap().clone();
+        let output = build(&profile, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some(crate::icon::DEFAULT_SIGNAL_ASSET_KEY)
+        );
+    }
+
+    #[test]
+    fn universal_profile_with_signal_neutral_or_empty_asset_auto_resolves_cdn_icon() {
+        let cases = [
+            (
+                "exe:acad.exe#autodesk",
+                "AutoCAD Architecture 2027",
+                "acad.exe",
+                Some("signal_neutral"),
+                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/autocad.png",
+            ),
+            (
+                "exe:zen.exe#zen-team",
+                "Zen Browser",
+                "zen.exe",
+                None,
+                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/zen-browser.png",
+            ),
+            (
+                "exe:dsh.exe#deepseek",
+                "DeepSeek Harness",
+                "dsh.exe",
+                Some("signal_neutral"),
+                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/deepseek.png",
+            ),
+        ];
+
+        for (key, display_name, exe, configured_asset, expected_url) in cases {
+            let mut config = Config::default();
+            config.universal_apps.push(UniversalApp {
+                key: key.into(),
+                display_name: display_name.into(),
+                exe_names: vec![exe.into()],
+                artwork: ArtworkConfig {
+                    large_image: configured_asset.map(str::to_string),
+                    ..Default::default()
+                },
+                icon_url: None,
+                enabled: true,
+                ..Default::default()
+            });
+            let registry = Registry::build(&config);
+            let profile = registry
+                .get(&crate::identity::profile_id_for_key(key))
+                .expect("universal profile")
+                .clone();
+            let output = build(&profile, None, PrivacyConfig::default());
+            let assets = output.snapshot.activity.assets.expect("assets");
+            assert_eq!(
+                assets.large_image.as_deref(),
+                Some(expected_url),
+                "expected auto-resolved CDN icon for {display_name}"
+            );
+        }
+
+        // Unknown app with signal_neutral still falls back to signal_neutral.
+        let mut config = Config::default();
+        config.universal_apps.push(UniversalApp {
+            key: "exe:unknown-app.exe#acme".into(),
+            display_name: "Unknown Acme Tool".into(),
+            exe_names: vec!["unknown-app.exe".into()],
+            artwork: ArtworkConfig {
+                large_image: Some("signal_neutral".into()),
+                ..Default::default()
+            },
+            icon_url: None,
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        let profile = registry
+            .get(&crate::identity::profile_id_for_key("exe:unknown-app.exe#acme"))
+            .expect("unknown universal profile")
+            .clone();
+        let output = build(&profile, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some(crate::icon::DEFAULT_SIGNAL_ASSET_KEY)
+        );
+    }
+
+    #[test]
+    fn presence_wires_zero_one_and_two_valid_buttons_and_omits_empty_in_ipc() {
+        let mut config = Config::default();
+        config.custom_profiles.push(crate::config::CustomProfile {
+            id: "btn-app".into(),
+            display_name: "Button App".into(),
+            process_names: vec!["btn.exe".into()],
+            ..Default::default()
+        });
+        let p0 = Registry::build(&config).get("btn-app").unwrap().clone();
+        let out0 = build(&p0, None, PrivacyConfig::default());
+        assert!(out0.snapshot.activity.buttons.is_none());
+        let json0 = serde_json::to_value(&out0.snapshot.activity).unwrap();
+        assert!(json0.get("buttons").is_none());
+
+        config.custom_profiles[0].buttons = vec![crate::config::PresenceButton {
+            label: "GitHub".into(),
+            url: "https://github.com/example".into(),
+        }];
+        let p1 = Registry::build(&config).get("btn-app").unwrap().clone();
+        let out1 = build(&p1, None, PrivacyConfig::default());
+        assert_eq!(out1.snapshot.activity.buttons.as_ref().unwrap().len(), 1);
+
+        config.custom_profiles[0].buttons.push(crate::config::PresenceButton {
+            label: "Docs".into(),
+            url: "https://docs.example.com".into(),
+        });
+        let p2 = Registry::build(&config).get("btn-app").unwrap().clone();
+        let out2 = build(&p2, None, PrivacyConfig::default());
+        let buttons = out2.snapshot.activity.buttons.as_ref().unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[0].label, "GitHub");
+        assert_eq!(buttons[1].url, "https://docs.example.com");
+
+        let json2 = serde_json::to_value(&out2.snapshot.activity).unwrap();
+        assert_eq!(json2["buttons"].as_array().unwrap().len(), 2);
     }
 }

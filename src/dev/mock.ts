@@ -57,6 +57,7 @@ const baseConfig: Config = {
   backgroundPreview: { version: 1, background: false, startup: false, tray: false },
   discovery: { showRunningApps: true, maxRunningApps: 60, maxCatalogEntries: 500 },
   experience: { onboardingCompleted: false },
+  checkForUpdates: true,
 };
 
 const recommendedArtwork: Record<string, string> = {
@@ -382,7 +383,7 @@ function makeSample(): DashboardState {
       amwinDetected: true,
       startupRegistered: false,
       bridgeDirectoryDisplay: "%LOCALAPPDATA%\\SIGNAL\\profiles\\profile-daily\\bridge",
-      version: "2.1.0",
+      version: "2.2.1",
       publicationScope: "Preview / mock build — live Discord publication disabled",
       livePublicationAvailable: false,
       liveConsentGranted: false,
@@ -1324,6 +1325,8 @@ export async function mockInvoke(
         state: draft.state,
         showSessionTimer: draft.showSessionTimer,
         artwork: draft.artwork,
+        iconUrl: draft.iconUrl ?? null,
+        buttons: draft.buttons ?? [],
         addedAtMs: existing?.addedAtMs ?? now(),
       };
       setState((next) => {
@@ -1533,10 +1536,29 @@ export async function mockInvoke(
       return mockRecapView();
     case "get_logs":
       return getMockLogs(Number(args.limit ?? 200));
+    case "check_for_updates": {
+      const force = Boolean(args.force);
+      const currentVersion = state.environment.version;
+      if (!force && !state.config.checkForUpdates) {
+        return {
+          status: "unavailable",
+          currentVersion,
+          latestVersion: null,
+          releaseUrl: null,
+          checkedAt: null,
+        };
+      }
+      return {
+        status: "upToDate",
+        currentVersion,
+        latestVersion: currentVersion,
+        releaseUrl: `https://github.com/Skiidig/SIGNAL/releases/tag/v${currentVersion}`,
+        checkedAt: Date.now(),
+      };
+    }
     case "open_discord_portal":
     case "open_bridge_folder":
     case "open_log_folder":
-    case "show_window":
     case "quit_app":
       return undefined;
     default:

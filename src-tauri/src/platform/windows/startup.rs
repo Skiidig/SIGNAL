@@ -201,7 +201,7 @@ impl WindowsStartup {
             ERROR_FILE_NOT_FOUND => return Ok(Registration::Absent),
             _ => return Err("Could not inspect the Windows startup entry."),
         }
-        if kind != REG_SZ || bytes == 0 || bytes % 2 != 0 || bytes > MAX_VALUE_BYTES {
+        if kind != REG_SZ || bytes == 0 || !bytes.is_multiple_of(2) || bytes > MAX_VALUE_BYTES {
             return Ok(Registration::Conflict);
         }
         let mut buffer = vec![0u16; (bytes as usize) / 2];

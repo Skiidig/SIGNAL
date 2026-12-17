@@ -5,7 +5,7 @@
 //! products share an executable name (Codex helpers, Claude Desktop vs Claude
 //! Code), and a missing path never causes a broad match for those profiles.
 
-use crate::config::{ArtworkConfig, Config, ProfileOverride};
+use crate::config::{ArtworkConfig, Config, PresenceButton, ProfileOverride};
 use crate::identity::AppSource;
 use crate::model::{AdapterKind, CapabilityLevel, Category};
 
@@ -262,6 +262,13 @@ pub struct ResolvedProfile {
     pub state_template: Option<String>,
     pub show_session_timer: bool,
     pub artwork: ArtworkConfig,
+    /// Optional custom HTTPS icon URL configured for this profile.
+    pub icon_url: Option<String>,
+    /// Optional clickable link buttons (max 2) configured for this profile.
+    pub buttons: Vec<PresenceButton>,
+    /// When true, automatic CDN/fallback artwork resolution is suppressed
+    /// (used by minimal approved-app automatic preview).
+    pub suppress_auto_artwork: bool,
     pub recommended_artwork_key: Option<String>,
     pub bridge_enabled: bool,
     /// Canonical identity for user-approved applications.
@@ -314,6 +321,9 @@ impl Registry {
                 state_template: over.state.clone(),
                 show_session_timer: over.show_session_timer.unwrap_or(true),
                 artwork: artwork_for_builtin(def, &over),
+                icon_url: over.icon_url.clone(),
+                buttons: over.buttons.clone(),
+                suppress_auto_artwork: false,
                 recommended_artwork_key: Some(def.recommended_artwork_key.to_string()),
                 bridge_enabled: over.bridge_enabled,
                 app_key: None,
@@ -355,6 +365,9 @@ impl Registry {
                 state_template: custom.state.clone(),
                 show_session_timer: custom.show_session_timer,
                 artwork: custom.artwork.clone(),
+                icon_url: custom.icon_url.clone(),
+                buttons: custom.buttons.clone(),
+                suppress_auto_artwork: false,
                 recommended_artwork_key: None,
                 bridge_enabled: false,
                 app_key: None,
@@ -392,6 +405,9 @@ impl Registry {
                 state_template: app.state.clone(),
                 show_session_timer: app.show_session_timer,
                 artwork: app.artwork.clone(),
+                icon_url: app.icon_url.clone(),
+                buttons: app.buttons.clone(),
+                suppress_auto_artwork: false,
                 recommended_artwork_key: None,
                 bridge_enabled: false,
                 app_key: Some(app.key.clone()),

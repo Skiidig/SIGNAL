@@ -43,6 +43,11 @@ export interface ActivityButton {
   url: string;
 }
 
+export interface PresenceButton {
+  label: string;
+  url: string;
+}
+
 export interface Activity {
   /** Undocumented local-RPC title; omitted for the registered Discord application. */
   name?: string;
@@ -126,6 +131,8 @@ export interface UniversalApp {
   state: string | null;
   showSessionTimer: boolean;
   artwork: ArtworkConfig;
+  iconUrl?: string | null;
+  buttons?: PresenceButton[];
   addedAtMs: number;
 }
 
@@ -190,6 +197,8 @@ export interface ProfileOverride {
   state: string | null;
   showSessionTimer: boolean | null;
   artwork: ArtworkConfig;
+  iconUrl?: string | null;
+  buttons?: PresenceButton[];
   bridgeEnabled: boolean;
   /** True when artwork fields were saved, including an intentional clear. */
   artworkConfigured?: boolean;
@@ -210,6 +219,8 @@ export interface CustomProfile {
   state: string | null;
   showSessionTimer: boolean;
   artwork: ArtworkConfig;
+  iconUrl?: string | null;
+  buttons?: PresenceButton[];
 }
 
 export interface DiscordConfig {
@@ -321,12 +332,23 @@ export interface Config {
   backgroundPreview: BackgroundPreviewPreferences;
   discovery: DiscoveryConfig;
   experience: ExperienceConfig;
+  checkForUpdates: boolean;
 }
 
 export interface ConfigIssue {
   field: string;
   message: string;
   severity: IssueSeverity;
+}
+
+export type UpdateStatus = "upToDate" | "updateAvailable" | "unavailable";
+
+export interface UpdateCheckResult {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  checkedAt: number | null;
 }
 
 export interface ConnectionInfo {

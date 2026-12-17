@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { BackgroundPreviewPreference, LogLevel, SelectionMode } from "../../lib/types";
+import type { BackgroundPreviewPreference, LogLevel, SelectionMode, UpdateCheckResult } from "../../lib/types";
 import type { SettingsGroup, UiRule, UiSettings } from "../types";
 import {
   Button,
@@ -45,6 +45,10 @@ export function SettingsView({
   settings,
   rules,
   amwinDetected,
+  appVersion,
+  updateResult,
+  checkingUpdates,
+  onCheckForUpdates,
   onSelectGroup,
   onSetApprovedAppAutomation,
   onSetBackgroundPreview,
@@ -54,6 +58,8 @@ export function SettingsView({
   onActivateLive,
   onGrantLiveConsent,
   onRevokeLiveConsent,
+  onOpenPortal,
+  onOpenBridgeFolder,
   onOpenDiagnostics,
   onQuit,
   onNotify,
@@ -62,6 +68,10 @@ export function SettingsView({
   settings: UiSettings;
   rules: UiRule[];
   amwinDetected: boolean;
+  appVersion?: string;
+  updateResult?: UpdateCheckResult | null;
+  checkingUpdates?: boolean;
+  onCheckForUpdates?: (force: boolean) => void;
   onSelectGroup: (next: SettingsGroup) => void;
   onSetApprovedAppAutomation: (enabled: boolean) => Promise<boolean>;
   onSetBackgroundPreview: (preference: BackgroundPreviewPreference, enabled: boolean) => Promise<boolean>;
@@ -71,6 +81,8 @@ export function SettingsView({
   onActivateLive: () => void;
   onGrantLiveConsent: () => void;
   onRevokeLiveConsent: () => void;
+  onOpenPortal: () => void;
+  onOpenBridgeFolder: () => void;
   onOpenDiagnostics: () => void;
   onQuit: () => void;
   onNotify: (tone: "default" | "accent" | "warn", msg: string) => void;
@@ -422,6 +434,62 @@ export function SettingsView({
                 />
               </div>
             </div>
+
+            <SwitchRow
+              label="Check for updates automatically"
+              description="Performs a read-only check against GitHub Releases on startup (no telemetry, no auto-downloads)."
+              checked={settings.checkForUpdates}
+              onChange={(checked) =>
+                onUpdateSettings((d) => {
+                  d.checkForUpdates = checked;
+                })
+              }
+            />
+
+            <div className="update-row">
+              <div className="update-row-meta">
+                <span className="field-label">
+                  SIGNAL {appVersion ? `v${appVersion}` : ""}
+                </span>
+                {updateResult ? (
+                  <StatusPill
+                    tone={
+                      updateResult.status === "updateAvailable"
+                        ? "accent"
+                        : updateResult.status === "upToDate"
+                          ? "neutral"
+                          : "muted"
+                    }
+                  >
+                    {updateResult.status === "updateAvailable"
+                      ? `Update available (v${updateResult.latestVersion})`
+                      : updateResult.status === "upToDate"
+                        ? "Up to date"
+                        : "Unavailable"}
+                  </StatusPill>
+                ) : null}
+              </div>
+              <div className="update-row-actions">
+                {updateResult?.status === "updateAvailable" && updateResult.releaseUrl ? (
+                  <a
+                    href={updateResult.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-primary btn-sm"
+                  >
+                    Open release
+                  </a>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={checkingUpdates}
+                  onClick={() => onCheckForUpdates?.(true)}
+                >
+                  {checkingUpdates ? "Checking…" : "Check for updates"}
+                </Button>
+              </div>
+            </div>
           </>
         ) : null}
 
@@ -556,8 +624,8 @@ export function SettingsView({
                   variant="ghost"
                   size="sm"
                   icon="external"
-                  disabled
-                  title="Disabled in offline prototype"
+                  onClick={onOpenPortal}
+                  disabled={!settings.livePublicationAvailable}
                 >
                   Developer Portal
                 </Button>
@@ -636,6 +704,17 @@ export function SettingsView({
                 })
               }
             />
+
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="external"
+                onClick={onOpenBridgeFolder}
+              >
+                Open bridge folder
+              </Button>
+            </div>
 
             <div className="form-grid-2">
               <NumberField

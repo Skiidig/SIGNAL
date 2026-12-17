@@ -5,9 +5,18 @@
 // native sanitizer; it never implements a second privacy algorithm and never
 // claims to be a live Discord message.
 
+import { useEffect, useState } from "react";
 import type { ConnectionInfo, PresenceSnapshot, SelectionMode } from "../lib/types";
 import type { UiRule } from "./types";
-import { getAuthorizedAssetPreview } from "../lib/appArtwork";
+import {
+  DASHBOARD_ICONS_BASE_URL,
+  getAuthorizedAssetPreview,
+  isValidButtonLabel,
+  isValidHttpsButtonUrl,
+  isValidHttpsIconUrl,
+  MAX_PRESENCE_BUTTONS,
+  resolveAutoIconUrl,
+} from "../lib/appArtwork";
 import { formatSessionClock } from "./sessionClock";
 import { Icon, AppIcon } from "./Icons";
 import { Button, StatusPill } from "./Primitives";
@@ -112,6 +121,47 @@ export function DiscordPreviewCard({
     : false;
   const delivered = isActivityDelivered(connection, presence, mode, isDraft);
 
+  // Derive artwork keys and run hooks unconditionally, before any early return,
+  // so switching between empty/paused and active views keeps hook order stable.
+  const title = presence
+    ? presence.activity.name ?? presence.displayName
+    : rule?.displayName ?? "SIGNAL";
+  const details = presence
+    ? presence.activity.details ?? presence.displayName
+    : rule?.details ?? rule?.activityLabel ?? "Active on desktop";
+  const state = presence ? presence.activity.state ?? null : rule?.state ?? null;
+  const validRuleIconUrl =
+    !presence && rule?.iconUrl && isValidHttpsIconUrl(rule.iconUrl.trim())
+      ? rule.iconUrl.trim()
+      : null;
+  const rawRuleAssetKey = !presence ? rule?.artwork.largeImage?.trim() || null : null;
+  const explicitRuleAssetKey =
+    rawRuleAssetKey && rawRuleAssetKey !== "signal_neutral" ? rawRuleAssetKey : null;
+  const autoResolvedRuleUrl =
+    !presence &&
+    rule &&
+    rule.source !== "builtin" &&
+    !validRuleIconUrl &&
+    !explicitRuleAssetKey
+      ? resolveAutoIconUrl(rule.displayName, rule.exeName)
+      : null;
+  const requestedLarge = presence
+    ? presence.activity.assets?.largeImage ?? null
+    : validRuleIconUrl ?? explicitRuleAssetKey ?? autoResolvedRuleUrl ?? null;
+  const requestedSmall = presence
+    ? presence.activity.assets?.smallImage ?? null
+    : rule?.artwork.smallImage ?? null;
+  const largeKey = requestedLarge?.trim() || neutralKey;
+  const isHttpsLarge = isValidHttpsIconUrl(largeKey);
+  const isAutoCdn =
+    isHttpsLarge &&
+    (Boolean(autoResolvedRuleUrl && largeKey === autoResolvedRuleUrl) ||
+      largeKey.startsWith(`${DASHBOARD_ICONS_BASE_URL}/`));
+  const [httpsLoadFailed, setHttpsLoadFailed] = useState(false);
+  useEffect(() => {
+    setHttpsLoadFailed(false);
+  }, [largeKey]);
+
   if ((!presence && !rule) || (mode === "paused" && !isDraft)) {
     return (
       <div className="discord-wrap">
@@ -150,37 +200,40 @@ export function DiscordPreviewCard({
     );
   }
 
-  const title = presence
-    ? presence.activity.name ?? presence.displayName
-    : rule?.displayName ?? "SIGNAL";
-  const details = presence
-    ? presence.activity.details ?? presence.displayName
-    : rule?.details ?? rule?.activityLabel ?? "Active on desktop";
-  const state = presence ? presence.activity.state ?? null : rule?.state ?? null;
-  const requestedLarge = presence
-    ? presence.activity.assets?.largeImage ?? null
-    : rule?.artwork.largeImage ?? null;
-  const requestedSmall = presence
-    ? presence.activity.assets?.smallImage ?? null
-    : rule?.artwork.smallImage ?? null;
-  const largeKey = requestedLarge?.trim() || neutralKey;
-  const largeSrc = getAuthorizedAssetPreview(largeKey);
+  const largeSrc = isHttpsLarge
+    ? (httpsLoadFailed ? null : largeKey)
+    : getAuthorizedAssetPreview(largeKey);
   const usingFallback = largeSrc === null && requestedLarge !== null;
   const smallSrc = requestedSmall ? getAuthorizedAssetPreview(requestedSmall) : null;
   const timerVisible = presence
     ? Boolean(presence.activity.timestamps?.start)
     : (rule?.showSessionTimer ?? true);
-  const artworkName = largeSrc
-    ? artworkLabels[largeKey] ?? largeKey
-    : requestedLarge
-      ? `${requestedLarge} (not bundled)`
-      : artworkLabels[neutralKey] ?? neutralKey;
+  const artworkName = isHttpsLarge
+    ? isAutoCdn
+      ? httpsLoadFailed
+        ? "Auto-detected HTTPS icon (preview unavailable)"
+        : "Auto-detected HTTPS icon"
+      : httpsLoadFailed
+        ? "HTTPS icon (preview unavailable)"
+        : "HTTPS icon URL"
+    : largeSrc
+      ? artworkLabels[largeKey] ?? largeKey
+      : requestedLarge
+        ? `${requestedLarge} (not bundled)`
+        : artworkLabels[neutralKey] ?? neutralKey;
   const largeTooltip = presence
     ? presence.activity.assets?.largeText ?? presence.displayName
     : rule?.artwork.largeText ?? title;
   const smallTooltip = presence
     ? presence.activity.assets?.smallText ?? null
     : rule?.artwork.smallText ?? null;
+
+  const previewButtons = presence
+    ? (presence.activity.buttons ?? []).slice(0, MAX_PRESENCE_BUTTONS)
+    : (rule?.buttons ?? [])
+        .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
+        .filter((button) => isValidButtonLabel(button.label) && isValidHttpsButtonUrl(button.url))
+        .slice(0, MAX_PRESENCE_BUTTONS);
 
   const sectionPillLabel = isDraft
     ? "Draft preview"
@@ -227,6 +280,7 @@ export function DiscordPreviewCard({
                 width={68}
                 height={68}
                 draggable={false}
+                onError={isHttpsLarge ? () => setHttpsLoadFailed(true) : undefined}
               />
             ) : rule ? (
               <AppIcon
@@ -268,6 +322,20 @@ export function DiscordPreviewCard({
             ) : null}
           </div>
         </div>
+
+        {previewButtons.length > 0 ? (
+          <div className="discord-buttons" aria-label="Discord presence buttons preview">
+            {previewButtons.map((button, index) => (
+              <div
+                key={`${button.label}-${index}`}
+                className="discord-btn-pill"
+                title={button.url}
+              >
+                <span>{button.label}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </article>
 
       <div className="discord-honesty-bar">

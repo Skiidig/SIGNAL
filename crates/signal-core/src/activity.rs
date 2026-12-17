@@ -28,7 +28,7 @@ pub struct Activity {
     pub timestamps: Option<ActivityTimestamps>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<ActivityAssets>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_none_or_empty")]
     pub buttons: Option<Vec<ActivityButton>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instance: bool,
@@ -131,7 +131,7 @@ impl Activity {
                 ("smallImage", assets.small_image.as_deref()),
             ] {
                 if let Some(value) = value {
-                    if let Err(err) = validate_asset_key(value) {
+                    if let Err(err) = validate_asset_image(value) {
                         let _ = name;
                         return Err(err);
                     }
@@ -146,15 +146,14 @@ impl Activity {
                 return Err(ActivityError::InvalidButtonCount);
             }
             for button in buttons {
-                if button.label.trim().is_empty()
-                    || button.label.chars().count() > MAX_BUTTON_LABEL_CHARS
+                let trimmed_label = button.label.trim();
+                if trimmed_label.is_empty()
+                    || trimmed_label.chars().count() > MAX_BUTTON_LABEL_CHARS
+                    || button.label.chars().any(char::is_control)
                 {
                     return Err(ActivityError::InvalidButtonLabel);
                 }
-                if button.url.len() > MAX_BUTTON_URL_CHARS
-                    || !button.url.starts_with("https://")
-                    || button.url.contains(char::is_whitespace)
-                {
+                if !crate::icon::is_valid_https_url(&button.url, MAX_BUTTON_URL_CHARS) {
                     return Err(ActivityError::InvalidButtonUrl);
                 }
             }
@@ -191,7 +190,19 @@ impl Activity {
                 }
             }
         }
+        if let Some(buttons) = &mut self.buttons {
+            for button in buttons.iter_mut() {
+                let cleaned = redact_sensitive(&button.label);
+                if let Some(sanitized) = sanitize_single_line(&cleaned, MAX_BUTTON_LABEL_CHARS) {
+                    button.label = sanitized;
+                }
+            }
+        }
     }
+}
+
+fn is_none_or_empty(buttons: &Option<Vec<ActivityButton>>) -> bool {
+    buttons.as_ref().is_none_or(Vec::is_empty)
 }
 
 fn validate_optional_text(field: &'static str, value: Option<&str>) -> Result<(), ActivityError> {
@@ -216,6 +227,15 @@ fn validate_optional_text(field: &'static str, value: Option<&str>) -> Result<()
 /// Public form used by configuration validation.
 pub fn valid_asset_key(key: &str) -> bool {
     validate_asset_key(key).is_ok()
+}
+
+/// Accepts either a Discord asset key or a strictly validated `https://` icon URL.
+fn validate_asset_image(value: &str) -> Result<(), ActivityError> {
+    if validate_asset_key(value).is_ok() || crate::icon::is_valid_icon_url(value) {
+        Ok(())
+    } else {
+        Err(ActivityError::InvalidAssetKey)
+    }
 }
 
 fn validate_asset_key(key: &str) -> Result<(), ActivityError> {
@@ -348,6 +368,65 @@ mod tests {
     }
 
     #[test]
+    fn redacted_multi_word_fields_fit_validation_limits() {
+        let mut activity = valid();
+        activity.details = Some("Long details ".repeat(40));
+        activity.state = Some(format!("  state\n{}  ", "token ".repeat(40)));
+        activity.assets = Some(ActivityAssets {
+            large_image: Some("app_signal".into()),
+            large_text: Some("Large text ".repeat(30)),
+            small_image: None,
+            small_text: Some("Small text ".repeat(30)),
+        });
+        activity.buttons = Some(vec![ActivityButton {
+            label: "Button label ".repeat(10),
+            url: "https://example.com/open".into(),
+        }]);
+
+        activity.redact_text_fields();
+
+        for (field, text) in [
+            ("details", activity.details.as_deref()),
+            ("state", activity.state.as_deref()),
+            (
+                "large_text",
+                activity
+                    .assets
+                    .as_ref()
+                    .and_then(|assets| assets.large_text.as_deref()),
+            ),
+            (
+                "small_text",
+                activity
+                    .assets
+                    .as_ref()
+                    .and_then(|assets| assets.small_text.as_deref()),
+            ),
+        ] {
+            let text = text.expect("field retained after redaction");
+            assert!(
+                text.chars().count() <= MAX_ACTIVITY_TEXT_CHARS,
+                "{field} exceeded the activity text limit"
+            );
+        }
+        let label = activity
+            .buttons
+            .as_ref()
+            .and_then(|buttons| buttons.first())
+            .map(|button| button.label.as_str())
+            .expect("button retained after redaction");
+        assert!(label.chars().count() <= MAX_BUTTON_LABEL_CHARS);
+        assert!(activity
+            .state
+            .as_deref()
+            .unwrap()
+            .starts_with("state token"));
+        activity
+            .validate(1_800_000_000_000)
+            .expect("redacted multi-word activity must validate");
+    }
+
+    #[test]
     fn rejects_non_https_button() {
         let mut activity = valid();
         activity.buttons = Some(vec![ActivityButton {
@@ -389,5 +468,84 @@ mod tests {
             activity.validate(1_800_000_000_000),
             Err(ActivityError::InvalidCharacters("name"))
         );
+    }
+
+    #[test]
+    fn omits_buttons_when_none_or_empty_and_serializes_when_present() {
+        let mut activity = valid();
+        activity.buttons = Some(Vec::new());
+        let json = serde_json::to_value(&activity).unwrap();
+        assert!(
+            json.get("buttons").is_none(),
+            "empty buttons vec must be omitted from serialized Discord payload"
+        );
+
+        activity.buttons = Some(vec![
+            ActivityButton {
+                label: "GitHub".into(),
+                url: "https://github.com/example".into(),
+            },
+            ActivityButton {
+                label: "Portfolio".into(),
+                url: "https://example.com/work".into(),
+            },
+        ]);
+        assert!(activity.validate(1_800_000_000_000).is_ok());
+        let json = serde_json::to_value(&activity).unwrap();
+        assert_eq!(json["buttons"].as_array().unwrap().len(), 2);
+        assert_eq!(json["buttons"][0]["label"], "GitHub");
+        assert_eq!(json["buttons"][0]["url"], "https://github.com/example");
+    }
+
+    #[test]
+    fn validates_button_count_label_and_https_url_strictly() {
+        let mut too_many = valid();
+        too_many.buttons = Some(vec![
+            ActivityButton {
+                label: "One".into(),
+                url: "https://example.com/1".into(),
+            },
+            ActivityButton {
+                label: "Two".into(),
+                url: "https://example.com/2".into(),
+            },
+            ActivityButton {
+                label: "Three".into(),
+                url: "https://example.com/3".into(),
+            },
+        ]);
+        assert_eq!(
+            too_many.validate(1_800_000_000_000),
+            Err(ActivityError::InvalidButtonCount)
+        );
+
+        let mut long_label = valid();
+        long_label.buttons = Some(vec![ActivityButton {
+            label: "a".repeat(MAX_BUTTON_LABEL_CHARS + 1),
+            url: "https://example.com".into(),
+        }]);
+        assert_eq!(
+            long_label.validate(1_800_000_000_000),
+            Err(ActivityError::InvalidButtonLabel)
+        );
+
+        for bad_url in [
+            "http://example.com",
+            "file:///C:/secret.txt",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://user:pass@example.com",
+        ] {
+            let mut bad = valid();
+            bad.buttons = Some(vec![ActivityButton {
+                label: "Open".into(),
+                url: bad_url.into(),
+            }]);
+            assert_eq!(
+                bad.validate(1_800_000_000_000),
+                Err(ActivityError::InvalidButtonUrl),
+                "expected rejection for {bad_url}"
+            );
+        }
     }
 }

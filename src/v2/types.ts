@@ -13,6 +13,7 @@ import type {
   DetectedApp,
   IdentityConfidence,
   LogLevel,
+  PresenceButton,
   RunningApp,
   SelectionMode,
   SelectionSource,
@@ -41,6 +42,8 @@ export interface UiRule {
   bridgeSupported: boolean;
   bridgeEnabled: boolean;
   artwork: ArtworkConfig;
+  iconUrl: string | null;
+  buttons: PresenceButton[];
   discordAppId: string | null;
   capability: CapabilityLevel;
   activityLabel: string;
@@ -119,6 +122,7 @@ export interface UiSettings {
   reconnectInitialMs: number;
   reconnectMaxMs: number;
   jitterPercent: number;
+  checkForUpdates: boolean;
 }
 
 export interface UiTrace {

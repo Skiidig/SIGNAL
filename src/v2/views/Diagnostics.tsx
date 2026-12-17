@@ -74,6 +74,7 @@ export function Diagnostics({
   onOpenAdvancedSettings,
   onNotify,
   onRefreshLogs,
+  onOpenLogFolder,
   onReconnect,
 }: {
   state: DashboardState;
@@ -86,6 +87,7 @@ export function Diagnostics({
   onOpenAdvancedSettings: () => void;
   onNotify: (tone: "default" | "accent" | "warn" | "danger", message: string) => void;
   onRefreshLogs: () => void;
+  onOpenLogFolder: () => void;
   onReconnect: () => void;
 }) {
   const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
@@ -406,9 +408,14 @@ export function Diagnostics({
               <h2 className="panel-title">Redacted local logs</h2>
               <p className="panel-desc">Paths and token-shaped strings are redacted before display.</p>
             </div>
-            <Button variant="ghost" size="sm" icon="refresh" onClick={onRefreshLogs}>
-              Refresh
-            </Button>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <Button variant="ghost" size="sm" icon="refresh" onClick={onRefreshLogs}>
+                Refresh
+              </Button>
+              <Button variant="ghost" size="sm" icon="external" onClick={onOpenLogFolder}>
+                Open log folder
+              </Button>
+            </div>
           </div>
 
           <div className="log-toolbar">

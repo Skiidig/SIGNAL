@@ -2,6 +2,56 @@
 
 All notable changes to this release candidate are recorded here. The project has not been published.
 
+## 2.2.1 — 17 December 2026
+
+Patch release hardening the 2.2.0 dashboard, detection, IPC, and release hygiene.
+
+### Fixed
+
+- **Dashboard React hook crash.** Hoisted `DiscordPreviewCard` hooks above the
+  empty/paused early return so state transitions no longer violate hook order.
+- **Idle wrap at 49.7 days.** `foreground::idle_ms()` now uses wrap-safe 32-bit tick
+  arithmetic matching `idle.rs`, preventing false permanent idle after system uptime wrap.
+- **Discord pipe scan resilience.** Unrecognized named-pipe servers are closed and skipped
+  across candidates instead of returning a non-retryable fatal error on the first pipe.
+- **Multi-word sanitization limits.** `sanitize_single_line()` now counts normalized spaces
+  toward `max_chars`, so redacted activity fields and buttons always pass validation.
+
+### Changed
+
+- Added `npm run typecheck`, wired the Developer Portal action, derived the sidebar version
+  from runtime state, cleared async timers on unmount, fixed a COM buffer leak on failure,
+  and ignored local non-repo artifacts.
+- Removed the unused WinEvent foreground hook thread and dead `show_window` bridge command,
+  wired log/bridge folder actions in v2, deleted legacy `src/views`, and fixed all strict
+  Clippy warnings.
+- Updated `PRIVACY.md` to document GitHub Releases update checks and icon preview HTTPS
+  requests; parameterized PowerShell verification/deploy scripts to remove owner-specific
+  paths.
+
+## 2.2.0 — 17 December 2026
+
+Presence artwork and release-awareness release. Existing `config.json` files load with no
+settings loss.
+
+### Added
+
+- **Auto-Icon via HTTPS CDN.** Universal and custom rules resolve artwork automatically from
+  the allowlisted `homarr-labs/dashboard-icons` CDN (`cdn.jsdelivr.net`) using a curated slug
+  and alias map (exact, prefix, and token matches such as `DeepSeek Harness` → `deepseek`,
+  `AutoCAD Architecture 2027` → `autocad`). Resolution is deterministic and fully offline —
+  no network probes. Icon precedence is: valid custom HTTPS `icon_url` (256-character limit),
+  then an explicit built-in Discord portal asset key, then the automatic CDN lookup, then the
+  `signal_neutral` fallback. Automatic rules set to the default therefore show their resolved
+  CDN icon instead of the neutral artwork.
+- **Custom Discord Presence Buttons.** Each rule can carry up to 2 HTTPS link buttons
+  (`label` + `url`), validated and sanitized through the config pipeline; the button set is
+  omitted from the payload when empty. On Discord, buttons are only clickable by other users.
+- **Passive GitHub Releases update checker.** An opt-in check against the GitHub Releases API
+  reports when a newer SIGNAL version is available. It uses `native-tls` with the platform
+  verifier, a 5-second timeout, and a 64 KiB response cap, with results cached for 6 hours.
+  Zero telemetry, no auto-download — no binary is ever fetched or run.
+
 ## 2.1.0 — 16 December 2026
 
 Production storage, lifecycle, and offline recap release. Existing `config.json` files load

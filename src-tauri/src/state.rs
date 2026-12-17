@@ -849,6 +849,8 @@ pub struct AppState {
     /// Offline activity recap store (`data/activity-recap.json`). The
     /// engine records under this lock; flushes are debounced inside it.
     recap: Mutex<crate::recap::RecapStore>,
+    /// In-memory cache of the most recent passive update check result.
+    update_cache: Mutex<Option<signal_core::update::UpdateCheckResult>>,
 }
 
 #[derive(Default)]
@@ -999,7 +1001,40 @@ impl AppState {
             last_saved_at: Mutex::new(None),
             profile_id: Mutex::new(None),
             recap: Mutex::new(recap_store),
+            update_cache: Mutex::new(None),
         }))
+    }
+
+    pub fn check_for_updates_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .config
+            .check_for_updates
+    }
+
+    pub fn cached_update_check(
+        &self,
+        now_ms: i64,
+    ) -> Option<signal_core::update::UpdateCheckResult> {
+        let guard = self
+            .update_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let cached = guard.as_ref()?;
+        let checked_at = cached.checked_at?;
+        if now_ms.saturating_sub(checked_at) < signal_core::update::UPDATE_CHECK_CACHE_TTL_MS {
+            Some(cached.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn store_update_check(&self, result: signal_core::update::UpdateCheckResult) {
+        *self
+            .update_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(result);
     }
 
     /// Records the reusable profile ID supplied by runtime setup. Disposable

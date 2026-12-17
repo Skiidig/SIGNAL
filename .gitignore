@@ -49,3 +49,11 @@ Thumbs.db
 design/discord-assets/upload-package/app_*.png
 design/discord-assets/upload-package-transparent/app_*.png
 design/discord-assets/local-dashboard/
+
+# Local non-repository artifacts (keep out of Git staging)
+*.lnk
+/Archive/
+/Builds/
+/Public Source/
+docs/audit/evidence/
+/START HERE.md

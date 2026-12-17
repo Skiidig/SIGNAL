@@ -1,8 +1,17 @@
 # Privacy
 
-SIGNAL is a local Windows utility. It has no telemetry, analytics, cloud account, update service, or remote API. The only application it sends data to is the local Discord client, through the Discord Rich Presence payload written over its named pipe. Configuration and redacted logs are written to local disk.
+SIGNAL is a local-first Windows utility. It has no telemetry, analytics, cloud account, external activity service, or AI summarization, and it never uploads prompts or responses. Rich Presence payloads are sent only to the local Discord client through its named pipe, and configuration and redacted logs are written to local disk. SIGNAL makes two narrowly scoped outbound HTTPS request surfaces, documented below: a passive GitHub Releases version check and dashboard icon preview loading.
 
 This document describes the privacy boundary in the source release. It is not a claim of anonymity.
+
+## Outbound HTTPS requests
+
+SIGNAL makes these two outbound HTTPS request surfaces in addition to the local Discord named-pipe connection:
+
+- **Passive GitHub Releases version check.** When `checkForUpdates` is `true` (the default, toggleable in Settings), SIGNAL may send `GET https://api.github.com/repos/Skiidig/SIGNAL/releases/latest` with the request headers `Accept: application/vnd.github+json` and `User-Agent: SIGNAL/<version>` (see `src-tauri/src/commands.rs`, `fetch_latest_release`). Clicking **Check for updates** in Settings sends the same request even when the automatic preference is off. The request contains no activity, log or device payload. The check never downloads or executes binaries, and its result is cached for about 6 hours, except for a manual check. GitHub receives standard HTTPS request metadata, such as the request IP address and headers.
+- **Dashboard icon preview loading.** To render application icons in the dashboard preview, the WebView may load auto-detected curated icon URLs under `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/<slug>.png` and user-configured HTTPS icon URLs validated as `https` (see `src/lib/appArtwork.ts` and `src/v2/DiscordPreviewCard.tsx`). These requests are used only to render dashboard previews. jsDelivr or the configured host receives standard HTTPS request metadata, such as the request IP address, headers and requested path. SIGNAL does not send prompts or activity text in these requests.
+
+SIGNAL has no telemetry, analytics, cloud account, external activity service, or AI summarization, and does not upload prompts or responses. Rich Presence payloads still go only to the local Discord client over its local named pipe; configuration and logs stay local.
 
 ## What stays local
 

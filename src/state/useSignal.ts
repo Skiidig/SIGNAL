@@ -61,6 +61,8 @@ export function useSignal() {
     return () => {
       cancelled = true;
       unlisten?.();
+      if (statusTimer.current !== null) window.clearTimeout(statusTimer.current);
+      statusTimer.current = null;
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
