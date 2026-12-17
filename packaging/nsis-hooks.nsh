@@ -9,7 +9,16 @@
     Delete "$APPDATA\SIGNAL\config.json"
     Delete "$APPDATA\SIGNAL\config.corrupt-*.json"
     RMDir "$APPDATA\SIGNAL"
-    RMDir /r "$LOCALAPPDATA\SIGNAL\profiles"
+    ; Retry profile removal briefly in case WebView2 teardown or Defender holds a transient lock.
+    Push $R0
+    ${For} $R0 1 10
+      RMDir /r "$LOCALAPPDATA\SIGNAL\profiles"
+      ${IfNot} ${FileExists} "$LOCALAPPDATA\SIGNAL\profiles\*.*"
+        ${ExitFor}
+      ${EndIf}
+      Sleep 500
+    ${Next}
+    Pop $R0
     RMDir /r "$LOCALAPPDATA\SIGNAL\runs"
     RMDir /r "$LOCALAPPDATA\SIGNAL\logs"
     RMDir /r "$LOCALAPPDATA\SIGNAL\bridge"
