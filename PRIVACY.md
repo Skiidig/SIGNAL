@@ -1,15 +1,14 @@
 # Privacy
 
-SIGNAL is a local-first Windows utility. It has no telemetry, analytics, cloud account, external activity service, or AI summarization, and it never uploads prompts or responses. Rich Presence payloads are sent only to the local Discord client through its named pipe, and configuration and redacted logs are written to local disk. SIGNAL makes two narrowly scoped outbound HTTPS request surfaces, documented below: a passive GitHub Releases version check and dashboard icon preview loading.
+SIGNAL is a local-first Windows utility. It has no telemetry, analytics, cloud account, external activity service, or AI summarization, and it never uploads prompts or responses. Rich Presence payloads are sent only to the local Discord client through its named pipe, and configuration and redacted logs are written to local disk. SIGNAL makes two narrowly scoped outbound HTTPS request surfaces (a passive GitHub Releases version check and dashboard icon preview loading) and references public icon URLs in Discord payloads, documented below.
 
-This document describes the privacy boundary in the source release. It is not a claim of anonymity.
+This document describes the privacy boundary in the current release (v2.4.1). It is not a claim of anonymity.
 
 ## Outbound HTTPS requests
 
-SIGNAL makes these two outbound HTTPS request surfaces in addition to the local Discord named-pipe connection:
-
-- **Passive GitHub Releases version check.** When `checkForUpdates` is `true` (the default, toggleable in Settings), SIGNAL may send `GET https://api.github.com/repos/Skiidig/SIGNAL/releases/latest` with the request headers `Accept: application/vnd.github+json` and `User-Agent: SIGNAL/<version>` (see `src-tauri/src/commands.rs`, `fetch_latest_release`). Clicking **Check for updates** in Settings sends the same request even when the automatic preference is off. The request contains no activity, log or device payload. The check never downloads or executes binaries, and its result is cached for about 6 hours, except for a manual check. GitHub receives standard HTTPS request metadata, such as the request IP address and headers.
-- **Dashboard icon preview loading.** To render application icons in the dashboard preview, the WebView may load auto-detected curated icon URLs under `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/<slug>.png` and user-configured HTTPS icon URLs validated as `https` (see `src/lib/appArtwork.ts` and `src/v2/DiscordPreviewCard.tsx`). These requests are used only to render dashboard previews. jsDelivr or the configured host receives standard HTTPS request metadata, such as the request IP address, headers and requested path. SIGNAL does not send prompts or activity text in these requests.
+- **Passive GitHub Releases version check.** When `checkForUpdates` is `true` (the default, toggleable in Settings), SIGNAL may send `GET https://api.github.com/repos/Skiidig/SIGNAL/releases/latest` with the request headers `Accept: application/vnd.github+json` and `User-Agent: SIGNAL/<version>` (see `src-tauri/src/commands.rs`, `check_for_updates`). Clicking **Check for updates** in Settings sends the same request even when the automatic preference is off. The request contains no activity, log or device payload. The check never downloads or executes binaries, and its result is cached for about 6 hours, except for a manual check. GitHub receives standard HTTPS request metadata, such as the request IP address and headers.
+- **Dashboard icon preview loading.** To render application icons in the dashboard preview, the WebView may load curated icon URLs under `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/<slug>.png` and user-configured HTTPS icon URLs validated as `https` (see `src/lib/appArtwork.ts` and `src/v2/DiscordPreviewCard.tsx`). These requests are used only to render dashboard previews. jsDelivr or the configured host receives standard HTTPS request metadata, such as the request IP address, headers and requested path. SIGNAL does not send prompts or activity text in these requests.
+- **Tier-2 Discord icon URLs.** For 50 built-in Tier-2 profiles, SIGNAL includes a public jsDelivr URL of the form `https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/<id>.png` in the Rich Presence payload sent to the local Discord client. The local Discord client fetches the image from jsDelivr; jsDelivr receives standard HTTPS request metadata from Discord. SIGNAL sends no prompts, activity text, or device identifiers with the URL.
 
 SIGNAL has no telemetry, analytics, cloud account, external activity service, or AI summarization, and does not upload prompts or responses. Rich Presence payloads still go only to the local Discord client over its local named pipe; configuration and logs stay local.
 
@@ -29,8 +28,8 @@ When a profile is selected, SIGNAL may send the following to the local Discord c
 - A dynamic activity title, when broadcasting is enabled and Discord accepts the optional field.
 - Details and state text generated from the profile configuration and enabled bridge fields.
 - A session start timestamp when the profile timer is enabled.
-- Discord asset keys and hover text.
-- The public Discord Application ID used for the connection.
+- Discord asset keys, Tier-2 icon URLs, and hover text.
+- The public Discord Application ID used for the connection — the built-in public SIGNAL ID (`1577898853691293777`) by default, or an optional user-supplied custom ID.
 
 SIGNAL does not collect prompts, responses, transcripts, terminal output, project names, repository names, file names, working directories, window titles, command lines, browser content, credentials, Discord tokens, or AMWin-RP configuration for presence. Text you enter in a profile can be published. Keep private names and secrets out of those fields.
 
@@ -38,7 +37,9 @@ Before publishing, SIGNAL redacts recognizable absolute Windows paths and known 
 
 ## Control what you share
 
-While broadcasting, SIGNAL uses the selected application’s validated name as the dynamic title and uses profile artwork when configured. If Discord ignores or rejects the title, it displays the name registered to the effective Discord Application ID. Pause broadcasting or select Clear in Overview to withhold activity. Clear requests removal of SIGNAL’s own activity and leaves broadcasting paused. Resume explicitly to share again.
+While broadcasting, SIGNAL uses the selected application's validated name as the dynamic title and uses profile artwork when configured. If Discord ignores or rejects the title, it displays the name registered to the effective Discord Application ID. Pause broadcasting or select Clear in Overview to withhold activity. Clear requests removal of SIGNAL's own activity and leaves broadcasting paused. Resume explicitly to share again.
+
+**Smart Auto** is opt-in and does not widen what leaves the device: it only chooses which already-detected applications are eligible to be shown. System tools, installers/updaters, password managers, VPN/auth helpers, and browsers stay hidden by default unless explicitly allowed; per-app allow/mute overrides always win. Manual mode remains the default for upgrades and shows only apps you explicitly enable.
 
 Configurations saved with the former application-name setting off start paused after updating. The pause is saved before the engine starts. If the save fails, SIGNAL stays paused for that run and retries migration on the next launch. Choose **Resume** when you want to share application identity.
 
@@ -60,4 +61,4 @@ SIGNAL detects AMWin-RP by process name only. It does not read its configuration
 
 ## Contact
 
-This source candidate has no public repository or security contact yet. Do not publish it, distribute binaries, or enable live mode without the owner acceptance steps in the private release handoff.
+Report security issues through the repository's private GitHub Security Advisory form as described in [SECURITY.md](SECURITY.md). For non-sensitive bugs, open an issue at https://github.com/Skiidig/SIGNAL/issues.

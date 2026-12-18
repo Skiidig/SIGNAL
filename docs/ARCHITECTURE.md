@@ -1,6 +1,6 @@
 # SIGNAL Architecture
 
-Status: implemented MVP, 3 December 2026; publication scope updated 4 December 2026. This document describes the code as it exists, not an aspiration.
+Status: implemented, current release v2.4.1 (18 December 2026). This document describes the code as it exists, not an aspiration.
 
 ## 1. Stack
 
@@ -50,6 +50,7 @@ Monitor thread
 | Process discovery | `src-tauri/src/platform/windows/process.rs`, `monitor.rs` |
 | Foreground tracking | `platform/windows/foreground.rs` |
 | Application registry | `crates/signal-core/src/registry.rs` |
+| Smart Auto eligibility | `crates/signal-core/src/auto_show.rs` (mirrored for display in `src/v2/autoShow.ts`) |
 | Adapter interface | `model::AdapterKind`, `bridge.rs`, profile capability rules |
 | Normalized activity | `activity.rs`, `presence.rs` |
 | Session tracking | `session.rs` |
@@ -91,7 +92,11 @@ Monitor thread
 | GitHub Desktop | `GitHubDesktop.exe` | Bundled git children ignored |
 | Comet | `comet.exe` | Chromium tree |
 
+v2.4 expands the registry to **65 built-ins**: 14 Tier-1 profiles with Discord Portal artwork keys (`app_*`), 50 Tier-2 profiles with static 512×512 CDN icons under `assets/discord-icons/`, and one neutral-fallback profile (RustRover). All added profiles are process-only L1.
+
 Custom profiles add executable names, optional path includes/excludes, category, label, priority, and enabled state. They are L1 only.
+
+Smart Auto eligibility is centralized in `auto_show.rs`: Manual mode uses only stored enabled state; Smart mode auto-shows regular running apps while hiding system tools, installers/updaters, password managers, VPN/auth helpers, and browsers by default. Explicit per-app overrides take precedence, and publication re-checks the Rust gate rather than trusting the frontend mirror.
 
 ## 5. Arbitration contract
 
@@ -112,10 +117,11 @@ Hysteresis: first selection is immediate; later switches require the candidate t
 - Broadcasting may include the validated application name, configured text and artwork, enabled verified bridge metadata and the session start timestamp.
 - The activity builder applies bridge privacy filters before template expansion and snapshot construction. Unavailable metadata is omitted.
 - The configuration loader migrates the former application-name opt-out into the existing publication pause before engine startup. An unsuccessful save leaves the in-memory pause active. The runtime settings command rejects requests containing the retired preference before applying settings or changing publication state.
-- Details/state/name are single-line, 2–128 characters; artwork keys are bounded and charset-checked; missing or invalid artwork falls back to neutral or is omitted. Buttons are supported by the model but not exposed in this MVP.
+- Details/state/name are single-line, 2–128 characters; artwork keys are bounded and charset-checked; missing or invalid artwork falls back to neutral or is omitted. Up to two configured HTTPS presence buttons are validated and omitted when empty.
+- Artwork precedence: valid custom HTTPS icon URL (256-character limit), then Tier-1 Portal asset key, Tier-2 CDN icon URL, automatic CDN lookup, then `signal_neutral`. Icons are referenced by URL only; no local image is uploaded or bundled into the binary.
 - Before validation, the activity builder scrubs known token shapes and recognizable paths. Double-quoted Windows paths are replaced as a unit. Ambiguous unquoted Windows paths are redacted to the end of the field. The payload pane reads the prepared activity from the backend.
-- Timestamps are sent in **Unix seconds** (official RPC example), visually confirmed in SIG-008.
-- Discord app identity comes from the connection's `client_id`; per-profile app IDs trigger a clear of SIGNAL's old identity, a new handshake with the new ID, and a republish. The application ID is a separate registered identity, not activity text or artwork; it determines the fallback identity. Dynamic titles do not require additional applications.
+- Timestamps are sent in **Unix seconds** (official RPC example), visually confirmed on Discord 1.0.9270.
+- Discord app identity comes from the connection's `client_id`. With no stored custom ID, `DiscordConfig::effective_app_id()` resolves to the built-in public SIGNAL Application ID (`1577898853691293777`); a Settings override or per-profile app ID changes that identity. A per-profile change triggers a clear of SIGNAL's old identity, a new handshake with the new ID, and a republish. The application ID is a separate registered identity, not activity text or artwork; it determines the fallback identity. Dynamic titles do not require additional applications.
 
 ## 7. Transport and publisher
 
@@ -124,7 +130,7 @@ Connection states: `Idle → Connecting → Ready`, failure → `Backoff`, fatal
 - Custom framing: 4-byte LE opcode, 4-byte LE length, UTF-8 JSON; 64 KiB hard cap.
 - Handshake v1, `SET_ACTIVITY`, null activity to clear, PING→PONG, CLOSE.
 - Discord pipe scan 0..9 with `\\.\pipe\discord-ipc-N`.
-- Pipe client uses `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`; the server PID's image path must be a known Discord executable under a versioned `app-*` install directory.
+- Pipe client uses `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`; the server PID's image path must resolve to a known Discord executable in standard, Squirrel `app-*`, Phoenix `phoenix-*`, or custom install layouts.
 - Read/write deadlines: 4 s handshake and 2.5 s activity acknowledgement, each covering the whole operation including any PONG reply. Polling `PeekNamedPipe` avoids blocking reads; a protocol `OP_CLOSE` or physical peer failure reports `Closed` even while the OS handle is open.
 - Every overlapped operation is heap-owned and remains valid until terminal completion. `CancelIoEx` is a request, not a completion; a deadline expiry cancels and waits a bounded grace, then transfers the operation, event and pipe handle to a capped completion reaper rather than freeing kernel-referenced memory. The connection is never reused after a cancelled operation.
 - Update gate: at most 5 sends in any rolling 20 s and at least 4 s between sends; latest desired activity wins. Identical payloads are suppressed, except that a safety clear is never suppressed by de-duplication when an unacknowledged activity write may have reached the peer.
@@ -138,6 +144,8 @@ Connection states: `Idle → Connecting → Ready`, failure → `Backoff`, fatal
 ## 8. Configuration
 
 - Schema version 1, camelCase JSON, all numeric fields bounded.
+- `discord.appId` stores an optional custom public Application ID; `null` means the built-in SIGNAL ID is in effect and is never treated as unconfigured.
+- `autoShowMode` (`manual`/`smart`), `smartAutoIncludeBrowsers`, and `autoShowOverrides` persist the Smart Auto policy; legacy files load as Manual with browsers excluded.
 - `discord.neutralArtwork` stores the fallback large/small keys and tooltips.
 - Strict validation before save; sanitize-on-load clamps values, drops invalid profiles, clears invalid IDs/artwork keys, and records issues.
 - Corrupt JSON is renamed to `config.corrupt-<epoch>.json`; defaults are restored.
@@ -164,7 +172,7 @@ Connection states: `Idle → Connecting → Ready`, failure → `Backoff`, fatal
 
 ## 11. Verification boundaries
 
-- Live Discord Rich Presence was verified in SIG-008 on Discord 1.0.9270 with the owner-authorized application ID. Dynamic titles, automatic switching, neutral identity, pause/clear/resume, AMWin-RP coexistence and graceful quit were confirmed in SIG-009V on the same client; artwork image rendering remains pending authorized uploads.
-- AMWin-RP coexistence was observed in SIG-008 but is not guaranteed; Discord's multi-client arbitration is undocumented.
-- ARM64 is source-compatible only; no Snapdragon runtime test was available.
+- Live Discord Rich Presence was verified on Discord 1.0.9270, including dynamic titles, automatic switching, neutral identity, pause/clear/resume, AMWin-RP coexistence, and graceful quit. Tier-1 Portal artwork rendering depends on the effective application's uploaded assets; Tier-2 icons are CDN URLs.
+- AMWin-RP coexistence was observed live but is not guaranteed; Discord's multi-client arbitration is undocumented.
+- Windows release artifacts are built for x64 and ARM64 and installer-accepted in CI on GitHub-hosted Windows runners; physical Snapdragon hardware testing has not been performed.
 - Windows process/foreground APIs were tested on x64 Windows 11 build 26300.

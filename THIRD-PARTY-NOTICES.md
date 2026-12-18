@@ -2,7 +2,7 @@
 
 SIGNAL is built with the direct dependencies below. Exact transitive versions are pinned in `package-lock.json` and `Cargo.lock`. Each package remains under its own license; the license text is distributed with the upstream package and is not reproduced here.
 
-This notice is informational and is not legal advice. The project itself has no public license yet.
+This notice is informational and is not legal advice. SIGNAL itself is released under the MIT License (see `LICENSE`).
 
 ## Runtime and application dependencies
 
@@ -39,9 +39,7 @@ The release installer is produced with NSIS through the Tauri bundler. NSIS is a
 
 ## Artwork and application names
 
-The distributed frontend contains only original SIGNAL artwork created for this project. Application names and process identifiers are used for interoperability and detection. No vendor logos or application artwork are bundled in the frontend or release artifacts.
-
-SIG-04 prepares a personal-use Discord upload package under `design/discord-assets/upload-package-transparent/`. The `app_*.png` files are extracted read-only from applications installed on the owner's workstation, are excluded from Git and the production bundle, and must not be redistributed. The dark/light contact sheet and manifest under `docs/verification/sig-04-evidence/` document the proposed marks and their provenance for owner review only. No trademark license, affiliation, sponsorship, or endorsement is claimed; the marks remain the property of their respective vendors.
+The distributed frontend contains only original SIGNAL artwork created for this project. Application names and process identifiers are used for interoperability and detection. No vendor logos are bundled in the frontend or release artifacts. Discord Portal artwork keys and optional HTTPS icon URLs are referenced as identifiers; the corresponding marks remain the property of their respective vendors and are not redistributed by SIGNAL.
 
 ### Discord App Icons (`assets/discord-icons/`)
 

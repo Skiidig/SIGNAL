@@ -1,6 +1,6 @@
 # Application Integration Matrix
 
-Verified: 3 December 2026 on Windows 11 build 26300 x64, medium integrity; publication scope updated 4 December 2026; SIG-04 identity and transparent-artwork preparation added 4 December 2026. Detection evidence is read-only process/install inspection plus live native runs. Capability levels describe what the shipped code can prove **now**, not what could be built later.
+Verified: 3 December 2026 on Windows 11 build 26300 x64, medium integrity; publication scope updated 4 December 2026; catalog expanded to 65 built-ins with Smart Auto and the built-in public SIGNAL Application ID for v2.4.x (18 December 2026). Detection evidence is read-only process/install inspection plus live native runs. Capability levels describe what the shipped code can prove **now**, not what could be built later.
 
 ## 1. Definitions
 
@@ -19,7 +19,7 @@ The UI shows the currently verified level, not a ceiling. A profile with an enab
 | Application | Detection method | Current level | Optional L3 evidence | Required configuration | Security notes | Known limitations | Evidence |
 |---|---|---|---|---|---|---|---|
 | **OpenCode** | `OpenCode.exe`, `opencode.exe`, `opencode-pty.exe`; grouped by profile | **L1 verified live** | Plugin events can supply model/session/state via `signal-bridge.mjs` | Enable Metadata bridge for OpenCode; install a user plugin that calls the reporter | Never read event content, tool args, diffs, or titles; only whitelisted fields are written | Desktop and CLI group into one session; multiple simultaneous instances are not separated at L1 | 7 live processes; unit/E2E bridge fixture |
-| **Codex (desktop)** | `ChatGPT.exe` with path `\OpenAI.Codex_*\app\` | **L1 verified live** | Codex hooks supply `session_id`, event, and model (documented); bridge prepared | Enable bridge for Codex; add an official reviewed hook calling the reporter | Drop `cwd`, transcripts, tool input, messages | Dynamic title corrected from `Codex Desktop` to **`Codex`** in SIG-04; app is the ChatGPT executable, so L1 does not prove Codex is the active panel | 13 live processes; path constraint test; payload test |
+| **Codex (desktop)** | `ChatGPT.exe` with path `\OpenAI.Codex_*\app\` | **L1 verified live** | Codex hooks supply `session_id`, event, and model (documented); bridge prepared | Enable bridge for Codex; add an official reviewed hook calling the reporter | Drop `cwd`, transcripts, tool input, messages | Dynamic title is **`Codex`**; app is the ChatGPT executable, so L1 does not prove Codex is the active panel | 13 live processes; path constraint test; payload test |
 | **Codex CLI** | `codex.exe` outside the desktop package | **L1 conditional** | Hooks/legacy `notify`; bridge prepared | Only if a standalone install exists; enable bridge | Never use the desktop's bundled helper as a CLI signal | No standalone CLI was installed; bundled helper is explicitly excluded | Path-exclusion unit test |
 | **Antigravity** | `Antigravity.exe` | **L1 installed, inferred** | Documented lifecycle hooks with `conversationId`, `modelName`; bridge prepared | Enable bridge; install approved hook | Drop `workspacePaths`, `transcriptPath`, `lastUserInput` | Not running during verification; no hooks installed | Install path + Start Menu target |
 | **Command Code** | `Command Code.exe` | **L1 installed, inferred** | Hooks supply session/event; **no model field**; bridge prepared | Enable bridge; install approved hook | Drop transcript/tool input; L3 cannot claim a model | CLI is `node.exe` and L1-blind; desktop hook support not verified | Install path + MSIX/registry listing |
@@ -32,7 +32,21 @@ The UI shows the currently verified level, not a ceiling. A profile with an enab
 | **Figma** | `Figma.exe` | **L1 installed, inferred** | Plugin only while open; not automatic | — | No Figma plugin used | No document/file metadata | Squirrel app layout |
 | **GitHub Desktop** | `GitHubDesktop.exe` | **L1 installed, inferred** | None documented | — | Bundled `git.exe` are helpers and are ignored | No repository name is ever read | Install path |
 | **Comet** | `comet.exe` | **L1 verified live** | None documented | — | No remote debugging, DevTools, or browser content | 25-process Chromium tree grouped as one app | Live process tree |
-| **Custom profile** | User executable name + optional path includes/excludes | **L1** | None | Agents → Add agent | No regex, no command lines, no broad path reads | User must provide the executable name | Vitest/Playwright + Rust validation tests |
+| **Custom profile** | User executable name + optional path includes/excludes | **L1** | None | Add a custom profile in Applications | No regex, no command lines, no broad path reads | User must provide the executable name | Vitest/Playwright + Rust validation tests |
+
+### v2.4 expanded catalog (51 additional profiles)
+
+These profiles are L1 process-only detection with no L3 bridge. Fifty use static Tier-2 CDN
+icons from `assets/discord-icons/`; RustRover falls back to `signal_neutral`. All participate
+in Smart Auto's default blocklist for system tools, installers/updaters, password managers,
+VPN/auth helpers, and browsers; Manual mode remains opt-in.
+
+| Group | Profiles |
+| --- | --- |
+| AI & coding | T3 Code, Claude Desktop, Cursor, Windsurf, Visual Studio Code Insiders, Zed, IntelliJ IDEA, WebStorm, PyCharm, RustRover, Android Studio, Visual Studio, Windows Terminal, Warp, Postman, Docker Desktop, DBeaver, Bruno, Sublime Text, Neovim |
+| Creative / 3D / CAD / media | Adobe Photoshop, Adobe Illustrator, Adobe Premiere Pro, Adobe After Effects, DaVinci Resolve, AutoCAD, SketchUp, Revit, Unreal Engine, Unity, Aseprite, Krita, GIMP, OBS Studio, FL Studio, Ableton Live, Audacity |
+| Productivity | Obsidian, Notion, Microsoft Word, Microsoft Excel, Microsoft PowerPoint, LibreOffice |
+| Browsers | Zen Browser, Arc, Google Chrome, Brave, Firefox, Microsoft Edge, Vivaldi, Opera |
 
 ## 3. What is actually verified
 
@@ -44,7 +58,7 @@ The UI shows the currently verified level, not a ceiling. A profile with an enab
 
 ## 4. User-installed L3 procedure
 
-1. Open **Presence** in SIGNAL and select the application.
+1. Open **Applications** in SIGNAL and select the application.
 2. Enable **Use local metadata bridge**. This is off by default.
 3. Install a hook/plugin from the application's official mechanism. SIGNAL does not do this.
 4. Have the hook call:
@@ -62,25 +76,29 @@ Exact vendor config syntax is deliberately not fabricated here. Use each vendor'
 
 ## 5. Test evidence
 
-These results are from the recorded checkpoints; the current candidate has separate acceptance checks. Suite counts are intentionally omitted rather than presented as current.
+These results are from the recorded checkpoints; the current release has separate acceptance checks. Suite counts are intentionally omitted rather than presented as current.
 
 | Check | Result |
 |---|---|
-| Rust unit tests (core + Windows) | Passing at the recorded checkpoints; the suites have expanded since SIG-009 |
+| Rust unit tests (core + Windows) | Passing at the recorded checkpoints; suites have expanded with v2.4 Smart Auto and catalog coverage |
 | Bridge reporter tests | Whitelist and forbidden-field rejection tests passing |
 | Native CDP check | OpenCode/Codex detected; L1 presence; L3 fixture upgrade; forbidden-field rejection; no console errors |
 | UI interaction suite | React component and Playwright interaction suites passing across three viewports |
 | Accessibility | axe 0 violations (WCAG 2.0/2.1/2.2 A/AA tags) on all five views |
-| Live Discord | SIG-008: handshake, publish, switch, timer, pause/clear, then-current privacy controls, quit and AMWin coexistence observed on Discord 1.0.9270 |
-| Dynamic titles / artwork | SIG-009V: dynamic titles owner-confirmed for OpenCode, Codex Desktop and Antigravity; neutral identity confirmed. **SIG-04L:** Codex desktop title corrected to `Codex`; owner visually confirmed OpenCode, Codex, Antigravity and the neutral SIGNAL fallback in the actual Discord client with transparent artwork and timers. Other agents' uploaded artwork remains visually unverified. |
-| AMWin-RP coexistence | Observed in SIG-008 (both visible); never guaranteed |
+| Live Discord | Handshake, publish, switch, timer, pause/clear, privacy controls, quit, and AMWin coexistence observed on Discord 1.0.9270 |
+| Dynamic titles / artwork | Dynamic titles visually confirmed for OpenCode, Codex, and Antigravity; Codex desktop title is `Codex`; neutral SIGNAL fallback confirmed in Discord. Tier-1 rendered artwork depends on Portal assets for the effective application ID. |
+| AMWin-RP coexistence | Observed live (both visible); never guaranteed |
 
 ## 6. Dynamic titles and artwork
 
-While broadcasting, SIGNAL uses the selected application’s validated name as the dynamic title and uses profile artwork when configured. If Discord ignores or rejects the title, it displays the name registered to the effective Discord Application ID. The optional per-profile Discord Application ID selects the artwork namespace. Pause and Clear withhold activity.
+While broadcasting, SIGNAL uses the selected application's validated name as the dynamic title and resolves artwork deterministically. If Discord ignores or rejects the title, it displays the name registered to the effective Discord Application ID (the built-in public SIGNAL ID or an optional custom override). The optional per-profile Discord Application ID selects the artwork namespace. Pause and Clear withhold activity.
 
-Recommended keys: `app_opencode`, `app_codex`, `app_antigravity`, `app_command_code`, `app_hermes`, `app_deepseek`, `app_claude`, `app_orca`, `app_vscode`, `app_blender`, `app_figma`, `app_github_desktop`, `app_comet`, plus `signal_neutral` for the fallback. Built-ins receive their key automatically unless the owner saved an explicit key or cleared artwork.
+Artwork precedence:
 
-The SIG-04 transparent upload package is in `design/discord-assets/upload-package-transparent/`. It contains 13 genuine 1024×1024 RGBA PNGs, preserves these keys, and includes a dark/light contact sheet plus a provenance/alpha manifest. The current neutral upload file is `design/discord-assets/upload-package-transparent/signal_neutral.png` (the owner-approved Relay symbol); the `signal_neutral` key is unchanged. The old opaque package is retained only as historical comparison. Third-party `app_*` assets are personal-use only and are excluded from Git and the production bundle.
+1. Valid custom HTTPS icon URL (up to 256 characters).
+2. Tier-1 Discord Portal asset key: `app_opencode`, `app_codex`, `app_antigravity`, `app_command_code`, `app_hermes`, `app_deepseek`, `app_claude`, `app_orca`, `app_vscode`, `app_blender`, `app_figma`, `app_github_desktop`, or `app_comet` for the 14 original profiles. Built-ins receive their recommended key automatically unless an explicit key was saved or artwork was intentionally cleared.
+3. Tier-2 static CDN icon URL for 50 profiles, served from `assets/discord-icons/` via jsDelivr (512×512 PNGs, provenance in `assets/discord-icons/manifest.json`).
+4. Curated dashboard icon CDN lookup for custom/other profiles.
+5. `signal_neutral` fallback.
 
-No artwork is downloaded or uploaded by SIGNAL. Missing keys fall back to neutral artwork or no image; invalid keys are rejected or cleared on load and ignored at build time. Uploaded artwork rendering in the live Discord client remains pending the owner-approved upload and supervised visual check in `docs/verification/SIG-04-live-validation.md`.
+Tier-1 Portal assets belong to the effective Discord application; if you use a custom Application ID, upload matching asset keys there for Tier-1 artwork to render. Tier-2 icons are referenced by URL only and are not bundled into the frontend or binary. SIGNAL never uploads images or reads local image files for Discord publication. Missing or invalid artwork falls back to neutral or is omitted.

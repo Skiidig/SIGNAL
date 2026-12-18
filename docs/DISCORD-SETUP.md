@@ -1,82 +1,49 @@
 # Discord Setup
 
-SIGNAL needs only a **public application ID**. It never asks for a bot token, client secret, password, or user token.
+SIGNAL v2.4.1 works out of the box. The public SIGNAL Discord Application ID
+(`1577898853691293777`) is built in, so Live presence needs no Discord Developer Portal
+application. SIGNAL uses only a public application ID and never asks for a bot token,
+client secret, password, or user token.
 
-## 1. Create the application
+## 1. Enable activity sharing in Discord
 
-1. Sign in at https://discord.com/developers/applications.
-2. **New Application** → name it `SIGNAL`.
-3. Open **General Information** and copy the **Application ID** (17–20 digits).
+In Discord Desktop: **User Settings → Activity Privacy** → enable sharing of your detected
+activity/current activity. Without this, Discord will not display Rich Presence even when
+SIGNAL is connected.
 
-The application name is the registered fallback title. A single SIGNAL application can be used for every profile: SIGNAL sends the detected application name as the optional `activity.name` title when broadcasting. Per-profile artwork also uses assets uploaded under this one application.
+## 2. Connect SIGNAL
 
-## 2. Enable activity sharing in Discord
+1. Open **Overview**, choose the app or selection mode you want to show, and check the
+   preview (labelled **Simulated** until armed).
+2. Open **Settings → Discord** and choose **Go live for this session**. The built-in SIGNAL
+   Application ID is used automatically.
+3. Confirm the connection status is connected.
+4. Optional: enable **Auto-connect on launch** if eligible relaunches should reconnect
+   without arming again. This durable consent is opt-in and still yields to another active
+   SIGNAL publisher.
 
-In Discord Desktop: **User Settings → Activity Privacy** → enable sharing of your detected activity/current activity. Without this, Discord will not display Rich Presence even when SIGNAL is connected.
+Saving settings never arms Live by itself. **Pause** and **Clear** in Overview withhold
+SIGNAL's own activity; **Resume** shares again.
 
-## 3. Add the ID to SIGNAL
+## 3. Identity: built-in default and optional override
 
-1. Open **Settings**.
-2. Paste the public Application ID.
-3. Save.
-4. Switch **Transport** to **Live Discord**.
-5. Open **Overview** and confirm the connection pill says connected.
+**Settings → Discord → Advanced** shows whether the built-in SIGNAL ID or a custom ID is
+in effect.
 
-Alternatively, use **Presence → Discord application** and save there.
+- **Built-in default:** no setup required. The built-in public ID also provides the
+  registered fallback identity if Discord rejects or ignores dynamic activity titles.
+- **Custom Application ID:** enter a 17–20 digit public ID from
+  https://discord.com/developers/applications, then **Save App ID**. This is optional and
+  only needed if you want a separate Discord application identity.
+- **Reset:** **Use built-in SIGNAL ID** clears the override and returns to the default.
+  Clearing the field has the same effect. Existing custom IDs are preserved on upgrade.
+- **Per-profile override:** an optional per-profile Application ID changes the Discord
+  application and artwork namespace for that profile. SIGNAL clears its old identity and
+  performs a new handshake when the selected profile's ID changes. Discord rate-limits
+  connections, so rapid identity switching waits for the connection budget.
 
-## 4. Application titles and publication controls
-
-While broadcasting, SIGNAL sends the selected profile's validated display name as `activity.name`, so the top line can read **OpenCode**, **Codex Desktop**, **Antigravity**, **Visual Studio Code**, **Blender**, **Comet**, or a custom profile name. The default details line describes the activity (`AI coding agent`, `Code editor`) instead of repeating the title. Verified model/reasoning metadata appears on the state line only when its privacy switch is on.
-
-This field is undocumented for legacy local RPC. It was empirically confirmed on Discord 1.0.9270 (SIG-008) and owner-confirmed live for OpenCode, Codex Desktop and Antigravity (SIG-009V). Other clients may ignore or reject it; SIGNAL then uses the name registered to the effective Discord Application ID and does not loop. An acknowledgement is not a guarantee that every viewer renders the title.
-
-Use **Pause** or **Clear** in Overview to withhold activity. Choose **Resume** to share again. Configurations saved with the former application-name setting off start paused after updating. The pause is saved before the engine starts. If the save fails, SIGNAL stays paused for that run and retries migration on the next launch. Choose **Resume** when you want to share application identity.
-
-## 5. Optional artwork
-
-1. In the Developer Portal, open **Rich Presence → Art Assets**.
-2. Upload a 1024×1024 PNG/JPEG (at least 512×512) that you are authorized to use.
-3. Note the asset key (Discord normalizes/lowercases it).
-4. In SIGNAL → Presence → select the profile → **Artwork**, enter the key for large/small image. The field shows the recommended key for built-in profiles.
-5. Set hover text if desired. It must not expose a project, path or other private context.
-
-Recommended keys for the built-in profiles are `app_opencode`, `app_codex`, `app_antigravity`, `app_command_code`, `app_hermes`, `app_deepseek`, `app_claude`, `app_orca`, `app_vscode`, `app_blender`, `app_figma`, `app_github_desktop`, and `app_comet`. SIGNAL applies these keys automatically when a built-in profile has no saved artwork decision; explicit keys and intentionally cleared artwork are preserved. Upload `signal_neutral` once and enter it under **Settings → Privacy → Neutral fallback artwork**. The current neutral upload file is `design/discord-assets/upload-package-transparent/signal_neutral.png` (1024×1024 RGBA Relay symbol). These keys are owner-uploaded assets; SIGNAL does not upload images, download logo assets, or use external image URLs in this MVP.
-
-The Orca artwork prepared for manual upload is `design/discord-assets/upload-package-transparent/app_orca.png` (1024×1024 RGBA). It is a personal-use vendor mark and is intentionally excluded from Git and the production bundle.
-
-Profile artwork takes precedence over the neutral fallback. Discord image keys resolve under the effective Application ID. A missing or invalid key produces no image or the neutral fallback. Uploaded artwork rendering is an owner acceptance check.
-
-## 6. Testing
-
-Recommended first test:
-
-1. Keep AMWin-RP untouched.
-2. Use a simple app such as VS Code or Blender.
-3. Confirm SIGNAL shows the app in its preview with the **Simulated** label.
-4. Switch to Live and wait for the next update.
-5. Check your Discord profile on a second account if your own client hides self-activity details.
-6. Verify the session timer. Report whether it is correct; see the timestamp note below.
-7. Confirm the focused application’s title, configured artwork and timer from a viewer account. Pause or Clear to withhold activity and choose Resume to publish again.
-
-### Timestamp note
-
-Discord's official RPC example uses Unix **seconds**, while the gateway Activity object describes **milliseconds**. SIGNAL sends seconds ([ADR-009](DECISIONS.md)); SIG-008 visually confirmed the elapsed timer on Discord 1.0.9270. If a different client renders it wrongly, this is the first thing to verify.
-
-## 7. Per-application identities (optional)
-
-One shared Discord Application ID can serve all profiles. An optional per-profile ID changes the Discord application and artwork namespace used for that profile. Discord uses that registered identity when dynamic titles are unavailable.
-
-A per-profile application ID remains an optional escape hatch for a fully distinct registered identity:
-
-1. Create a separate Discord application for that app.
-2. Copy its public Application ID.
-3. In SIGNAL → Presence → select the profile → **Application ID override**.
-4. Enter the ID and save.
-5. Upload/enter that application's artwork.
-
-SIGNAL clears its old identity and performs a new handshake when the selected profile's ID changes. Discord rate-limits connections; rapid identity switching waits for the connection budget.
-
-Configuration example (public IDs only):
+Only public application IDs are configured or stored. Never paste tokens, client secrets,
+or passwords into SIGNAL. Configuration example (public IDs only):
 
 ```json
 {
@@ -87,9 +54,81 @@ Configuration example (public IDs only):
 }
 ```
 
-## 8. Multiple Rich Presence clients (AMWin-RP)
+## 4. Titles, apps, and publication controls
 
-SIGNAL and AMWin-RP can both connect locally with different application IDs, but Discord does not document which activity is displayed when several exist. Simultaneous visibility is **not guaranteed**. SIGNAL:
+SIGNAL ships 65 built-in application profiles (details and categories: [README](../README.md#built-in-apps)).
+**Smart Auto** is an opt-in show-apps policy in Applications and Settings: open regular apps
+appear automatically while system tools, installers/updaters, password managers, VPN/auth
+helpers, and browsers stay hidden by default. Browsers can be included wholesale or allowed
+individually; per-app allow/mute overrides always win. Manual mode remains the default for
+upgrades and only shows apps you explicitly enable.
+
+While broadcasting, SIGNAL sends the selected profile's validated display name as
+`activity.name`, so the top line can read **OpenCode**, **Codex**, **Antigravity**,
+**Visual Studio Code**, **Blender**, **Comet**, or a custom profile name. The default details
+line describes the activity (`AI coding agent`, `Code editor`) instead of repeating the
+title. Verified model/reasoning metadata appears on the state line only when its privacy
+switch is on.
+
+This field is undocumented for legacy local RPC; it was empirically confirmed on Discord
+1.0.9270. Other clients may ignore or reject it; SIGNAL then uses the name registered to
+the effective Discord Application ID and does not loop. An acknowledgement is not a
+guarantee that every viewer renders the title.
+
+Configurations saved with the former application-name setting off start paused after
+updating. The pause is saved before the engine starts. If the save fails, SIGNAL stays
+paused for that run and retries migration on the next launch. Choose **Resume** when you
+want to share application identity.
+
+## 5. Artwork
+
+Artwork resolution is deterministic and offline:
+
+- **Tier-1 built-ins (14 profiles):** Discord Portal asset keys such as `app_opencode`,
+  `app_codex`, `app_antigravity`, `app_command_code`, `app_hermes`, `app_deepseek`,
+  `app_claude`, `app_orca`, `app_vscode`, `app_blender`, `app_figma`,
+  `app_github_desktop`, and `app_comet`, plus `signal_neutral` as the fallback. SIGNAL
+  applies the recommended key automatically when a built-in profile has no saved artwork
+  decision; explicit keys and intentionally cleared artwork are preserved.
+- **Tier-2 built-ins (50 profiles):** static 512×512 PNGs in `assets/discord-icons/`
+  (provenance and licenses in `assets/discord-icons/manifest.json`), served to Discord RPC
+  via jsDelivr from this repository. RustRover is the remaining non-Tier-1 profile and
+  falls back cleanly to `signal_neutral` because no verified PNG exists.
+- **Custom profiles:** optional validated HTTPS icon URL (up to 256 characters) or a
+  Discord asset key you upload yourself.
+
+If you use a custom Application ID, Discord asset keys resolve under that application, so
+Tier-1 keys must exist on your application for uploaded artwork to render. Tier-2 icons are
+referenced by URL only; SIGNAL never uploads images, downloads logo assets, or reads local
+image files for Discord publication. Missing or invalid artwork falls back to
+`signal_neutral` or is omitted.
+
+## 6. Testing
+
+Recommended first test:
+
+1. Keep AMWin-RP untouched.
+2. Use a simple app such as VS Code or Blender.
+3. Confirm SIGNAL shows the app in its preview with the **Simulated** label.
+4. Arm **Go live for this session** and wait for the next update.
+5. Check your Discord profile on a second account if your own client hides self-activity
+   details.
+6. Verify the session timer. Report whether it is correct; see the timestamp note below.
+7. Confirm the focused application's title, configured artwork, and timer from a viewer
+   account. Pause or Clear to withhold activity and choose Resume to publish again.
+
+### Timestamp note
+
+Discord's official RPC example uses Unix **seconds**, while the gateway Activity object
+describes **milliseconds**. SIGNAL sends seconds ([ADR-009](DECISIONS.md)); elapsed-timer
+rendering was visually confirmed on Discord 1.0.9270. If a different client renders it
+wrongly, this is the first thing to verify.
+
+## 7. Multiple Rich Presence clients (AMWin-RP)
+
+SIGNAL and AMWin-RP can both connect locally with different application IDs, but Discord
+does not document which activity is displayed when several exist. Simultaneous visibility
+is **not guaranteed**. SIGNAL:
 
 - never stops, modifies, or clears AMWin-RP;
 - detects it by process name only;
@@ -98,18 +137,19 @@ SIGNAL and AMWin-RP can both connect locally with different application IDs, but
 
 Do not attempt to restart Discord or modify AMWin-RP as part of SIGNAL setup.
 
-## 9. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| “Application ID required” | Save a 17–20 digit ID, then switch to Live |
 | Connection stays offline | Is Discord Desktop running? Is the pipe present? Use Reconnect; check Diagnostics |
-| Discord shows no activity | Enable Activity Privacy sharing; check a second account; wait for the 5/20 s update budget |
+| Discord shows no activity | Enable Activity Privacy sharing; confirm Live is armed; check a second account; wait for the 5/20 s update budget |
+| Custom Application ID rejected | Leave the field empty to use the built-in SIGNAL ID, or enter a 17–20 digit public ID |
 | Activity disappears when music plays | AMWin-RP or another client likely replaced it; arbitration is undocumented. Choose a yield mode or pause SIGNAL |
-| Artwork missing | Asset key must match the uploaded key; CDN delay; the wrong per-profile app ID may be in use |
+| Artwork missing | Asset key must match the uploaded key for a custom Application ID; allow CDN delay; Tier-2 icons require network access by Discord to jsDelivr |
 | Dynamic title falls back to registered name | The client may ignore `activity.name`, the field may have been rejected (Diagnostics shows `unsupported`) |
 | Timer wrong | Verify the seconds-vs-milliseconds note; report the observed value |
 | Frequent reconnects | Check Diagnostics for the last error; connection budget may be waiting; do not use a loop to force reconnect |
-| “Pipe owned by an unrecognized process” | SIGNAL refused a non-Discord pipe server. Investigate local processes; do **not** disable the check blindly |
+| "Pipe owned by an unrecognized process" | SIGNAL refused a non-Discord pipe server. Investigate local processes; do **not** disable the check blindly |
 
-Diagnostics contains redacted local logs and the current connection/adapter state. It never contains tokens, prompts, activity text, window titles, or full paths.
+Diagnostics contains redacted local logs and the current connection/adapter state. It never
+contains tokens, prompts, activity text, window titles, or full paths.
