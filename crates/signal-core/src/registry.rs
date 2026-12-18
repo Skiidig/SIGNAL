@@ -5,7 +5,9 @@
 //! products share an executable name (Codex helpers, Claude Desktop vs Claude
 //! Code), and a missing path never causes a broad match for those profiles.
 
-use crate::config::{ArtworkConfig, Config, PresenceButton, ProfileOverride};
+use crate::config::{
+    ArtworkConfig, AutoShowMode, AutoShowVisibility, Config, PresenceButton, ProfileOverride,
+};
 use crate::identity::AppSource;
 use crate::model::{AdapterKind, CapabilityLevel, Category};
 
@@ -23,8 +25,87 @@ pub struct ProfileDefinition {
     pub activity_label: &'static str,
     /// Owner-uploaded Rich Presence asset key suggested for this application.
     /// It is never sent automatically; the owner must upload it and configure
-    /// the profile artwork first.
+    /// the profile artwork first. Tier-2 profiles use `"signal_neutral"`
+    /// (the Tier-3 fallback) because their artwork is the CDN icon below.
     pub recommended_artwork_key: &'static str,
+    /// Tier-2 artwork: `Some(id)` (always equal to `id`) for profiles whose
+    /// icon is served from the Tier-2 CDN (`icon::tier2_icon_url`), `None`
+    /// for Tier-1 profiles with an owner-uploaded Portal asset key and for
+    /// neutral-fallback profiles (no verified PNG yet; distinguished by
+    /// `recommended_artwork_key == "signal_neutral"`).
+    pub tier2_icon_id: Option<&'static str>,
+}
+
+/// Tier-2 built-in profile: L1 process detection only, served from the
+/// Tier-2 CDN, with `signal_neutral` as the fallback artwork key.
+const fn tier2_profile(
+    id: &'static str,
+    display_name: &'static str,
+    category: Category,
+    process_names: &'static [&'static str],
+    activity_label: &'static str,
+    default_priority: i32,
+) -> ProfileDefinition {
+    ProfileDefinition {
+        id,
+        display_name,
+        category,
+        process_names,
+        path_contains: &[],
+        exclude_path_contains: &[],
+        capability: CapabilityLevel::L1,
+        adapter: AdapterKind::ProcessOnly,
+        default_priority,
+        activity_label,
+        recommended_artwork_key: "signal_neutral",
+        tier2_icon_id: Some(id),
+    }
+}
+
+/// Built-in profile with no verified Tier-2 PNG yet (see
+/// `assets/discord-icons/manifest.json` `missing` list). Detection is
+/// identical to a Tier-2 profile, but artwork falls back cleanly to
+/// `signal_neutral` instead of pointing at a 404 CDN URL. Flip the helper
+/// call to `tier2_profile` once `scripts/build-discord-icons.py` supplies a
+/// verified 512x512 PNG for the id.
+const fn neutral_profile(
+    id: &'static str,
+    display_name: &'static str,
+    category: Category,
+    process_names: &'static [&'static str],
+    activity_label: &'static str,
+    default_priority: i32,
+) -> ProfileDefinition {
+    ProfileDefinition {
+        id,
+        display_name,
+        category,
+        process_names,
+        path_contains: &[],
+        exclude_path_contains: &[],
+        capability: CapabilityLevel::L1,
+        adapter: AdapterKind::ProcessOnly,
+        default_priority,
+        activity_label,
+        recommended_artwork_key: "signal_neutral",
+        tier2_icon_id: None,
+    }
+}
+
+/// Tier-2 profile disambiguated by install path (a shared executable name).
+const fn tier2_path_profile(
+    id: &'static str,
+    display_name: &'static str,
+    category: Category,
+    process_names: &'static [&'static str],
+    path_contains: &'static [&'static str],
+    activity_label: &'static str,
+    default_priority: i32,
+) -> ProfileDefinition {
+    ProfileDefinition {
+        path_contains,
+        ..tier2_profile(id, display_name, category, process_names, activity_label, default_priority)
+    }
 }
 
 /// Conservative defaults. No app is advertised above L1 unless a documented,
@@ -54,6 +135,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 100,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_opencode",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "codex-desktop",
@@ -68,6 +150,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 98,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_codex",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "codex-cli",
@@ -82,6 +165,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 96,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_codex",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "antigravity",
@@ -95,6 +179,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 94,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_antigravity",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "commandcode",
@@ -108,6 +193,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 92,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_command_code",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "hermes",
@@ -121,6 +207,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 90,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_hermes",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "deepseek-harness",
@@ -134,6 +221,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 88,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_deepseek",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "claude-code",
@@ -149,6 +237,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 86,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_claude",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "orca",
@@ -165,6 +254,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 84,
         activity_label: "AI coding agent",
         recommended_artwork_key: "app_orca",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "vscode",
@@ -178,6 +268,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 60,
         activity_label: "Code editor",
         recommended_artwork_key: "app_vscode",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "blender",
@@ -191,6 +282,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 55,
         activity_label: "3D modeling",
         recommended_artwork_key: "app_blender",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "figma",
@@ -204,6 +296,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 50,
         activity_label: "Product design",
         recommended_artwork_key: "app_figma",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "github-desktop",
@@ -217,6 +310,7 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 45,
         activity_label: "Git client",
         recommended_artwork_key: "app_github_desktop",
+        tier2_icon_id: None,
     },
     ProfileDefinition {
         id: "comet",
@@ -230,7 +324,83 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         default_priority: 40,
         activity_label: "Web browsing",
         recommended_artwork_key: "app_comet",
+        tier2_icon_id: None,
     },
+    // Tier-2 profiles (51): process-only L1 detection, artwork served from
+    // the Tier-2 CDN (see `icon::tier2_icon_url`), `signal_neutral` fallback.
+    tier2_profile("t3-code", "T3 Code", Category::Agent, &["T3 Code.exe"], "AI coding agent", 82),
+    tier2_path_profile(
+        "claude-desktop",
+        "Claude Desktop",
+        Category::Agent,
+        &["claude.exe"],
+        &[r"\windowsapps\anthropicpbc.claude_"],
+        "AI chat",
+        35,
+    ),
+    tier2_profile("cursor", "Cursor", Category::Development, &["Cursor.exe"], "Code editor", 58),
+    tier2_profile("windsurf", "Windsurf", Category::Development, &["Windsurf.exe"], "Code editor", 57),
+    tier2_profile(
+        "vscode-insiders",
+        "Visual Studio Code Insiders",
+        Category::Development,
+        &["Code - Insiders.exe"],
+        "Code editor",
+        56,
+    ),
+    tier2_profile("zed", "Zed", Category::Development, &["zed.exe"], "Code editor", 54),
+    tier2_profile("intellij-idea", "IntelliJ IDEA", Category::Development, &["idea64.exe"], "Code editor", 52),
+    tier2_profile("webstorm", "WebStorm", Category::Development, &["webstorm64.exe"], "Code editor", 51),
+    tier2_profile("pycharm", "PyCharm", Category::Development, &["pycharm64.exe"], "Code editor", 50),
+    neutral_profile("rustrover", "RustRover", Category::Development, &["rustrover64.exe"], "Code editor", 49),
+    tier2_profile("android-studio", "Android Studio", Category::Development, &["studio64.exe"], "Android development", 48),
+    tier2_profile("visual-studio", "Visual Studio", Category::Development, &["devenv.exe"], "Code editor", 47),
+    tier2_profile("windows-terminal", "Windows Terminal", Category::Development, &["WindowsTerminal.exe"], "Terminal", 44),
+    tier2_profile("warp", "Warp", Category::Development, &["warp.exe"], "Terminal", 43),
+    tier2_profile("postman", "Postman", Category::Development, &["Postman.exe"], "API client", 42),
+    tier2_profile("docker-desktop", "Docker Desktop", Category::Development, &["Docker Desktop.exe"], "Containers", 41),
+    tier2_profile("dbeaver", "DBeaver", Category::Development, &["dbeaver.exe"], "Database client", 39),
+    tier2_profile("bruno", "Bruno", Category::Development, &["Bruno.exe"], "API client", 38),
+    tier2_profile("sublime-text", "Sublime Text", Category::Development, &["sublime_text.exe"], "Code editor", 46),
+    tier2_profile("neovim", "Neovim", Category::Development, &["nvim.exe", "neovide.exe"], "Code editor", 37),
+    tier2_profile("photoshop", "Adobe Photoshop", Category::Creative, &["Photoshop.exe"], "Editing images", 44),
+    tier2_profile("illustrator", "Adobe Illustrator", Category::Creative, &["Illustrator.exe"], "Designing", 43),
+    tier2_profile("premiere-pro", "Adobe Premiere Pro", Category::Creative, &["Adobe Premiere Pro.exe"], "Video editing", 42),
+    tier2_profile("after-effects", "Adobe After Effects", Category::Creative, &["AfterFX.exe"], "Motion graphics", 41),
+    tier2_profile("davinci-resolve", "DaVinci Resolve", Category::Creative, &["Resolve.exe"], "Video editing", 40),
+    tier2_profile("autocad", "AutoCAD", Category::Creative, &["acad.exe"], "CAD drafting", 39),
+    tier2_profile("sketchup", "SketchUp", Category::Creative, &["SketchUp.exe"], "3D modeling", 38),
+    tier2_profile("revit", "Revit", Category::Creative, &["Revit.exe"], "BIM design", 37),
+    tier2_profile("unreal-engine", "Unreal Engine", Category::Creative, &["UnrealEditor.exe"], "Game development", 36),
+    tier2_profile("unity", "Unity", Category::Creative, &["Unity.exe"], "Game development", 35),
+    tier2_profile("aseprite", "Aseprite", Category::Creative, &["Aseprite.exe"], "Pixel art", 34),
+    tier2_profile("krita", "Krita", Category::Creative, &["krita.exe"], "Digital painting", 33),
+    tier2_profile("gimp", "GIMP", Category::Creative, &["gimp.exe", "gimp-2.10.exe"], "Editing images", 32),
+    tier2_profile("obs-studio", "OBS Studio", Category::Creative, &["obs64.exe"], "Streaming", 31),
+    tier2_profile("fl-studio", "FL Studio", Category::Creative, &["FL64.exe", "FL.exe"], "Music production", 30),
+    tier2_profile(
+        "ableton-live",
+        "Ableton Live",
+        Category::Creative,
+        &["Ableton Live 12 Suite.exe", "Ableton Live 11 Suite.exe"],
+        "Music production",
+        29,
+    ),
+    tier2_profile("audacity", "Audacity", Category::Creative, &["audacity.exe"], "Audio editing", 28),
+    tier2_profile("obsidian", "Obsidian", Category::Other, &["Obsidian.exe"], "Writing", 25),
+    tier2_profile("notion", "Notion", Category::Other, &["Notion.exe"], "Writing", 24),
+    tier2_profile("microsoft-word", "Microsoft Word", Category::Other, &["WINWORD.EXE"], "Working on documents", 23),
+    tier2_profile("microsoft-excel", "Microsoft Excel", Category::Other, &["EXCEL.EXE"], "Working on spreadsheets", 22),
+    tier2_profile("microsoft-powerpoint", "Microsoft PowerPoint", Category::Other, &["POWERPNT.EXE"], "Working on slides", 21),
+    tier2_profile("libreoffice", "LibreOffice", Category::Other, &["soffice.exe"], "Office suite", 20),
+    tier2_profile("zen-browser", "Zen Browser", Category::Browser, &["zen.exe"], "Web browsing", 25),
+    tier2_profile("arc", "Arc", Category::Browser, &["arc.exe"], "Web browsing", 24),
+    tier2_profile("chrome", "Google Chrome", Category::Browser, &["chrome.exe"], "Web browsing", 23),
+    tier2_profile("brave", "Brave", Category::Browser, &["brave.exe"], "Web browsing", 22),
+    tier2_profile("firefox", "Firefox", Category::Browser, &["firefox.exe"], "Web browsing", 21),
+    tier2_profile("microsoft-edge", "Microsoft Edge", Category::Browser, &["msedge.exe"], "Web browsing", 20),
+    tier2_profile("vivaldi", "Vivaldi", Category::Browser, &["vivaldi.exe"], "Web browsing", 19),
+    tier2_profile("opera", "Opera", Category::Browser, &["opera.exe"], "Web browsing", 18),
 ];
 
 /// Apply the SIG-04 artwork key for a built-in profile only when the owner has
@@ -287,22 +457,56 @@ pub struct ResolvedProfile {
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     profiles: Vec<ResolvedProfile>,
+    auto_show_mode: AutoShowMode,
+    smart_auto_include_browsers: bool,
+    auto_show_overrides: std::collections::BTreeMap<String, AutoShowVisibility>,
 }
 
 impl Registry {
     pub fn build(config: &Config) -> Self {
+        let auto_show_mode = config.auto_show_mode;
+        let include_browsers = config.smart_auto_include_browsers;
         let mut profiles = Vec::new();
         for def in BUILTIN_PROFILES {
             let over = config.effective_override(def.id);
+            let process_names: Vec<String> = def
+                .process_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            let gate_allows = crate::auto_show::smart_gate_allows(
+                include_browsers,
+                &process_names,
+                def.display_name,
+                def.category,
+                None,
+            );
+            // Artwork contract Tier1 (Portal key) -> Tier2 (CDN URL) ->
+            // signal_neutral. Tier-2 is applied only when the owner has
+            // made no artwork decision at all: any override image, a saved
+            // clear (`artwork_configured`), or a custom icon URL wins, so
+            // it is carried in `icon_url` (emitted first by `presence`)
+            // rather than replacing the profile artwork.
+            let tier2_url = def.tier2_icon_id.map(crate::icon::tier2_icon_url);
+            let user_artwork_decision = over.artwork_configured
+                || over.artwork.large_image.is_some()
+                || over.artwork.small_image.is_some();
+            let icon_url = over.icon_url.clone().or_else(|| {
+                if user_artwork_decision {
+                    None
+                } else {
+                    tier2_url.clone()
+                }
+            });
+            let recommended_artwork_key = Some(match &tier2_url {
+                Some(url) => url.clone(),
+                None => def.recommended_artwork_key.to_string(),
+            });
             profiles.push(ResolvedProfile {
                 id: def.id.to_string(),
                 display_name: def.display_name.to_string(),
                 category: def.category,
-                process_names: def
-                    .process_names
-                    .iter()
-                    .map(|name| name.to_ascii_lowercase())
-                    .collect(),
+                process_names,
                 path_contains: def
                     .path_contains
                     .iter()
@@ -317,7 +521,12 @@ impl Registry {
                 adapter: def.adapter,
                 bridge_supported: def.adapter.supports_bridge(),
                 builtin: true,
-                enabled: over.enabled.unwrap_or(true),
+                enabled: crate::auto_show::resolve_builtin_enabled(
+                    auto_show_mode,
+                    config.auto_show_overrides.get(def.id).copied(),
+                    over.enabled,
+                    gate_allows,
+                ),
                 priority: over.priority.unwrap_or(def.default_priority),
                 activity_label: def.activity_label.to_string(),
                 discord_app_id: over.discord_app_id.clone(),
@@ -325,9 +534,9 @@ impl Registry {
                 state_template: over.state.clone(),
                 show_session_timer: over.show_session_timer.unwrap_or(true),
                 artwork: artwork_for_builtin(def, &over),
-                icon_url: over.icon_url.clone(),
+                icon_url,
                 buttons: over.buttons.clone(),
-                recommended_artwork_key: Some(def.recommended_artwork_key.to_string()),
+                recommended_artwork_key,
                 bridge_enabled: over.bridge_enabled,
                 app_key: None,
                 source: AppSource::Builtin,
@@ -337,6 +546,17 @@ impl Registry {
         }
 
         for custom in &config.custom_profiles {
+            let gate_allows = crate::auto_show::smart_gate_allows(
+                include_browsers,
+                &custom
+                    .process_names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<Vec<_>>(),
+                &custom.display_name,
+                custom.category,
+                None,
+            );
             profiles.push(ResolvedProfile {
                 id: custom.id.clone(),
                 display_name: custom.display_name.clone(),
@@ -360,7 +580,12 @@ impl Registry {
                 adapter: AdapterKind::ProcessOnly,
                 bridge_supported: false,
                 builtin: false,
-                enabled: custom.enabled,
+                enabled: crate::auto_show::resolve_rule_enabled(
+                    auto_show_mode,
+                    config.auto_show_overrides.get(custom.id.as_str()).copied(),
+                    custom.enabled,
+                    gate_allows,
+                ),
                 priority: custom.priority,
                 activity_label: custom.activity_label.clone(),
                 discord_app_id: custom.discord_app_id.clone(),
@@ -403,6 +628,13 @@ impl Registry {
             if duplicates_builtin {
                 continue;
             }
+            let gate_allows = crate::auto_show::smart_gate_allows(
+                include_browsers,
+                &app.exe_names,
+                &app.display_name,
+                app.category,
+                app.package_family.as_deref(),
+            );
             profiles.push(ResolvedProfile {
                 id: app.profile_id(),
                 display_name: app.display_name.clone(),
@@ -422,7 +654,15 @@ impl Registry {
                 adapter: AdapterKind::ProcessOnly,
                 bridge_supported: false,
                 builtin: false,
-                enabled: app.enabled,
+                enabled: crate::auto_show::resolve_rule_enabled(
+                    auto_show_mode,
+                    config
+                        .auto_show_overrides
+                        .get(&app.profile_id())
+                        .copied(),
+                    app.enabled,
+                    gate_allows,
+                ),
                 priority: app.priority,
                 activity_label: app.activity_label.clone(),
                 discord_app_id: app.discord_app_id.clone(),
@@ -444,7 +684,50 @@ impl Registry {
             });
         }
 
-        Self { profiles }
+        Self {
+            profiles,
+            auto_show_mode,
+            smart_auto_include_browsers: include_browsers,
+            auto_show_overrides: config.auto_show_overrides.clone(),
+        }
+    }
+
+    pub fn auto_show_mode(&self) -> AutoShowMode {
+        self.auto_show_mode
+    }
+
+    pub fn smart_auto_include_browsers(&self) -> bool {
+        self.smart_auto_include_browsers
+    }
+
+    /// The explicit Smart Auto decision recorded for a profile id or
+    /// canonical app key, when one exists.
+    pub fn auto_show_override(&self, key: &str) -> Option<AutoShowVisibility> {
+        self.auto_show_overrides.get(key).copied()
+    }
+
+    /// Whether an observed running application with no configured rule may
+    /// auto-show under the current policy. Always false in Manual mode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn smart_running_enabled(
+        &self,
+        key: &str,
+        exe_name: &str,
+        display_name: &str,
+        category: Category,
+        package_family: Option<&str>,
+        window_count: u32,
+    ) -> bool {
+        crate::auto_show::resolve_running_enabled(
+            self.auto_show_mode,
+            self.smart_auto_include_browsers,
+            self.auto_show_overrides.get(key).copied(),
+            exe_name,
+            display_name,
+            category,
+            package_family,
+            window_count,
+        )
     }
 
     pub fn all(&self) -> &[ResolvedProfile] {
@@ -624,10 +907,21 @@ mod tests {
 
     #[test]
     fn builtins_are_unique_and_valid() {
+        assert_eq!(BUILTIN_PROFILES.len(), 65, "14 Tier-1 + 51 Tier-2 built-ins");
+        assert_eq!(
+            crate::model::BUILTIN_PROFILE_IDS.len(),
+            BUILTIN_PROFILES.len(),
+            "BUILTIN_PROFILE_IDS must list every built-in"
+        );
         let mut ids = std::collections::BTreeSet::new();
         for def in BUILTIN_PROFILES {
             assert!(ids.insert(def.id), "duplicate id {}", def.id);
             assert!(crate::config::is_valid_profile_id(def.id));
+            assert!(
+                crate::model::BUILTIN_PROFILE_IDS.contains(&def.id),
+                "BUILTIN_PROFILE_IDS is missing {}",
+                def.id
+            );
             for name in def.process_names {
                 assert!(
                     crate::config::is_valid_process_name(name),
@@ -639,7 +933,116 @@ mod tests {
                 "invalid recommended artwork key {}",
                 def.recommended_artwork_key
             );
+            // Tier contract: Tier-2 carries its own id and the neutral
+            // fallback key; Tier-1 carries no Tier-2 id and a Portal key.
+            match def.tier2_icon_id {
+                Some(tier2_id) => {
+                    assert_eq!(tier2_id, def.id, "Tier-2 id for {}", def.id);
+                    assert_eq!(
+                        def.recommended_artwork_key, "signal_neutral",
+                        "Tier-2 fallback key for {}",
+                        def.id
+                    );
+                    assert_eq!(
+                        def.adapter,
+                        AdapterKind::ProcessOnly,
+                        "Tier-2 profiles are process-only: {}",
+                        def.id
+                    );
+                    assert_eq!(def.capability, CapabilityLevel::L1, "Tier-2 level for {}", def.id);
+                }
+                None => {
+                    // Tier-1 Portal key, or the neutral fallback for a
+                    // profile with no verified Tier-2 PNG yet (both are
+                    // valid asset keys, asserted above).
+                    assert!(
+                        def.recommended_artwork_key == "signal_neutral"
+                            || crate::activity::valid_asset_key(def.recommended_artwork_key),
+                        "non-Tier-2 artwork key for {}",
+                        def.id
+                    );
+                }
+            }
         }
+        let listed: std::collections::BTreeSet<&str> =
+            crate::model::BUILTIN_PROFILE_IDS.iter().copied().collect();
+        assert_eq!(listed.len(), crate::model::BUILTIN_PROFILE_IDS.len(), "duplicate BUILTIN_PROFILE_IDS");
+        assert_eq!(listed, ids, "BUILTIN_PROFILE_IDS and BUILTIN_PROFILES disagree");
+    }
+
+    #[test]
+    fn builtin_exes_map_to_at_most_one_profile() {
+        // Each executable name belongs to at most one built-in, except
+        // `claude.exe`, whose two owners are disjoint by install path:
+        // Claude Desktop requires the WindowsApps fragment that Claude
+        // Code explicitly excludes.
+        let mut by_exe: std::collections::BTreeMap<String, Vec<&ProfileDefinition>> =
+            std::collections::BTreeMap::new();
+        for def in BUILTIN_PROFILES {
+            // One profile may list the same exe twice in different case
+            // (OpenCode.exe / opencode.exe); count it once per profile.
+            let unique_names: std::collections::BTreeSet<String> = def
+                .process_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            for name in unique_names {
+                by_exe.entry(name).or_default().push(def);
+            }
+        }
+        for (exe, defs) in &by_exe {
+            if exe == "claude.exe" {
+                assert_eq!(defs.len(), 2, "claude.exe has exactly two owners");
+                let ids: std::collections::BTreeSet<&str> =
+                    defs.iter().map(|def| def.id).collect();
+                assert_eq!(ids, ["claude-code", "claude-desktop"].into_iter().collect());
+                let desktop = defs.iter().find(|def| def.id == "claude-desktop").unwrap();
+                let code = defs.iter().find(|def| def.id == "claude-code").unwrap();
+                assert!(
+                    desktop
+                        .path_contains
+                        .iter()
+                        .all(|fragment| code.exclude_path_contains.contains(fragment)),
+                    "claude-desktop paths must be exactly what claude-code excludes"
+                );
+            } else {
+                assert_eq!(
+                    defs.len(),
+                    1,
+                    "{exe} maps to multiple profiles: {:?}",
+                    defs.iter().map(|def| def.id).collect::<Vec<_>>()
+                );
+            }
+        }
+
+        // Disambiguation is observable through the classifier, including
+        // the similarly named VS Code executables.
+        let registry = Registry::build(&Config::default());
+        let classify_id = |exe: &str, path: &str| {
+            registry.classify(exe, path).map(|profile| profile.id.as_str())
+        };
+        assert_eq!(
+            classify_id(
+                "claude.exe",
+                r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_1.0.0.0_x64__abc\app\claude.exe"
+            ),
+            Some("claude-desktop")
+        );
+        assert_eq!(
+            classify_id("claude.exe", r"C:\Users\user\.local\bin\claude.exe"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            classify_id("Code.exe", r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+            Some("vscode")
+        );
+        assert_eq!(
+            classify_id(
+                "Code - Insiders.exe",
+                r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code Insiders\Code - Insiders.exe"
+            ),
+            Some("vscode-insiders")
+        );
     }
 
     #[test]
@@ -708,17 +1111,26 @@ mod tests {
     }
 
     #[test]
-    fn claude_desktop_is_not_claude_code() {
+    fn claude_desktop_and_claude_code_are_disambiguated_by_path() {
         let registry = Registry::build(&Config::default());
-        assert!(registry
-            .classify(
-                "claude.exe",
-                r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_6.28899.6.0_x64__fnn82j28hfe8t\app\claude.exe"
-            )
-            .is_none());
-        assert!(registry
-            .classify("claude.exe", r"C:\Users\<user>\.local\bin\claude.exe")
-            .is_some());
+        // The WindowsApps MSIX executable is Claude Desktop, never Claude Code.
+        assert_eq!(
+            registry
+                .classify(
+                    "claude.exe",
+                    r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_6.28899.6.0_x64__fnn82j28hfe8t\app\claude.exe"
+                )
+                .map(|profile| profile.id.as_str()),
+            Some("claude-desktop")
+        );
+        assert_eq!(
+            registry
+                .classify("claude.exe", r"C:\Users\<user>\.local\bin\claude.exe")
+                .map(|profile| profile.id.as_str()),
+            Some("claude-code")
+        );
+        // Both owners are path-constrained, so a pathless process matches neither.
+        assert!(registry.classify("claude.exe", "").is_none());
     }
 
     #[test]
@@ -867,7 +1279,7 @@ mod tests {
             ("comet", "Comet", "app_comet"),
         ];
 
-        assert_eq!(registry.all().len(), expected.len());
+        assert_eq!(registry.all().len(), 65);
         for (id, display_name, artwork_key) in expected {
             let profile = registry.get(id).unwrap_or_else(|| panic!("missing {id}"));
             assert_eq!(profile.display_name, *display_name, "display name for {id}");
@@ -881,9 +1293,13 @@ mod tests {
 
     #[test]
     fn builtin_default_artwork_matches_the_sig04_manifest() {
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/default-artwork-keys.json"))
-                .expect("default artwork key fixture");
+        // Public-source sync: the SIG-04 manifest lives under the
+        // deny-listed docs/implementation/ tree, so this test reads the
+        // sanitized fixture copy instead (same assets/profileIds shape).
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/default-artwork-keys.json"
+        ))
+        .expect("default artwork key fixture");
         let mut from_manifest = std::collections::BTreeMap::new();
         for asset in manifest["assets"].as_array().expect("manifest assets") {
             let key = asset["assetKey"].as_str().expect("asset key");
@@ -893,7 +1309,22 @@ mod tests {
         }
 
         let registry = Registry::build(&Config::default());
-        for profile in registry.all() {
+        // The SIG-04 manifest covers Tier-1 Portal-uploaded artwork only.
+        // Tier-2 profiles are served from the CDN and fall back to
+        // `signal_neutral` (asserted in the Tier-2 resolution test).
+        let tier1_ids: std::collections::BTreeSet<&str> = BUILTIN_PROFILES
+            .iter()
+            .filter(|def| {
+                def.tier2_icon_id.is_none() && def.recommended_artwork_key != "signal_neutral"
+            })
+            .map(|def| def.id)
+            .collect();
+        assert_eq!(tier1_ids.len(), 14);
+        for profile in registry
+            .all()
+            .iter()
+            .filter(|profile| tier1_ids.contains(profile.id.as_str()))
+        {
             // Orca extends the same transparent-key convention with a new asset.
             let expected = if profile.id == "orca" {
                 "app_orca"
@@ -911,6 +1342,220 @@ mod tests {
                 Some(profile.display_name.as_str()),
                 "artwork tooltip for {}",
                 profile.id
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_profiles_classify_their_executables() {
+        let registry = Registry::build(&Config::default());
+        for def in BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.tier2_icon_id.is_some())
+        {
+            for exe in def.process_names {
+                let path = if def.id == "claude-desktop" {
+                    r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_1.0.0.0_x64__abc\app\claude.exe"
+                        .to_string()
+                } else {
+                    format!(r"C:\Apps\{exe}")
+                };
+                assert_eq!(
+                    registry.classify(exe, &path).map(|profile| profile.id.as_str()),
+                    Some(def.id),
+                    "{exe} for {}",
+                    def.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tier1_resolution_returns_portal_key_unchanged() {
+        let registry = Registry::build(&Config::default());
+        for def in BUILTIN_PROFILES.iter().filter(|def| {
+            def.tier2_icon_id.is_none() && def.recommended_artwork_key != "signal_neutral"
+        }) {
+            let profile = registry.get(def.id).unwrap();
+            assert_eq!(
+                profile.recommended_artwork_key.as_deref(),
+                Some(def.recommended_artwork_key),
+                "Tier-1 recommended key for {}",
+                def.id
+            );
+            assert_eq!(profile.icon_url, None, "Tier-1 icon URL for {}", def.id);
+            assert_eq!(
+                profile.artwork.large_image.as_deref(),
+                Some(def.recommended_artwork_key),
+                "Tier-1 default artwork for {}",
+                def.id
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_untouched_builtin_resolves_tier2_url_and_neutral_fallback() {
+        let registry = Registry::build(&Config::default());
+        for def in BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.tier2_icon_id.is_some())
+        {
+            let expected_url = format!(
+                "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/{}.png",
+                def.id
+            );
+            assert_eq!(
+                crate::icon::tier2_icon_url(def.id),
+                expected_url,
+                "Tier-2 URL helper for {}",
+                def.id
+            );
+            let profile = registry.get(def.id).unwrap();
+            assert_eq!(
+                profile.icon_url.as_deref(),
+                Some(expected_url.as_str()),
+                "untouched Tier-2 icon_url for {}",
+                def.id
+            );
+            assert_eq!(
+                profile.recommended_artwork_key.as_deref(),
+                Some(expected_url.as_str()),
+                "Tier-2 recommended key for {}",
+                def.id
+            );
+            // Tier-3 fallback stays in the resolved artwork config.
+            assert_eq!(
+                profile.artwork.large_image.as_deref(),
+                Some("signal_neutral"),
+                "Tier-2 fallback artwork for {}",
+                def.id
+            );
+            assert_eq!(
+                profile.artwork.large_text.as_deref(),
+                Some(profile.display_name.as_str()),
+                "Tier-2 artwork tooltip for {}",
+                def.id
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_png_coverage_is_exact_and_missing_ids_fall_back_to_neutral() {
+        // `assets/discord-icons/manifest.json` (icon pipeline): 50 ids
+        // have a verified 512x512 PNG (PNG packs first, then simple-icons
+        // SVGs rasterized via resvg-py); only rustrover is absent from
+        // every verified pack and must resolve to the clean
+        // `signal_neutral` fallback, never a CDN URL that would 404.
+        // Keep this list in sync with the manifest.
+        const NEUTRAL_FALLBACK_IDS: &[&str] = &["rustrover"];
+        let tier2_count = BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.tier2_icon_id.is_some())
+            .count();
+        assert_eq!(tier2_count, 50, "verified Tier-2 PNG coverage");
+        let registry = Registry::build(&Config::default());
+        for id in NEUTRAL_FALLBACK_IDS {
+            let def = BUILTIN_PROFILES.iter().find(|def| def.id == *id).unwrap();
+            assert_eq!(def.tier2_icon_id, None, "{id} must not claim a Tier-2 icon");
+            assert_eq!(def.recommended_artwork_key, "signal_neutral", "{id}");
+            let profile = registry.get(id).unwrap();
+            assert_eq!(profile.icon_url, None, "{id} must not resolve a CDN URL");
+            assert_eq!(
+                profile.recommended_artwork_key.as_deref(),
+                Some("signal_neutral"),
+                "{id}"
+            );
+        }
+        // Every other non-Tier-1 profile really is Tier-2 (no silent gaps).
+        for def in BUILTIN_PROFILES.iter().filter(|def| {
+            def.tier2_icon_id.is_none() && def.recommended_artwork_key == "signal_neutral"
+        }) {
+            assert!(
+                NEUTRAL_FALLBACK_IDS.contains(&def.id),
+                "unexpected neutral-fallback profile {}",
+                def.id
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_user_artwork_decisions_win_over_the_cdn_url() {
+        // A saved clear (`artwork_configured` with no image) must not leak
+        // the Tier-2 URL into the resolved profile.
+        let mut cleared = Config::default();
+        cleared
+            .profile_overrides
+            .entry("zed".into())
+            .or_default()
+            .artwork_configured = true;
+        let profile = Registry::build(&cleared).get("zed").unwrap().clone();
+        assert_eq!(profile.icon_url, None, "cleared Tier-2 must not resolve a CDN icon");
+        assert_eq!(profile.artwork.large_image, None);
+        // The recommendation still describes the Tier-2 suggestion; the
+        // published artwork (icon_url/artwork) is what the user cleared.
+        assert_eq!(
+            profile.recommended_artwork_key.as_deref(),
+            Some(crate::icon::tier2_icon_url("zed").as_str())
+        );
+
+        // An explicit artwork key wins and suppresses the Tier-2 URL.
+        let mut keyed = Config::default();
+        keyed
+            .profile_overrides
+            .entry("zed".into())
+            .or_default()
+            .artwork
+            .large_image = Some("owner_zed_key".into());
+        let profile = Registry::build(&keyed).get("zed").unwrap().clone();
+        assert_eq!(profile.icon_url, None);
+        assert_eq!(profile.artwork.large_image.as_deref(), Some("owner_zed_key"));
+
+        // A custom HTTPS icon URL wins over the Tier-2 URL.
+        let mut custom = Config::default();
+        custom
+            .profile_overrides
+            .entry("zed".into())
+            .or_default()
+            .icon_url = Some("https://cdn.example.com/icons/zed.png".into());
+        let profile = Registry::build(&custom).get("zed").unwrap().clone();
+        assert_eq!(
+            profile.icon_url.as_deref(),
+            Some("https://cdn.example.com/icons/zed.png")
+        );
+    }
+
+    #[test]
+    fn smart_mode_gates_every_builtin_browser_by_default() {
+        let mut config = Config::default();
+        config.auto_show_mode = crate::config::AutoShowMode::Smart;
+        let browsers: Vec<&str> = BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.category == Category::Browser)
+            .map(|def| def.id)
+            .collect();
+        assert_eq!(
+            browsers,
+            [
+                "comet", "zen-browser", "arc", "chrome", "brave", "firefox", "microsoft-edge",
+                "vivaldi", "opera"
+            ],
+            "every Browser-category built-in is gated, including Comet"
+        );
+        let registry = Registry::build(&config);
+        for id in &browsers {
+            assert!(
+                !registry.get(id).unwrap().enabled,
+                "{id} must resolve disabled in Smart mode by default"
+            );
+        }
+        assert!(registry.get("opencode").unwrap().enabled);
+
+        config.smart_auto_include_browsers = true;
+        let registry = Registry::build(&config);
+        for id in &browsers {
+            assert!(
+                registry.get(id).unwrap().enabled,
+                "{id} must resolve enabled when browsers are included"
             );
         }
     }
@@ -1238,5 +1883,134 @@ mod tests {
         assert!(registry
             .classify("tool.exe", r"C:\other\tool.exe")
             .is_none());
+    }
+
+    #[test]
+    fn manual_mode_keeps_v23_builtin_and_rule_defaults() {
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:notepad.exe#microsoft-corporation".into(),
+            display_name: "Notepad".into(),
+            exe_names: vec!["notepad.exe".into()],
+            company: Some("Microsoft Corporation".into()),
+            enabled: false,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        // Untouched built-ins (including the Comet browser) stay enabled,
+        // and untouched rules stay disabled: identical to v2.3.0.
+        assert!(registry.get("comet").unwrap().enabled);
+        assert!(registry.get("opencode").unwrap().enabled);
+        let notepad = crate::identity::profile_id_for_key("exe:notepad.exe#microsoft-corporation");
+        assert!(!registry.get(&notepad).unwrap().enabled);
+        assert_eq!(registry.auto_show_mode(), crate::config::AutoShowMode::Manual);
+    }
+
+    #[test]
+    fn smart_mode_gates_builtin_browsers_until_included_or_allowed() {
+        let mut config = Config::default();
+        config.auto_show_mode = crate::config::AutoShowMode::Smart;
+        let registry = Registry::build(&config);
+        assert!(
+            !registry.get("comet").unwrap().enabled,
+            "Comet is a browser and stays hidden in Smart Auto by default"
+        );
+        assert!(
+            registry.get("opencode").unwrap().enabled,
+            "regular built-ins auto-show in Smart mode"
+        );
+
+        config.smart_auto_include_browsers = true;
+        let registry = Registry::build(&config);
+        assert!(registry.get("comet").unwrap().enabled);
+
+        // An explicit per-browser allow wins even with browsers excluded,
+        // and an explicit mute wins even when they are included.
+        config.smart_auto_include_browsers = false;
+        config
+            .set_auto_show_override("comet", Some(crate::config::AutoShowVisibility::Allow))
+            .unwrap();
+        let registry = Registry::build(&config);
+        assert!(registry.get("comet").unwrap().enabled);
+
+        config
+            .set_auto_show_override("comet", Some(crate::config::AutoShowVisibility::Mute))
+            .unwrap();
+        config.smart_auto_include_browsers = true;
+        let registry = Registry::build(&config);
+        assert!(!registry.get("comet").unwrap().enabled);
+    }
+
+    #[test]
+    fn smart_mode_untouched_rules_follow_the_gate_explicit_state_wins() {
+        let mut config = Config::default();
+        config.auto_show_mode = crate::config::AutoShowMode::Smart;
+        let notepad = crate::config::UniversalApp {
+            key: "exe:notepad.exe#microsoft-corporation".into(),
+            display_name: "Notepad".into(),
+            exe_names: vec!["notepad.exe".into()],
+            company: Some("Microsoft Corporation".into()),
+            enabled: false,
+            ..Default::default()
+        };
+        // A non-built-in browser: chrome.exe is now a Tier-2 built-in, so a
+        // universal rule for it would be shadowed by the built-in (as
+        // intended) and could not exercise the rule gate.
+        let browser = crate::config::UniversalApp {
+            key: "exe:librewolf.exe#mozilla-corporation".into(),
+            display_name: "LibreWolf".into(),
+            exe_names: vec!["librewolf.exe".into()],
+            company: Some("Mozilla Corporation".into()),
+            category: Category::Browser,
+            enabled: false,
+            ..Default::default()
+        };
+        let bitwarden = crate::config::UniversalApp {
+            key: "exe:bitwarden.exe#bitwarden-inc".into(),
+            display_name: "Bitwarden".into(),
+            exe_names: vec!["bitwarden.exe".into()],
+            company: Some("Bitwarden Inc.".into()),
+            enabled: false,
+            ..Default::default()
+        };
+        config.universal_apps = vec![notepad, browser, bitwarden];
+        let enabled_of = |config: &Config, key: &str| {
+            let id = crate::identity::profile_id_for_key(key);
+            Registry::build(config).get(&id).unwrap().enabled
+        };
+        assert!(
+            enabled_of(&config, "exe:notepad.exe#microsoft-corporation"),
+            "untouched regular rule auto-shows in Smart mode"
+        );
+        assert!(
+            !enabled_of(&config, "exe:librewolf.exe#mozilla-corporation"),
+            "untouched browser rule stays hidden by default"
+        );
+        assert!(
+            !enabled_of(&config, "exe:bitwarden.exe#bitwarden-inc"),
+            "sensitive rule stays hidden"
+        );
+
+        config.smart_auto_include_browsers = true;
+        assert!(enabled_of(&config, "exe:librewolf.exe#mozilla-corporation"));
+        assert!(!enabled_of(&config, "exe:bitwarden.exe#bitwarden-inc"));
+
+        // Stored enabled and explicit overrides beat the gate.
+        config.smart_auto_include_browsers = false;
+        config.universal_apps[1].enabled = true;
+        config
+            .set_auto_show_override(
+                &crate::identity::profile_id_for_key("exe:notepad.exe#microsoft-corporation"),
+                Some(crate::config::AutoShowVisibility::Mute),
+            )
+            .unwrap();
+        assert!(
+            enabled_of(&config, "exe:librewolf.exe#mozilla-corporation"),
+            "stored enabled browser rule stays shown"
+        );
+        assert!(
+            !enabled_of(&config, "exe:notepad.exe#microsoft-corporation"),
+            "explicit mute wins over the gate"
+        );
     }
 }

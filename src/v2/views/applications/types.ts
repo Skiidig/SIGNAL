@@ -5,6 +5,11 @@ export type AppsTab = "running" | "installed" | "configured";
 export type EligibilityFilter = "all" | "enabled" | "disabled" | "detected";
 export type CategoryFilter = "all" | Category;
 
+/** "All categories" passes everything; otherwise an exact category match. */
+export function matchesCategoryFilter(filter: CategoryFilter, category: Category): boolean {
+  return filter === "all" || filter === category;
+}
+
 export type PendingNavigation =
   | { kind: "rule"; ruleId: string }
   | { kind: "custom" }

@@ -13,6 +13,7 @@ import type {
   UiSettings,
   UiTrace,
 } from "./types";
+import { shownStatus as classifyShownStatus } from "./autoShow";
 import { resolveSmartDefaults } from "./smartDefaults";
 
 const emptyArtwork = {
@@ -61,6 +62,25 @@ function buildRules(state: DashboardState): UiRule[] {
                   over.artwork.largeImage ?? app.recommendedArtworkKey ?? null,
                 largeText: over.artwork.largeText ?? app.displayName,
               };
+    const storedEnabled =
+      source === "builtin"
+        ? over.enabled
+        : source === "universal"
+          ? (universal?.enabled ?? false)
+          : (custom?.enabled ?? false);
+    const ruleShownStatus = classifyShownStatus({
+      mode: state.config.autoShowMode ?? "manual",
+      includeBrowsers: state.config.smartAutoIncludeBrowsers ?? false,
+      overrides: state.config.autoShowOverrides ?? {},
+      overrideKeys: [app.profileId],
+      storedEnabled,
+      kind: source === "builtin" ? "builtin" : "configured",
+      backendShown: app.enabled,
+      exeNames: universal?.exeNames ?? custom?.processNames ?? [],
+      displayName: app.displayName,
+      category: app.category,
+      packageFamily: universal?.packageFamily ?? running?.packageFamily ?? null,
+    });
     return {
       id: app.profileId,
       key: universal?.key ?? running?.key ?? app.appKey ?? app.profileId,
@@ -115,27 +135,51 @@ function buildRules(state: DashboardState): UiRule[] {
       addedAtMs: universal?.addedAtMs ?? 0,
       running: app.running || Boolean(running),
       sessionStartMs: app.sessionStartMs ?? running?.sessionStartMs ?? null,
+      shownStatus: ruleShownStatus,
     };
   });
 }
 
 function buildRunningApps(state: DashboardState): UiRunningApp[] {
-  return state.running.map((app) => ({
-    key: app.key,
-    displayName: app.displayName,
-    exeName: app.exeName,
-    company: null,
-    category: app.category,
-    packageFamily: app.packageFamily,
-    identity: app.identity,
-    foreground: app.foreground,
-    profileId: app.profileId,
-    windowCount: app.windowCount,
-    processCount: app.processCount,
-    configured: app.configured,
-    enabled: app.enabled,
-    sessionStartMs: app.sessionStartMs,
-  }));
+  return state.running.map((app) => {
+    const storedEnabled = !app.profileId
+      ? false
+      : app.source === "builtin"
+        ? (state.config.profileOverrides[app.profileId]?.enabled ?? null)
+        : app.source === "universal"
+          ? (state.config.universalApps.find((item) => item.key === app.key)?.enabled ?? false)
+          : (state.config.customProfiles.find((item) => item.id === app.profileId)?.enabled ??
+            false);
+    return {
+      key: app.key,
+      displayName: app.displayName,
+      exeName: app.exeName,
+      company: null,
+      category: app.category,
+      packageFamily: app.packageFamily,
+      identity: app.identity,
+      foreground: app.foreground,
+      profileId: app.profileId,
+      windowCount: app.windowCount,
+      processCount: app.processCount,
+      configured: app.configured,
+      enabled: app.enabled,
+      sessionStartMs: app.sessionStartMs,
+      shownStatus: classifyShownStatus({
+        mode: state.config.autoShowMode ?? "manual",
+        includeBrowsers: state.config.smartAutoIncludeBrowsers ?? false,
+        overrides: state.config.autoShowOverrides ?? {},
+        overrideKeys: app.configured && app.profileId ? [app.profileId] : [app.key],
+        storedEnabled,
+        kind: !app.configured ? "running" : app.source === "builtin" ? "builtin" : "configured",
+        backendShown: app.enabled,
+        exeNames: [app.exeName],
+        displayName: app.displayName,
+        category: app.category,
+        packageFamily: app.packageFamily,
+      }),
+    };
+  });
 }
 
 function buildSettings(state: DashboardState): UiSettings {
@@ -159,6 +203,9 @@ function buildSettings(state: DashboardState): UiSettings {
       Math.max(1, state.config.idleDetection.timeoutMinutes),
     ),
     mutedApps: [...(state.config.mutedApps ?? [])],
+    autoShowMode: state.config.autoShowMode ?? "manual",
+    smartAutoIncludeBrowsers: state.config.smartAutoIncludeBrowsers ?? false,
+    autoShowOverrides: { ...(state.config.autoShowOverrides ?? {}) },
     density: state.config.appearance.density,
     reducedMotion: state.config.appearance.motion === "reduced",
     neutralArtwork: state.config.discord.neutralArtwork,
@@ -203,6 +250,12 @@ function settingsToConfig(settings: UiSettings, base: Config): Config {
   // Muting is managed by its dedicated commands; bulk settings saves
   // must preserve the current list rather than dropping it.
   next.mutedApps = [...(settings.mutedApps ?? base.mutedApps ?? [])];
+  next.autoShowMode = settings.autoShowMode ?? base.autoShowMode ?? "manual";
+  next.smartAutoIncludeBrowsers =
+    settings.smartAutoIncludeBrowsers ?? base.smartAutoIncludeBrowsers ?? false;
+  next.autoShowOverrides = {
+    ...(settings.autoShowOverrides ?? base.autoShowOverrides ?? {}),
+  };
   next.appearance.density = settings.density;
   next.appearance.motion = settings.reducedMotion ? "reduced" : "system";
   next.discord.neutralArtwork = settings.neutralArtwork;
@@ -385,6 +438,7 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
       if (rule.source === "builtin") {
         const next = structuredClone(state.config);
         delete next.profileOverrides[id];
+        if (next.autoShowOverrides) delete next.autoShowOverrides[id];
         return Boolean(await actions.saveConfig(next, "Application reset to defaults"));
       }
       const reset: UiRule = {
@@ -484,9 +538,22 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         addedAtMs: Date.now(),
         running: false,
         sessionStartMs: null,
+        shownStatus: classifyShownStatus({
+          mode: state.config.autoShowMode ?? "manual",
+          includeBrowsers: state.config.smartAutoIncludeBrowsers ?? false,
+          overrides: state.config.autoShowOverrides ?? {},
+          overrideKeys: [id],
+          storedEnabled: false,
+          kind: "configured",
+          backendShown: false,
+          exeNames: profile.processNames,
+          displayName: draft.displayName,
+          category: draft.category,
+          packageFamily: null,
+        }),
       };
     },
-    [actions],
+    [actions, state.config],
   );
 
   const addUniversalRule = useCallback(
@@ -527,9 +594,22 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         addedAtMs: Date.now(),
         running: false,
         sessionStartMs: null,
+        shownStatus: classifyShownStatus({
+          mode: state.config.autoShowMode ?? "manual",
+          includeBrowsers: state.config.smartAutoIncludeBrowsers ?? false,
+          overrides: state.config.autoShowOverrides ?? {},
+          overrideKeys: [source.key],
+          storedEnabled: false,
+          kind: "configured",
+          backendShown: false,
+          exeNames: [source.exeName],
+          displayName: suggestion.displayName,
+          category: suggestion.category,
+          packageFamily: source.packageFamily,
+        }),
       };
     },
-    [],
+    [state.config],
   );
 
   const updateSettings = useCallback(

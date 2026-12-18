@@ -144,6 +144,12 @@ export function useSignal() {
     [execute],
   );
 
+  const setAutoShowOverride = useCallback(
+    (key: string, visibility: "allow" | "mute") =>
+      execute("auto-show", () => commands.setAutoShowOverride(key, visibility)),
+    [execute],
+  );
+
   const saveCustom = useCallback(
     (profile: Record<string, unknown>, editing: boolean) =>
       execute("custom", () => commands.upsertCustomProfile(profile), {
@@ -256,6 +262,7 @@ export function useSignal() {
       setEnabled,
       moveProfilePriority,
       setObservedAppMuted,
+      setAutoShowOverride,
       saveCustom,
       saveUniversal,
       deleteProfile,

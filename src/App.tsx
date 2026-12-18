@@ -556,6 +556,12 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onSetObservedAppMuted={(key, muted) => void actions.setObservedAppMuted(key, muted)}
                 onMoveProfilePriority={(id, direction) => void actions.moveProfilePriority(id, direction)}
                 onRescanCatalog={() => void ui.rescanCatalog(true)}
+                onUpdateSettings={(mutate, toast) => {
+                  void ui.updateSettings(mutate, toast);
+                }}
+                onSetAutoShowOverride={async (key, visibility) =>
+                  Boolean(await actions.setAutoShowOverride(key, visibility))
+                }
               />
             ) : null}
 

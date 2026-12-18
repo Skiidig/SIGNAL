@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::identity::AppSource;
 
 /// Built-in profile identifiers. Custom profiles may not reuse these.
+/// Order mirrors `registry::BUILTIN_PROFILES`: the original Tier-1
+/// (Portal-uploaded artwork) profiles first, then the v2.4 profiles
+/// (Tier-2 CDN icons where a verified PNG exists; `signal_neutral`
+/// fallback otherwise — see `registry::neutral_profile`).
 pub const BUILTIN_PROFILE_IDS: &[&str] = &[
     "opencode",
     "codex-desktop",
@@ -21,6 +25,57 @@ pub const BUILTIN_PROFILE_IDS: &[&str] = &[
     "figma",
     "github-desktop",
     "comet",
+    "t3-code",
+    "claude-desktop",
+    "cursor",
+    "windsurf",
+    "vscode-insiders",
+    "zed",
+    "intellij-idea",
+    "webstorm",
+    "pycharm",
+    "rustrover",
+    "android-studio",
+    "visual-studio",
+    "windows-terminal",
+    "warp",
+    "postman",
+    "docker-desktop",
+    "dbeaver",
+    "bruno",
+    "sublime-text",
+    "neovim",
+    "photoshop",
+    "illustrator",
+    "premiere-pro",
+    "after-effects",
+    "davinci-resolve",
+    "autocad",
+    "sketchup",
+    "revit",
+    "unreal-engine",
+    "unity",
+    "aseprite",
+    "krita",
+    "gimp",
+    "obs-studio",
+    "fl-studio",
+    "ableton-live",
+    "audacity",
+    "obsidian",
+    "notion",
+    "microsoft-word",
+    "microsoft-excel",
+    "microsoft-powerpoint",
+    "libreoffice",
+    "zen-browser",
+    "arc",
+    "chrome",
+    "brave",
+    "firefox",
+    "microsoft-edge",
+    "vivaldi",
+    "opera",
 ];
 
 /// How much verified information SIGNAL has for an application.

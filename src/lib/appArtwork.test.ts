@@ -81,6 +81,7 @@ describe("appArtwork caller-controlled key handling", () => {
       addedAtMs: 0,
       running: true,
       sessionStartMs: null,
+      shownStatus: "explicit",
     };
     render(
       createElement(DiscordPreviewCard, {

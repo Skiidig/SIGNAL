@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import type { AutoShowVisibility } from "../../../lib/types";
+import { shownStatusLabel } from "../../autoShow";
 import type { UiCatalogEntry, UiRule, UiRunningApp, UiSettings, UiTrace } from "../../types";
 import { formatSessionClock } from "../../sessionClock";
 import { SessionClock } from "../../sessionClockView";
@@ -95,6 +97,7 @@ export interface AppsListProps {
   onToggleRule: (rule: UiRule, enabled: boolean) => Promise<boolean>;
   onEnableUnconfigured: (source: NewRuleSource) => Promise<boolean>;
   onSetObservedAppMuted: (key: string, muted: boolean) => void;
+  onSetAutoShowOverride: (key: string, visibility: AutoShowVisibility) => Promise<boolean>;
   onMovePriority: (ruleId: string, direction: "up" | "down") => void;
 }
 
@@ -122,6 +125,7 @@ export function AppsList({
   onToggleRule,
   onEnableUnconfigured,
   onSetObservedAppMuted,
+  onSetAutoShowOverride,
   onMovePriority,
 }: AppsListProps) {
   const pendingRef = useRef<Set<string>>(new Set());
@@ -193,7 +197,10 @@ export function AppsList({
                 const rule =
                   rules.find((r) => r.key === app.key || r.id === app.profileId) ?? null;
                 const name = rule?.displayName ?? app.displayName;
-                const shown = Boolean(rule?.enabled);
+                const shown = rule ? rule.enabled : app.enabled;
+                const statusText = rule
+                  ? shownStatusLabel(rule.shownStatus, true)
+                  : shownStatusLabel(app.shownStatus, true);
                 const isMuted = !rule && mutedAppKeys.has(app.key);
                 const isSelectedForPreview = trace.selectedRunning?.key === app.key;
                 const isInspected = rule !== null && selectedRuleId === rule.id;
@@ -228,7 +235,7 @@ export function AppsList({
                         <span className="app-row-intent">
                           <span>{app.foreground ? "Running · In focus" : "Running"}</span>
                           <span aria-hidden="true"> · </span>
-                          <span>{shown ? "Shown on Discord" : "Not shown"}</span>
+                          <span>{statusText}</span>
                         </span>
                       </div>
                     </button>
@@ -248,6 +255,10 @@ export function AppsList({
                         onChange={(next) => {
                           if (rule) {
                             void runToggle(pendingKey, () => onToggleRule(rule, next));
+                          } else if (settings.autoShowMode === "smart") {
+                            void runToggle(pendingKey, () =>
+                              onSetAutoShowOverride(app.key, next ? "allow" : "mute"),
+                            );
                           } else if (next) {
                             void runToggle(pendingKey, () => onEnableUnconfigured(source));
                           }
@@ -330,7 +341,9 @@ export function AppsList({
                           {entry.company || "Publisher unavailable"} · {entry.sourceLabel}
                         </span>
                         <span aria-hidden="true"> · </span>
-                        <span>{shown ? "Shown on Discord" : "Not shown"}</span>
+                        <span>
+                          {rule ? shownStatusLabel(rule.shownStatus, false) : "Not shown"}
+                        </span>
                       </span>
                     </div>
                   </button>
@@ -408,7 +421,7 @@ export function AppsList({
                       <span className="app-row-intent">
                         <span>{isRunning ? "Running" : "Not running"}</span>
                         <span aria-hidden="true"> · </span>
-                        <span>{shown ? "Shown on Discord" : "Not shown"}</span>
+                        <span>{shownStatusLabel(rule.shownStatus, isRunning)}</span>
                       </span>
                     </div>
                   </button>

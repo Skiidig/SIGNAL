@@ -2669,13 +2669,16 @@ mod tests {
         );
     }
 
-    fn zen_universal(enabled: bool, display_name: &str) -> signal_core::config::UniversalApp {
+    // LibreWolf is deliberately not a built-in profile: a universal rule
+    // for a built-in-owned exe (e.g. zen.exe) is shadowed by the registry
+    // duplicate rule and would never appear in `detected`.
+    fn fixture_browser_universal(enabled: bool, display_name: &str) -> signal_core::config::UniversalApp {
         signal_core::config::UniversalApp {
-            key: "exe:zen.exe#mozilla-corporation".to_string(),
+            key: "exe:librewolf.exe#mozilla-corporation".to_string(),
             display_name: display_name.to_string(),
-            exe_names: vec!["zen.exe".to_string()],
+            exe_names: vec!["librewolf.exe".to_string()],
             company: Some("Mozilla Corporation".to_string()),
-            install_dir_hint: Some(r"C:\Apps\Zen".to_string()),
+            install_dir_hint: Some(r"C:\Apps\LibreWolf".to_string()),
             category: signal_core::model::Category::Browser,
             activity_label: "Browsing the web".to_string(),
             enabled,
@@ -2684,11 +2687,11 @@ mod tests {
         }
     }
 
-    fn zen_running() -> signal_core::universal::RunningApp {
+    fn fixture_browser_running() -> signal_core::universal::RunningApp {
         signal_core::universal::RunningApp {
-            key: "exe:zen.exe#mozilla-corporation".to_string(),
-            display_name: "Zen".to_string(),
-            exe_name: "zen.exe".to_string(),
+            key: "exe:librewolf.exe#mozilla-corporation".to_string(),
+            display_name: "LibreWolf".to_string(),
+            exe_name: "librewolf.exe".to_string(),
             category: signal_core::model::Category::Browser,
             configured: false,
             enabled: false,
@@ -2700,7 +2703,7 @@ mod tests {
             session_start_ms: Some(1_000),
             package_family: None,
             identity: signal_core::identity::IdentityConfidence::VerifiedMetadata,
-            exe_path: r"C:\Apps\Zen\zen.exe".to_string(),
+            exe_path: r"C:\Apps\LibreWolf\librewolf.exe".to_string(),
             company: "Mozilla Corporation".to_string(),
         }
     }
@@ -2708,18 +2711,18 @@ mod tests {
     #[test]
     fn config_reconciliation_updates_detected_and_running_membership() {
         let profile_id =
-            signal_core::identity::profile_id_for_key("exe:zen.exe#mozilla-corporation");
+            signal_core::identity::profile_id_for_key("exe:librewolf.exe#mozilla-corporation");
         let mut config = Config::default();
         config
             .universal_apps
-            .push(zen_universal(false, "Zen Browser"));
+            .push(fixture_browser_universal(false, "LibreWolf"));
         let mut dashboard = DashboardState::initial(
             config.clone(),
             Vec::new(),
             &DurableConsent::default(),
             false,
         );
-        dashboard.running.push(zen_running());
+        dashboard.running.push(fixture_browser_running());
 
         reconcile_dashboard_derived(&mut dashboard, &config);
         let detected = dashboard
@@ -2732,12 +2735,12 @@ mod tests {
         let running = dashboard
             .running
             .iter()
-            .find(|app| app.key == "exe:zen.exe#mozilla-corporation")
+            .find(|app| app.key == "exe:librewolf.exe#mozilla-corporation")
             .expect("running row should remain");
         assert!(running.configured);
         assert!(!running.enabled);
         assert_eq!(running.profile_id.as_deref(), Some(profile_id.as_str()));
-        assert_eq!(running.display_name, "Zen Browser");
+        assert_eq!(running.display_name, "LibreWolf");
 
         config.universal_apps[0].enabled = true;
         config.universal_apps[0].display_name = "Zen Browser Custom".to_string();
@@ -2752,7 +2755,7 @@ mod tests {
         let running = dashboard
             .running
             .iter()
-            .find(|app| app.key == "exe:zen.exe#mozilla-corporation")
+            .find(|app| app.key == "exe:librewolf.exe#mozilla-corporation")
             .unwrap();
         assert!(running.enabled);
         assert_eq!(running.display_name, "Zen Browser Custom");
@@ -2766,7 +2769,7 @@ mod tests {
         let running = dashboard
             .running
             .iter()
-            .find(|app| app.key == "exe:zen.exe#mozilla-corporation")
+            .find(|app| app.key == "exe:librewolf.exe#mozilla-corporation")
             .unwrap();
         assert!(!running.configured);
         assert!(!running.enabled);
@@ -2776,7 +2779,7 @@ mod tests {
     #[test]
     fn hidden_running_projection_keeps_the_detected_anchor_across_saves() {
         let mut config = Config::default();
-        let app = zen_universal(true, "Fixture");
+        let app = fixture_browser_universal(true, "Fixture");
         let id = app.profile_id();
         config.universal_apps.push(app);
         let mut dashboard = DashboardState::initial(
@@ -2785,7 +2788,7 @@ mod tests {
             &DurableConsent::default(),
             false,
         );
-        dashboard.running.push(zen_running());
+        dashboard.running.push(fixture_browser_running());
         config.discovery.show_running_apps = false;
         for _ in 0..2 {
             reconcile_dashboard_derived(&mut dashboard, &config);
@@ -2803,18 +2806,18 @@ mod tests {
     #[test]
     fn config_reconciliation_clears_a_disabled_selected_profile() {
         let profile_id =
-            signal_core::identity::profile_id_for_key("exe:zen.exe#mozilla-corporation");
+            signal_core::identity::profile_id_for_key("exe:librewolf.exe#mozilla-corporation");
         let mut config = Config::default();
         config
             .universal_apps
-            .push(zen_universal(true, "Zen Browser"));
+            .push(fixture_browser_universal(true, "LibreWolf"));
         let mut dashboard = DashboardState::initial(
             config.clone(),
             Vec::new(),
             &DurableConsent::default(),
             false,
         );
-        dashboard.running.push(zen_running());
+        dashboard.running.push(fixture_browser_running());
         reconcile_dashboard_derived(&mut dashboard, &config);
         dashboard.selection.current_profile_id = Some(profile_id.clone());
 
@@ -2831,18 +2834,18 @@ mod tests {
     #[test]
     fn config_reconciliation_is_stable_across_rapid_enable_cycles() {
         let profile_id =
-            signal_core::identity::profile_id_for_key("exe:zen.exe#mozilla-corporation");
+            signal_core::identity::profile_id_for_key("exe:librewolf.exe#mozilla-corporation");
         let mut config = Config::default();
         config
             .universal_apps
-            .push(zen_universal(true, "Zen Browser"));
+            .push(fixture_browser_universal(true, "LibreWolf"));
         let mut dashboard = DashboardState::initial(
             config.clone(),
             Vec::new(),
             &DurableConsent::default(),
             false,
         );
-        dashboard.running.push(zen_running());
+        dashboard.running.push(fixture_browser_running());
         for enabled in [true, false, true, false, true] {
             config.universal_apps[0].enabled = enabled;
             reconcile_dashboard_derived(&mut dashboard, &config);
@@ -2854,7 +2857,7 @@ mod tests {
             let running = dashboard
                 .running
                 .iter()
-                .find(|app| app.key == "exe:zen.exe#mozilla-corporation")
+                .find(|app| app.key == "exe:librewolf.exe#mozilla-corporation")
                 .unwrap();
             assert_eq!(detected.enabled, enabled);
             assert_eq!(running.enabled, enabled);

@@ -5,7 +5,8 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import type { SelectionMode, UpdateCheckResult } from "../../lib/types";
+import type { AutoShowMode, SelectionMode, UpdateCheckResult } from "../../lib/types";
+import { AUTO_SHOW_MANUAL_HINT, AUTO_SHOW_SMART_HINT } from "../autoShow";
 import type { SettingsGroup, UiRule, UiSettings } from "../types";
 import {
   Button,
@@ -282,6 +283,41 @@ export function SettingsView({
                   </p>
                 ) : null}
               </div>
+
+              <div className="field field-full settings-mode-field">
+                <span className="field-label">Show apps</span>
+                <Segmented<AutoShowMode>
+                  label="Show apps"
+                  value={settings.autoShowMode}
+                  options={[
+                    { value: "manual", label: "Manual" },
+                    { value: "smart", label: "Smart Auto" },
+                  ]}
+                  onChange={(mode) =>
+                    onUpdateSettings((d) => {
+                      d.autoShowMode = mode;
+                    })
+                  }
+                />
+                <p className="field-hint">
+                  {settings.autoShowMode === "smart"
+                    ? AUTO_SHOW_SMART_HINT
+                    : AUTO_SHOW_MANUAL_HINT}
+                </p>
+              </div>
+
+              {settings.autoShowMode === "smart" ? (
+                <SwitchRow
+                  label="Include browsers in Smart Auto"
+                  description="Browsers stay hidden in Smart Auto unless you turn this on or allow a specific browser in Applications."
+                  checked={settings.smartAutoIncludeBrowsers}
+                  onChange={(checked) =>
+                    onUpdateSettings((d) => {
+                      d.smartAutoIncludeBrowsers = checked;
+                    })
+                  }
+                />
+              ) : null}
 
               <div className="field settings-pin-field">
                 <label className="field-label" htmlFor="settings-pinned-app">

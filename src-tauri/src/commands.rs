@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use signal_core::config::{
-    validate_config, ArtworkConfig, Config, CustomProfile, IssueSeverity, PresenceButton,
-    PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_UNIVERSAL_APPS,
+    validate_config, ArtworkConfig, AutoShowVisibility, Config, CustomProfile, IssueSeverity,
+    PresenceButton, PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_UNIVERSAL_APPS,
 };
 use signal_core::identity::is_valid_app_key;
 use signal_core::model::{Category, SelectionMode};
@@ -143,6 +143,20 @@ fn apply_profile_enabled(
     } else {
         return Err("Unknown application profile.".to_string());
     }
+    // Toggling a configured app is always an explicit visibility decision:
+    // record it so Smart Auto keeps honoring it (mute stays muted, allow
+    // beats the browser/sensitive blocklist) across mode switches. Manual
+    // mode continues to read only the stored enabled state above.
+    config
+        .set_auto_show_override(
+            profile_id,
+            Some(if enabled {
+                AutoShowVisibility::Allow
+            } else {
+                AutoShowVisibility::Mute
+            }),
+        )
+        .map(|_| ())?;
     if !enabled && config.selection.pinned_profile_id.as_deref() == Some(profile_id) {
         config.selection.pinned_profile_id = None;
         if config.selection.mode == SelectionMode::Pinned {
@@ -166,6 +180,24 @@ pub fn set_observed_app_muted(
         } else {
             config.unmute_observed_app(&key).map(|_| ())
         }
+    })
+}
+
+/// Records or clears one explicit Smart Auto decision for an observed
+/// running app (by canonical key) or a configured profile (by profile id).
+/// `visibility: null` clears the decision and returns the app to automatic
+/// behavior. This is the write path for toggling unconfigured apps in
+/// Smart Auto, where no stored `enabled` field exists yet.
+#[tauri::command]
+pub fn set_auto_show_override(
+    state: State<'_, Arc<AppState>>,
+    key: String,
+    visibility: Option<AutoShowVisibility>,
+) -> Result<DashboardState, String> {
+    state.edit_config(|config| {
+        config
+            .set_auto_show_override(&key, visibility)
+            .map(|_| ())
     })
 }
 
@@ -479,6 +511,7 @@ pub fn delete_profile(
         } else {
             false
         };
+        let mut removed_key: Option<String> = None;
         let removed_universal = if removed_custom {
             false
         } else if let Some(index) = config
@@ -486,6 +519,7 @@ pub fn delete_profile(
             .iter()
             .position(|app| app.profile_id() == profile_id)
         {
+            removed_key = Some(config.universal_apps[index].key.clone());
             config.universal_apps.remove(index);
             true
         } else {
@@ -499,6 +533,11 @@ pub fn delete_profile(
             if config.selection.mode == SelectionMode::Pinned {
                 config.selection.mode = SelectionMode::Foreground;
             }
+        }
+        // Deleting a rule also drops its explicit Smart Auto decisions.
+        config.auto_show_overrides.remove(profile_id.as_str());
+        if let Some(key) = removed_key {
+            config.auto_show_overrides.remove(&key);
         }
         Ok(())
     })

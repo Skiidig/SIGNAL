@@ -1,0 +1,3975 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Static design preview for SIGNAL. Sample data only; not connected to Discord.">
+<title>SIGNAL — Interface preview (sample data)</title>
+<style>
+/* ============================================================
+   SIGNAL — design preview
+   Static artifact. No network requests. Sample data only.
+   Direction: Instrument Panel. Near-black, graphite, brass.
+   ============================================================ */
+
+:root {
+  color-scheme: dark;
+
+  --bg: #0A0B0C;
+  --bg-sidebar: #0C0E10;
+  --bg-topbar: #0B0D0F;
+  --surface-1: #111417;
+  --surface-2: #161A1E;
+  --surface-3: #1C2126;
+  --surface-hover: #1A1F24;
+
+  --border: #262C32;
+  --border-strong: #3A424A;
+  --border-control: #5C6873;
+
+  --text: #ECEDEE;
+  --text-2: #A9B1B8;
+  --text-3: #838D97;
+
+  --accent: #C9A96E;
+  --accent-hover: #D8BC85;
+  --accent-pressed: #B8965A;
+  --accent-ink: #0C0D0E;
+  --accent-soft: rgba(201, 169, 110, 0.11);
+
+  --ok: #4CC38A;
+  --warn: #E0A458;
+  --danger: #F07171;
+  --danger-strong: #E5534B;
+
+  --focus: #D8BC85;
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.46);
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+
+  --dur-fast: 100ms;
+  --dur: 160ms;
+  --dur-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --sidebar: 232px;
+  --sidebar-pad: 12px;
+  --content-max: 2200px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 13px/1.45 var(--font-ui);
+  overflow: hidden;
+  -webkit-font-smoothing: auto;
+}
+
+::selection { background: rgba(201, 169, 110, 0.30); color: var(--text); }
+
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+svg { display: block; }
+a { color: var(--accent); }
+
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  z-index: 100;
+  top: 8px; left: 8px;
+  transform: translateY(-160%);
+  padding: 8px 12px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+}
+.skip-link:focus { transform: translateY(0); }
+
+.icon { width: 16px; height: 16px; flex: none; }
+.icon-sm { width: 14px; height: 14px; }
+.icon-lg { width: 20px; height: 20px; }
+
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.tnum { font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-3); }
+.secondary { color: var(--text-2); }
+
+.dot {
+  width: 6px; height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.dot.ok { background: var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.danger { background: var(--danger); }
+.dot.accent { background: var(--accent); }
+
+.status-ok { color: var(--ok); }
+.status-warn { color: var(--warn); }
+.status-danger { color: var(--danger); }
+.status-muted { color: var(--text-3); }
+
+/* ---------- App shell ---------- */
+
+.app {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.sidebar {
+  min-height: 0;
+  padding: 14px var(--sidebar-pad) 12px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 8px 20px;
+}
+.brand-mark { width: 27px; height: 27px; color: var(--accent); }
+.brand-copy { min-width: 0; }
+.brand-name {
+  display: block;
+  font: 650 14px/1.1 var(--font-display);
+  letter-spacing: 0.15em;
+  color: var(--text);
+}
+.brand-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  letter-spacing: 0.045em;
+  color: var(--text-3);
+}
+
+.nav-label {
+  padding: 0 8px 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.tabs { display: flex; flex-direction: column; gap: 2px; }
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tab:hover { background: var(--surface-1); color: var(--text); }
+.tab[aria-selected="true"] { background: var(--surface-2); color: var(--text); }
+.tab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.tab[aria-selected="true"] .icon { color: var(--accent); }
+.tab .icon { color: var(--text-3); transition: color var(--dur-fast) var(--ease); }
+.tab:hover .icon { color: var(--text-2); }
+.tab-label { flex: 1; min-width: 0; }
+.tab-count {
+  font: 500 10px/1 var(--font-mono);
+  color: var(--text-3);
+  padding: 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+}
+
+.sidebar-foot {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.side-conn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+}
+.side-conn-copy { flex: 1; min-width: 0; }
+.side-conn-title { display: block; font-size: 11.5px; font-weight: 550; color: var(--text); }
+.side-conn-sub { display: block; margin-top: 1px; font-size: 10px; color: var(--text-3); }
+
+.icon-btn {
+  width: 26px; height: 26px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.icon-btn:hover { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.icon-btn:disabled { color: var(--text-3); background: transparent; }
+
+.selected-mini {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.selected-mini-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.selected-mini-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.selected-mini-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+.selected-mini-empty { font-size: 11.5px; color: var(--text-2); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.btn .icon { width: 14px; height: 14px; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-primary:active { background: var(--accent-pressed); border-color: var(--accent-pressed); }
+.btn-secondary { background: var(--surface-2); border-color: var(--border-control); color: var(--text); }
+.btn-secondary:hover { background: var(--surface-3); border-color: var(--text-3); }
+.btn-ghost { color: var(--text-2); }
+.btn-ghost:hover { background: var(--surface-2); color: var(--text); }
+.btn-danger { color: var(--danger); border-color: #7E3A3D; background: transparent; }
+.btn-danger:hover { background: #1E1214; border-color: var(--danger); color: #FFB0B0; }
+.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #1A0A0A; }
+.btn-danger-solid:hover { background: #FF8B8B; border-color: #FF8B8B; }
+.btn-sm { height: 26px; padding: 0 7px; font-size: 11px; }
+.btn-block { width: 100%; }
+.btn:disabled { color: var(--text-3); background: var(--surface-1); border-color: var(--border); }
+.btn-primary:disabled { background: var(--surface-3); border-color: var(--border); color: var(--text-3); }
+
+.link {
+  border: 0;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.link:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+.workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---------- Top bar ---------- */
+
+.topbar {
+  flex: 0 0 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  background: var(--bg-topbar);
+  border-bottom: 1px solid var(--border);
+}
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.breadcrumb .sep { color: var(--border-strong); }
+.breadcrumb .current { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid rgba(201, 169, 110, 0.45);
+  border-radius: var(--radius-xs);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.preview-chip .dot { width: 5px; height: 5px; }
+.top-divider { width: 1px; height: 14px; background: var(--border); }
+.top-conn { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); white-space: nowrap; }
+
+.global-banner {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  padding: 7px 20px;
+  border-bottom: 1px solid #4B3A22;
+  background: #17120D;
+  color: var(--warn);
+  font-size: 11.5px;
+}
+.global-banner .banner-copy { flex: 1; min-width: 0; }
+body[data-connection="offline"] .global-banner,
+body[data-connection="reconnecting"] .global-banner { display: flex; }
+body[data-connection="reconnecting"] .global-banner { border-bottom-color: #4B3A22; }
+
+/* ---------- Main and views ---------- */
+
+.main { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.view { padding: 24px 28px 40px; }
+.view[hidden] { display: none; }
+.view.is-active { animation: view-in var(--dur-slow) var(--ease); }
+.view-inner { max-width: var(--content-max); margin: 0 auto; }
+#view-applications .view-inner,
+#view-diagnostics .view-inner { max-width: 1680px; }
+#view-presence .view-inner,
+#view-settings .view-inner { max-width: 1460px; }
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+.view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+.view-head-copy { min-width: 0; }
+h1 {
+  font: 600 20px/1.2 var(--font-display);
+  letter-spacing: -0.012em;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+h1:focus { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 2px; }
+.view-sub { max-width: 72ch; font-size: 12.5px; color: var(--text-2); }
+.view-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+.view-footnote {
+  margin-top: 22px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-3);
+}
+.view-footnote .mono { color: var(--text-2); }
+
+/* ---------- Panels ---------- */
+
+.panel {
+  min-width: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.panel-head {
+  min-height: 42px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.panel-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.panel-meta { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+.panel-body { padding: 16px; }
+.panel-foot {
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+.panel-note { font-size: 10.5px; color: var(--text-2); }
+.panel-hint { margin-top: 10px; font-size: 10.5px; color: var(--text-3); }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--text-2);
+  font: 500 10px/1 var(--font-mono);
+  white-space: nowrap;
+}
+.badge-accent { color: var(--accent); border-color: rgba(201, 169, 110, 0.45); }
+.badge-ok { color: var(--ok); border-color: rgba(76, 195, 138, 0.38); }
+.badge-warn { color: var(--warn); border-color: rgba(224, 164, 88, 0.40); }
+.badge-danger { color: var(--danger); border-color: rgba(240, 113, 113, 0.40); }
+
+.cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--text-2);
+  font: 500 10px/1 var(--font-mono);
+}
+.cap.l1 { color: var(--text-3); }
+.cap.l2 { color: var(--text-2); }
+.cap.l3 { color: var(--text); }
+
+/* ---------- Status rail ---------- */
+
+.status-rail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.rail-cell {
+  min-width: 0;
+  padding: 12px 15px;
+  border-left: 1px solid var(--border);
+}
+.rail-cell:first-child { border-left: 0; }
+.rail-label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.085em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.rail-value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 5px 0 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-meta {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-meta .mono { color: var(--text-2); }
+
+/* ---------- Overview ---------- */
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 0.7fr);
+  grid-template-areas:
+    "presence side"
+    "current side"
+    "lower side";
+  gap: 16px;
+  align-items: start;
+}
+.area-presence { grid-area: presence; }
+.area-current { grid-area: current; }
+.area-side { grid-area: side; display: flex; flex-direction: column; gap: 16px; }
+.overview-lower {
+  grid-area: lower;
+  align-self: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.65fr);
+  gap: 16px;
+  align-items: start;
+}
+.overview-lower > .panel { align-self: start; }
+
+.presence-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(210px, 0.82fr);
+  gap: 22px;
+  align-items: center;
+  padding: 20px 16px;
+}
+
+.activity-card {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+.activity-card.no-art { grid-template-columns: minmax(0, 1fr); }
+.activity-art {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.activity-art .icon { width: 30px; height: 30px; }
+.art-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  font: 500 9.5px/1 var(--font-mono);
+  color: var(--text-2);
+}
+.art-badge .dot { width: 6px; height: 6px; }
+.activity-body { min-width: 0; padding-top: 1px; }
+.activity-app {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+}
+.activity-app .badge { font-size: 9px; height: 16px; }
+.activity-details {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-state {
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-timer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font: 400 10.5px/1.2 var(--font-mono);
+  color: var(--text-3);
+}
+.activity-timer .icon { width: 12px; height: 12px; }
+.activity-chip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface-1);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.activity-card.is-offline { border-color: #5A3A3C; }
+.activity-card.is-paused { border-color: #5A4A31; }
+.activity-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+.activity-empty strong { display: block; margin-bottom: 3px; color: var(--text-2); font-weight: 550; }
+
+.facts { display: flex; flex-direction: column; gap: 8px; }
+.facts-row { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.facts dt { font-size: 10.5px; color: var(--text-3); }
+.facts dd { min-width: 0; margin: 0; color: var(--text); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts dd .mono { color: var(--text-2); }
+.stage-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 14px; }
+
+.current-app { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; }
+.current-app-copy { flex: 1; min-width: 0; }
+.current-app-name { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; }
+.current-app-meta { margin-top: 1px; font-size: 10.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.kv { display: flex; flex-direction: column; }
+.kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+}
+.kv dt { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.kv dd { min-width: 0; margin: 0; font-size: 11.5px; color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv dd .mono { color: var(--text-2); }
+
+.app-glyph {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.app-glyph .icon { width: 15px; height: 15px; }
+.app-glyph.lg { width: 36px; height: 36px; }
+.app-glyph.lg .icon { width: 18px; height: 18px; }
+.app-glyph.sm { width: 24px; height: 24px; }
+.app-glyph.sm .icon { width: 13px; height: 13px; }
+.app-glyph.accent { border-color: rgba(201, 169, 110, 0.45); color: var(--accent); }
+
+.detected-list { display: flex; flex-direction: column; }
+.detected-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.detected-row:first-child { border-top: 0; }
+.detected-name { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 550; }
+.detected-meta { margin-top: 1px; font-size: 10px; color: var(--text-3); }
+.detected-status { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-3); white-space: nowrap; }
+.detected-status.is-active { color: var(--ok); }
+.detected-status.is-idle { color: var(--text-3); }
+
+.overview-lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.65fr);
+  gap: 16px;
+}
+.pipeline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 14px 16px;
+}
+.pipeline-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 12px;
+}
+.pipeline-step + .pipeline-step { padding-left: 14px; border-left: 1px solid var(--border); }
+.step-num {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  font: 500 9.5px/1 var(--font-mono);
+  color: var(--text-3);
+  background: var(--surface-2);
+}
+.pipeline-step.is-done .step-num { color: var(--accent); border-color: rgba(201, 169, 110, 0.45); background: var(--accent-soft); }
+.pipeline-step.is-live .step-num { color: var(--ok); border-color: rgba(76, 195, 138, 0.45); background: rgba(76, 195, 138, 0.08); }
+.pipeline-step.is-warn .step-num { color: var(--warn); border-color: rgba(224, 164, 88, 0.45); background: rgba(224, 164, 88, 0.08); }
+.step-copy { min-width: 0; }
+.step-title { font-size: 11.5px; font-weight: 550; color: var(--text); }
+.step-meta { margin-top: 2px; font-size: 10px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.filter-list { display: flex; flex-direction: column; }
+.filter-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
+.filter-row:first-child { border-top: 0; }
+.filter-mark { width: 14px; height: 14px; flex: none; margin-top: 1px; color: var(--text-2); }
+.filter-mark.off { color: var(--text-3); }
+.filter-copy { min-width: 0; }
+.filter-name { display: block; font-size: 11px; color: var(--text); }
+.filter-detail { display: block; margin-top: 1px; font-size: 10px; color: var(--text-3); }
+.filter-foot { margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--border); font-size: 10px; color: var(--text-3); }
+
+/* ---------- Applications ---------- */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.search {
+  position: relative;
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+.search .icon {
+  position: absolute;
+  left: 9px;
+  top: 8px;
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.input, .select, .textarea {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  background: var(--bg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+}
+.input::placeholder, .textarea::placeholder { color: var(--text-3); }
+.input:hover, .select:hover, .textarea:hover { border-color: var(--text-3); }
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible { border-color: var(--focus); outline-offset: 1px; }
+.input[aria-invalid="true"], .select[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); }
+.search .input { padding-left: 30px; }
+.textarea { height: 58px; padding: 6px 8px; resize: vertical; line-height: 1.4; }
+
+.select-wrap { position: relative; display: inline-flex; width: auto; }
+.select-wrap .icon { position: absolute; right: 8px; top: 8px; width: 13px; height: 13px; color: var(--text-3); pointer-events: none; }
+.select-wrap .select { appearance: none; padding-right: 27px; }
+.select-sm { height: 26px; font-size: 11px; }
+.select-sm + .icon, .select-wrap .select-sm ~ .icon { top: 6px; }
+.select-wrap.full { width: 100%; }
+.select-wrap.full .select { width: 100%; }
+
+.seg {
+  display: inline-flex;
+  height: 30px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.seg button {
+  height: 100%;
+  padding: 0 9px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.seg button:first-child { border-left: 0; }
+.seg button:hover { background: var(--surface-2); color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
+.seg button:focus-visible { outline-offset: -2px; }
+
+.toolbar-spacer { flex: 1; }
+.scan-note { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+
+.app-table-head,
+.app-row {
+  display: grid;
+  grid-template-columns: 28px minmax(220px, 360px) minmax(0, 1fr) 54px 116px 58px 84px 88px 34px 66px;
+  gap: 10px;
+  align-items: center;
+}
+.app-table-head {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.app-table-head .head-priority,
+.app-table-head .head-profile,
+.app-table-head .head-enabled,
+.app-table-head .head-pin { text-align: center; }
+.app-context { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-adapter, .app-last { font-size: 10.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta-last { display: none; }
+
+.app-list { display: flex; flex-direction: column; }
+.app-row {
+  position: relative;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  min-height: 48px;
+  transition: background var(--dur-fast) var(--ease);
+}
+.app-row:hover { background: var(--surface-hover); }
+.app-row:last-child { border-bottom: 0; }
+.app-row.is-pinned { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent); }
+.app-row.is-pinned:hover { background: var(--surface-3); }
+.app-row.is-disabled .app-line-name { color: var(--text-2); }
+.app-row.is-disabled .app-meta { color: var(--text-3); }
+.app-name-cell { min-width: 0; }
+.app-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.app-line-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.app-line .badge { height: 16px; font-size: 9px; }
+.app-meta {
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-meta .mono { color: var(--text-3); }
+.priority-wrap .select { width: 58px; padding-left: 7px; }
+.profile-btn { width: 88px; }
+.profile-btn .label { overflow: hidden; text-overflow: ellipsis; }
+.pin-btn { width: 66px; }
+.pin-btn.is-pinned { color: var(--accent); border-color: rgba(201, 169, 110, 0.35); background: var(--accent-soft); }
+
+.switch {
+  position: relative;
+  width: 34px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 18px;
+  border: 1px solid var(--border-control);
+  border-radius: 9px;
+  background: var(--surface-3);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: transform var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.switch[aria-checked="true"]::before { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--accent-ink); }
+.switch:disabled::before { border-color: var(--border); background: var(--surface-1); }
+.switch:disabled::after { background: var(--text-3); }
+
+.row-disabled-text { font-size: 10px; color: var(--text-3); }
+
+.cap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-3);
+}
+.cap-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.cap-legend .cap { height: 16px; min-width: 22px; font-size: 9px; }
+
+.empty-state {
+  padding: 42px 20px;
+  text-align: center;
+}
+.empty-state .icon { width: 24px; height: 24px; margin: 0 auto 10px; color: var(--text-3); }
+.empty-state h3 { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 3px; }
+.empty-state p { font-size: 11.5px; color: var(--text-3); max-width: 46ch; margin: 0 auto 12px; }
+
+/* ---------- Presence editor ---------- */
+
+.presence-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 430px;
+  gap: 16px;
+  align-items: start;
+  max-width: 1420px;
+}
+.form-section { padding: 15px 16px; border-bottom: 1px solid var(--border); }
+.form-section:last-child { border-bottom: 0; }
+.form-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.form-section-title { font-size: 10.5px; font-weight: 600; letter-spacing: 0.085em; text-transform: uppercase; color: var(--text-2); }
+.form-section-note { font-size: 10px; color: var(--text-3); }
+
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-grid .span-2 { grid-column: 1 / -1; }
+.field { min-width: 0; }
+.field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px; font-size: 11px; font-weight: 550; color: var(--text-2); }
+.field-label .count { font: 400 10px/1 var(--font-mono); color: var(--text-3); }
+.field-hint { margin-top: 4px; font-size: 10px; color: var(--text-3); }
+.field-error { display: none; margin-top: 4px; font-size: 10.5px; color: var(--danger); }
+.field.has-error .field-error { display: block; }
+.field.has-error .field-label { color: var(--text); }
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+.note .icon { width: 14px; height: 14px; margin-top: 1px; color: var(--accent); }
+.note strong { color: var(--text); font-weight: 600; }
+
+.editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.editor-foot-note { font-size: 10px; color: var(--text-3); }
+.editor-actions { display: flex; align-items: center; gap: 7px; }
+
+.preview-pane { position: sticky; top: 16px; min-width: 0; }
+.preview-stage { padding: 16px; }
+.preview-stage .activity-card { max-width: none; }
+.preview-caption { margin-top: 9px; font-size: 10px; color: var(--text-3); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preview-caption .mono { color: var(--text-3); }
+.preview-validation {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0 16px 12px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.preview-validation .icon { width: 14px; height: 14px; margin-top: 1px; color: var(--accent); }
+.preview-validation.has-errors { border-color: #5D3336; background: #1B1113; color: #F7B3B3; }
+.preview-validation.has-errors .icon { color: var(--danger); }
+.preview-validation.is-offline { border-color: #4B3A22; background: #17120D; color: var(--warn); }
+.preview-validation.is-offline .icon { color: var(--warn); }
+.preview-validation strong { color: var(--text); }
+.preview-actions { display: flex; gap: 7px; padding: 0 16px 14px; }
+.preview-actions .btn-primary { flex: 1; }
+.payload { border-top: 1px solid var(--border); }
+.payload summary {
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 10.5px;
+  color: var(--text-2);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.payload summary::marker { color: var(--text-3); }
+.payload summary:hover { color: var(--text); background: var(--surface-2); }
+.payload pre {
+  margin: 0;
+  padding: 10px 16px 14px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  font: 400 10.5px/1.55 var(--font-mono);
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.privacy-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.privacy-result { font-size: 10.5px; color: var(--text-3); }
+.privacy-result.is-warn { color: var(--warn); }
+
+/* ---------- Settings ---------- */
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  max-width: 1420px;
+}
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.setting-row:first-child { border-top: 0; }
+.setting-label { font-size: 12px; font-weight: 550; color: var(--text); }
+.setting-desc { max-width: 54ch; margin-top: 2px; font-size: 10.5px; color: var(--text-3); }
+.setting-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.setting-control .select-wrap { width: 176px; }
+.setting-control .input { width: 84px; text-align: right; }
+.setting-control .unit { font-size: 10.5px; color: var(--text-3); }
+.setting-row.stacked { grid-template-columns: 1fr; gap: 8px; }
+.setting-row.stacked .setting-control { justify-content: flex-start; }
+.inline-status { font-size: 10.5px; color: var(--text-3); }
+.inline-status .dot { display: inline-block; vertical-align: 0; margin-right: 4px; }
+.save-state { font-size: 10.5px; color: var(--text-3); min-width: 86px; text-align: right; }
+.save-state.is-saved { color: var(--text-2); }
+
+.guidance { padding: 14px 16px; }
+.guidance p { font-size: 11px; color: var(--text-2); }
+.guidance ol { margin: 10px 0 0; padding-left: 17px; list-style: decimal; display: flex; flex-direction: column; gap: 6px; }
+.guidance li { font-size: 11px; color: var(--text-2); padding-left: 2px; }
+.guidance li::marker { color: var(--text-3); font-family: var(--font-mono); font-size: 10px; }
+.guidance-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.danger-zone { grid-column: 1 / -1; }
+.danger-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 16px; flex-wrap: wrap; }
+
+/* ---------- Diagnostics ---------- */
+
+.diag-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.health-cell { padding: 12px 16px; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+.health-cell:nth-child(1), .health-cell:nth-child(2) { border-top: 0; }
+.health-cell:nth-child(odd) { border-left: 0; }
+.health-label { display: block; font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
+.health-value { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 12.5px; font-weight: 600; }
+.health-meta { margin-top: 2px; font-size: 10px; color: var(--text-3); }
+
+.adapter-list { display: flex; flex-direction: column; }
+.adapter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+}
+.adapter-row:first-child { border-top: 0; }
+.adapter-name { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 550; }
+.adapter-detail { margin-top: 1px; font-size: 10px; color: var(--text-3); }
+.adapter-state { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text-2); white-space: nowrap; }
+
+.logs-panel { margin-bottom: 16px; }
+.log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.log-toolbar .select-wrap { width: 120px; }
+.log-toolbar .select { width: 100%; }
+.log-state { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-3); }
+.log-list { max-height: 322px; overflow: auto; }
+.log-row {
+  display: grid;
+  grid-template-columns: 66px 48px 82px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+  font: 400 10.5px/1.5 var(--font-mono);
+}
+.log-row:last-child { border-bottom: 0; }
+.log-row:hover { background: var(--surface-hover); }
+.log-time { color: var(--text-3); }
+.log-level { font-size: 9px; font-weight: 600; letter-spacing: 0.05em; }
+.log-level.info { color: var(--text-3); }
+.log-level.warn { color: var(--warn); }
+.log-level.error { color: var(--danger); }
+.log-source { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-message { color: var(--text-2); overflow-wrap: anywhere; }
+.log-message .key { color: var(--text); }
+.log-message .redacted { color: var(--text-3); border-bottom: 1px dotted var(--border-strong); }
+.log-empty { padding: 24px 16px; text-align: center; font-size: 11.5px; color: var(--text-3); }
+.log-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 10px; color: var(--text-3); }
+
+.trouble-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.trouble { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.trouble summary {
+  padding: 11px 14px;
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trouble summary::-webkit-details-marker { display: none; }
+.trouble summary::after { content: "+"; color: var(--text-3); font-family: var(--font-mono); }
+.trouble[open] summary::after { content: "−"; }
+.trouble summary:hover { color: var(--accent); }
+.trouble-body { padding: 0 14px 12px; }
+.trouble-body p, .trouble-body li { font-size: 11px; color: var(--text-2); }
+.trouble-body ol { display: flex; flex-direction: column; gap: 5px; padding-left: 15px; list-style: decimal; }
+.trouble-body li::marker { color: var(--text-3); font-family: var(--font-mono); font-size: 10px; }
+
+/* ---------- Toasts ---------- */
+
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  width: min(356px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 24px;
+  gap: 8px;
+  align-items: start;
+  padding: 10px 9px 10px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-popover);
+  animation: toast-in var(--dur-slow) var(--ease);
+}
+.toast .toast-icon { width: 15px; height: 15px; margin-top: 1px; color: var(--accent); }
+.toast.success { border-left-color: var(--ok); }
+.toast.success .toast-icon { color: var(--ok); }
+.toast.warn { border-left-color: var(--warn); }
+.toast.warn .toast-icon { color: var(--warn); }
+.toast.danger { border-left-color: var(--danger); }
+.toast.danger .toast-icon { color: var(--danger); }
+.toast-message { font-size: 11.5px; color: var(--text); line-height: 1.4; padding-top: 1px; }
+.toast-close {
+  width: 24px; height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+}
+.toast-close:hover { background: var(--surface-3); color: var(--text); }
+.toast.is-leaving { opacity: 0; transform: translateY(3px); transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- Dialogs ---------- */
+
+dialog {
+  width: min(448px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  overflow: auto;
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.64); }
+.dialog-head { padding: 17px 18px 8px; }
+.dialog-title { font: 600 15px/1.3 var(--font-display); letter-spacing: -0.008em; }
+.dialog-desc { margin-top: 6px; font-size: 11.5px; color: var(--text-2); }
+.dialog-body { padding: 4px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.dialog-actions .btn { min-width: 74px; }
+.dialog-note { font-size: 10px; color: var(--text-3); padding: 0 18px 12px; }
+
+/* ---------- Responsive ---------- */
+
+@media (min-width: 2100px) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.75fr) minmax(340px, 0.75fr);
+    grid-template-areas:
+      "presence current side"
+      "lower lower side";
+  }
+}
+
+@media (max-width: 1500px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .danger-zone { grid-column: auto; }
+}
+
+@media (max-width: 1280px) {
+  .presence-layout { grid-template-columns: 1fr; }
+  .preview-pane { position: static; }
+  .diag-top { grid-template-columns: 1fr; }
+  .trouble-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 1400px) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "presence" "side" "current" "lower";
+  }
+  .overview-lower { grid-template-columns: minmax(0, 1fr); }
+  .status-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rail-cell:nth-child(3) { border-left: 0; border-top: 1px solid var(--border); }
+  .rail-cell:nth-child(4) { border-top: 1px solid var(--border); }
+  .presence-stage { grid-template-columns: minmax(0, 460px) minmax(210px, 1fr); gap: 16px; }
+  .area-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .pipeline-step:nth-child(3) { border-left: 0; padding-left: 0; }
+  .pipeline-step:nth-child(3), .pipeline-step:nth-child(4) { padding-top: 10px; border-top: 1px solid var(--border); }
+}
+
+@media (max-width: 1280px) {
+  .app-table-head, .app-row { grid-template-columns: 28px minmax(0, 1fr) 54px 58px 88px 34px 66px; }
+  .app-table-head .col-context, .app-row .col-context,
+  .app-table-head .col-adapter, .app-row .col-adapter,
+  .app-table-head .col-last, .app-row .col-last { display: none; }
+  .meta-last { display: inline; }
+}
+
+@media (max-width: 1120px) {
+  :root { --sidebar: 208px; --sidebar-pad: 10px; }
+  .view { padding: 20px 20px 34px; }
+  .topbar { padding: 0 16px; }
+  .brand { padding-left: 6px; padding-right: 4px; }
+  .nav-label { padding-left: 6px; }
+  .tab { padding-left: 7px; padding-right: 6px; }
+  .selected-mini { padding: 7px; }
+  .log-row { grid-template-columns: 60px 44px 72px minmax(0, 1fr); gap: 8px; padding-left: 16px; padding-right: 16px; }
+}
+
+@media (max-width: 980px) {
+  .profile-btn .label { display: none; }
+  .profile-btn { width: 32px; }
+  .app-table-head, .app-row { grid-template-columns: 28px minmax(0, 1fr) 46px 52px 32px 32px 62px; }
+  .presence-stage { grid-template-columns: minmax(0, 1fr); }
+  .activity-card { max-width: none; }
+  .area-side { grid-template-columns: minmax(0, 1fr); }
+  .topbar-right { gap: 8px; }
+  .save-state { min-width: 0; }
+}
+
+@media (max-height: 720px) {
+  .selected-mini { display: none; }
+  .brand { padding-bottom: 12px; }
+  .sidebar-foot { gap: 8px; padding-top: 9px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .view.is-active { animation: none; }
+}
+
+@media (forced-colors: active) {
+  .panel, .status-rail, .activity-card, .seg, .btn, .input, .select, .textarea, dialog, .toast {
+    border-color: CanvasText;
+  }
+  .dot { forced-color-adjust: none; }
+  .tab[aria-selected="true"]::before { background: Highlight; }
+}
+</style>
+</head>
+<body data-connection="connected" data-paused="false">
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<svg aria-hidden="true" width="0" height="0" style="position:absolute;overflow:hidden">
+  <symbol id="i-mark" viewBox="0 0 32 32" fill="none">
+    <rect x="1.75" y="1.75" width="28.5" height="28.5" rx="6.5" fill="#0c0d10" stroke="#2b2e34" stroke-width="1.2"/>
+    <path d="M22.18 10.54A6.4 6.4 0 0 0 9.6 12.2C9.6 14.5 11.2 16.0 13.0 16.0" stroke="#e7e5e0" stroke-width="2.9" stroke-linecap="butt"/>
+    <path d="M9.82 21.46A6.4 6.4 0 0 0 22.4 19.8C22.4 17.5 20.8 16.0 19.0 16.0" stroke="#e7e5e0" stroke-width="2.9" stroke-linecap="butt"/>
+    <circle cx="16" cy="16" r="2.6" fill="#d8a05b"/>
+  </symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/>
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/>
+  </symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M8 4.5v15"/>
+  </symbol>
+  <symbol id="i-broadcast" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="2.2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>
+  </symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>
+  </symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 12h4l2.2-5 3.6 10 2.2-5H21"/>
+  </symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/>
+  </symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 4h6l-1 5 3.5 3v2H13v5l-1 1-1-1v-5H6.5v-2L10 9 9 4Z"/>
+  </symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.2 4.2L19 6.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3.5 21 20H3L12 3.5Z"/><path d="M12 9v4.5M12 17h.01"/>
+  </symbol>
+  <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>
+  </symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 11a8 8 0 1 0-2.3 6.1M20 4v7h-7"/>
+  </symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="8" width="11" height="11" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>
+  </symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/>
+  </symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 4l-3 16"/>
+  </symbol>
+  <symbol id="i-cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>
+  </symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20Z"/><path d="m13.5 8 3 3"/>
+  </symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.2l3.2 1.9"/>
+  </symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3.5 19 6v5.5c0 4.4-2.8 7.4-7 9-4.2-1.6-7-4.6-7-9V6l7-2.5Z"/><path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7h16M9 7V5h6v2M6.5 7l.8 12h9.4l.8-12M10 11v4M14 11v4"/>
+  </symbol>
+  <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0"/>
+  </symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.2 6.6M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.6-1.6"/>
+  </symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 12h8"/>
+  </symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar" aria-label="SIGNAL workspace">
+    <div class="brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg>
+      <div class="brand-copy">
+        <span class="brand-name">SIGNAL</span>
+        <span class="brand-sub">Presence utility</span>
+      </div>
+    </div>
+
+    <div class="nav-label" id="primary-nav-label">Workspace</div>
+    <div class="tabs" role="tablist" aria-orientation="vertical" aria-labelledby="primary-nav-label">
+      <button class="tab" type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="view-overview" tabindex="0" data-view="overview">
+        <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
+        <span class="tab-label">Overview</span>
+      </button>
+      <button class="tab" type="button" id="tab-applications" role="tab" aria-selected="false" aria-controls="view-applications" tabindex="-1" data-view="applications">
+        <svg class="icon" aria-hidden="true"><use href="#i-apps"></use></svg>
+        <span class="tab-label">Applications</span>
+        <span class="tab-count" id="nav-app-count">5</span>
+      </button>
+      <button class="tab" type="button" id="tab-presence" role="tab" aria-selected="false" aria-controls="view-presence" tabindex="-1" data-view="presence">
+        <svg class="icon" aria-hidden="true"><use href="#i-broadcast"></use></svg>
+        <span class="tab-label">Presence</span>
+      </button>
+      <button class="tab" type="button" id="tab-settings" role="tab" aria-selected="false" aria-controls="view-settings" tabindex="-1" data-view="settings">
+        <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
+        <span class="tab-label">Settings</span>
+      </button>
+      <button class="tab" type="button" id="tab-diagnostics" role="tab" aria-selected="false" aria-controls="view-diagnostics" tabindex="-1" data-view="diagnostics">
+        <svg class="icon" aria-hidden="true"><use href="#i-pulse"></use></svg>
+        <span class="tab-label">Diagnostics</span>
+      </button>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="side-conn">
+        <span class="dot ok" id="side-conn-dot" aria-hidden="true"></span>
+        <div class="side-conn-copy">
+          <span class="side-conn-title" id="side-conn-title">Discord connected</span>
+          <span class="side-conn-sub" id="side-conn-sub">Desktop client &middot; IPC</span>
+        </div>
+        <button class="icon-btn" type="button" data-action="reconnect" aria-label="Reconnect Discord" title="Reconnect Discord">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>
+        </button>
+      </div>
+
+      <div class="selected-mini" id="side-selected"></div>
+
+      <button class="btn btn-secondary btn-block" type="button" data-action="toggle-pause" id="side-pause">
+        <svg class="icon" aria-hidden="true"><use href="#i-pause"></use></svg>
+        <span data-pause-label>Pause presence</span>
+      </button>
+
+      <div class="side-version" style="display:flex;justify-content:space-between;gap:8px;font-size:9.5px;color:var(--text-3)">
+        <span>v0.1.0 &middot; preview</span>
+        <span class="mono">sample</span>
+      </div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="breadcrumb" aria-label="Breadcrumb">
+        <span>Workspace</span>
+        <span class="sep" aria-hidden="true">/</span>
+        <span class="current" id="breadcrumb-current">Overview</span>
+      </div>
+      <div class="topbar-right">
+        <span class="preview-chip"><span class="dot" aria-hidden="true"></span> Preview &mdash; sample data</span>
+        <span class="top-divider" aria-hidden="true"></span>
+        <span class="top-conn"><span class="dot ok" id="top-conn-dot" aria-hidden="true"></span><span id="top-conn-text">Discord connected</span></span>
+      </div>
+    </header>
+
+    <div class="global-banner" id="global-banner" role="status" aria-live="polite">
+      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-alert"></use></svg>
+      <span class="banner-copy" id="banner-text">Discord is offline. SIGNAL keeps your selection and resumes when the client returns.</span>
+      <button class="btn btn-secondary btn-sm" type="button" data-action="reconnect" id="banner-reconnect">Reconnect</button>
+    </div>
+
+    <main class="main" id="main" tabindex="-1">
+      <div class="sr-only" id="view-announcer" aria-live="polite" aria-atomic="true"></div>
+      <section class="view is-active" id="view-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1">
+        <div class="view-inner">
+          <div class="view-head">
+            <div class="view-head-copy">
+              <h1 tabindex="-1">Overview</h1>
+              <p class="view-sub">What Discord sees right now, and why.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-secondary" type="button" data-action="toggle-pause">
+                <svg class="icon" aria-hidden="true"><use href="#i-pause"></use></svg>
+                <span data-pause-label>Pause presence</span>
+              </button>
+              <button class="btn btn-primary" type="button" data-goto="presence">Edit presence</button>
+            </div>
+          </div>
+
+          <div class="status-rail" aria-label="Current status">
+            <div class="rail-cell">
+              <span class="rail-label">Discord</span>
+              <div class="rail-value"><span class="dot ok" id="rail-discord-dot" aria-hidden="true"></span><span id="rail-discord-value">Connected</span></div>
+              <span class="rail-meta" id="rail-discord-meta">Desktop client &middot; IPC v1</span>
+            </div>
+            <div class="rail-cell">
+              <span class="rail-label">Publishing</span>
+              <div class="rail-value"><span class="dot ok" id="rail-publish-dot" aria-hidden="true"></span><span id="rail-publish-value">Active</span></div>
+              <span class="rail-meta" id="rail-publish-meta">Last update 8s ago</span>
+            </div>
+            <div class="rail-cell">
+              <span class="rail-label">Selected activity</span>
+              <div class="rail-value" id="rail-selected-value">Codex</div>
+              <span class="rail-meta" id="rail-selected-meta">Pinned manually &middot; L3</span>
+            </div>
+            <div class="rail-cell">
+              <span class="rail-label">Session</span>
+              <div class="rail-value mono" id="rail-session">01:24:36</div>
+              <span class="rail-meta" id="rail-session-meta">Started 11:28 &middot; this app</span>
+            </div>
+          </div>
+
+          <div class="overview-grid">
+            <section class="panel area-presence" aria-labelledby="overview-presence-title">
+              <div class="panel-head">
+                <h2 class="panel-title" id="overview-presence-title">Presence preview</h2>
+                <span class="panel-note" id="presence-note">Publishing to Discord</span>
+              </div>
+              <div class="presence-stage">
+                <div id="overview-card"></div>
+                <div>
+                  <dl class="facts" id="overview-facts"></dl>
+                  <div class="stage-actions">
+                    <button class="btn btn-ghost btn-sm" type="button" data-goto="presence">Edit presence</button>
+                    <button class="btn btn-ghost btn-sm" type="button" data-goto="applications">Change activity</button>
+                  </div>
+                </div>
+              </div>
+              <div class="panel-foot">
+                <span>Preview of the activity block Discord renders. Not Discord UI.</span>
+                <span class="mono" id="payload-foot">app 1284&hellip;5217</span>
+              </div>
+            </section>
+
+            <section class="panel area-current" aria-labelledby="overview-current-title">
+              <div class="panel-head">
+                <h2 class="panel-title" id="overview-current-title">Current activity</h2>
+                <button class="link" type="button" data-goto="applications">Manage</button>
+              </div>
+              <div class="panel-body" id="overview-current"></div>
+            </section>
+
+            <div class="area-side">
+              <section class="panel" aria-labelledby="overview-detected-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="overview-detected-title">Detected now</h2>
+                  <span class="panel-meta" id="overview-detected-count">5 apps</span>
+                </div>
+                <div class="panel-body" style="padding-top:6px;padding-bottom:6px" id="overview-detected"></div>
+                <div class="panel-foot">
+                  <span>Process scan &middot; 2s</span>
+                  <button class="link" type="button" data-goto="applications">All applications</button>
+                </div>
+              </section>
+
+              <section class="panel" aria-labelledby="overview-policy-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="overview-policy-title">Selection policy</h2>
+                  <button class="link" type="button" data-goto="settings">Edit</button>
+                </div>
+                <div class="panel-body" style="padding-top:7px;padding-bottom:10px">
+                  <dl class="kv" id="overview-policy"></dl>
+                  <p class="panel-hint" id="policy-hint">A manual pin overrides automatic selection until that app closes or you unpin it.</p>
+                </div>
+              </section>
+            </div>
+
+            <div class="overview-lower">
+              <section class="panel" aria-labelledby="pipeline-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="pipeline-title">Publishing path</h2>
+                  <span class="panel-meta" id="pipeline-meta">Last update 8s ago</span>
+                </div>
+                <ol class="pipeline" id="pipeline"></ol>
+              </section>
+
+              <section class="panel" aria-labelledby="privacy-filters-title">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="privacy-filters-title">Privacy filters</h2>
+                  <span class="panel-meta">Before send</span>
+                </div>
+                <div class="panel-body" style="padding-top:8px;padding-bottom:8px" id="privacy-filters"></div>
+              </section>
+            </div>
+          </div>
+
+          <p class="view-footnote">Static design preview &middot; <span class="mono">sample data</span> &middot; all values are illustrative. SIGNAL is not connected to Discord in this file.</p>
+        </div>
+      </section>
+
+      <section class="view" id="view-applications" role="tabpanel" aria-labelledby="tab-applications" tabindex="-1" hidden>
+        <div class="view-inner">
+          <div class="view-head">
+            <div class="view-head-copy">
+              <h1 tabindex="-1">Applications</h1>
+              <p class="view-sub">Detected processes and what SIGNAL may publish. Capability levels reflect verified metadata only.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-secondary" type="button" data-action="refresh-scan">
+                <svg class="icon" aria-hidden="true"><use href="#i-scan"></use></svg>
+                Refresh detection
+              </button>
+            </div>
+          </div>
+
+          <section class="panel" aria-labelledby="apps-list-title">
+            <div class="panel-head">
+              <h2 class="panel-title" id="apps-list-title">Application registry</h2>
+              <span class="panel-meta" id="app-scan-note">Last scan 12s ago</span>
+            </div>
+            <div class="toolbar">
+              <div class="search">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <label class="sr-only" for="app-search">Search applications</label>
+                <input class="input" type="search" id="app-search" placeholder="Search name or process" autocomplete="off">
+              </div>
+              <div class="seg" role="group" aria-label="Filter by enabled state">
+                <button type="button" data-filter="all" aria-pressed="true">All <span id="filter-count-all">5</span></button>
+                <button type="button" data-filter="enabled" aria-pressed="false">Enabled <span id="filter-count-enabled">4</span></button>
+                <button type="button" data-filter="disabled" aria-pressed="false">Disabled <span id="filter-count-disabled">1</span></button>
+              </div>
+              <span class="toolbar-spacer"></span>
+              <span class="scan-note" id="app-count-label" aria-live="polite">Showing 5 of 5</span>
+            </div>
+            <div class="app-table-head" aria-hidden="true">
+              <span></span><span>Application</span><span class="col-context">Context</span><span>Level</span><span class="col-adapter">Adapter</span><span class="head-priority">Priority</span><span class="col-last">Last active</span><span class="head-profile">Profile</span><span class="head-enabled">On</span><span class="head-pin">Pin</span>
+            </div>
+            <ul class="app-list" id="app-list" aria-labelledby="apps-list-title" aria-describedby="apps-list-help"></ul>
+            <p class="sr-only" id="apps-list-help">Each row has a priority selector, a profile button, an enable switch, and a pin button. Pinning an application makes it the current SIGNAL activity.</p>
+            <div class="cap-legend" aria-label="Capability level legend">
+              <span><span class="cap l1">L1</span> App only</span>
+              <span><span class="cap l2">L2</span> Workspace context</span>
+              <span><span class="cap l3">L3</span> Session details</span>
+              <span>Metadata is only used when the adapter verifies it.</span>
+            </div>
+          </section>
+
+          <p class="view-footnote">Static design preview &middot; <span class="mono">sample data</span> &middot; search, filters, toggles, priority, profiles, and pinning are interactive.</p>
+        </div>
+      </section>
+
+      <section class="view" id="view-presence" role="tabpanel" aria-labelledby="tab-presence" tabindex="-1" hidden>
+        <div class="view-inner">
+          <div class="view-head">
+            <div class="view-head-copy">
+              <h1 tabindex="-1">Presence</h1>
+              <p class="view-sub">Edit the text and artwork Discord receives. Keep it specific, and keep private paths out.</p>
+            </div>
+            <div class="view-actions">
+              <span class="save-state" id="presence-dirty">Matches applied payload</span>
+            </div>
+          </div>
+
+          <div class="presence-layout">
+            <form class="panel" id="presence-form" novalidate aria-labelledby="presence-form-title">
+              <div class="panel-head">
+                <h2 class="panel-title" id="presence-form-title">Activity details</h2>
+                <span class="panel-meta" id="presence-profile-name">Codex profile</span>
+              </div>
+
+              <div class="form-section">
+                <div class="form-grid">
+                  <div class="field span-2" data-field="name">
+                    <label class="field-label" for="pres-name"><span>Display name</span><span class="count" id="pres-name-count">5/64</span></label>
+                    <input class="input" id="pres-name" type="text" maxlength="64" autocomplete="off" required aria-required="true" aria-describedby="pres-name-hint pres-name-error">
+                    <p class="field-hint" id="pres-name-hint">The local profile label. Discord shows the name registered to the mapped application.</p>
+                    <p class="field-error" id="pres-name-error"></p>
+                  </div>
+                  <div class="field span-2" data-field="details">
+                    <label class="field-label" for="pres-details"><span>Details</span><span class="count" id="pres-details-count">0/128</span></label>
+                    <input class="input" id="pres-details" type="text" maxlength="128" autocomplete="off" aria-describedby="pres-details-hint pres-details-error">
+                    <p class="field-hint" id="pres-details-hint">The first activity line. Name the task, not the file path.</p>
+                    <p class="field-error" id="pres-details-error"></p>
+                  </div>
+                  <div class="field span-2" data-field="state">
+                    <label class="field-label" for="pres-state"><span>State</span><span class="count" id="pres-state-count">0/128</span></label>
+                    <input class="input" id="pres-state" type="text" maxlength="128" autocomplete="off" aria-describedby="pres-state-hint pres-state-error">
+                    <p class="field-hint" id="pres-state-hint">The second activity line. Prefer a redacted workspace label.</p>
+                    <p class="field-error" id="pres-state-error"></p>
+                  </div>
+                  <div class="field span-2">
+                    <div class="note">
+                      <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+                      <span><strong>Privacy check.</strong> Window titles, absolute paths, and workspace names are filtered before publishing. Review anything you type here.</span>
+                    </div>
+                    <div class="privacy-check">
+                      <button class="btn btn-ghost btn-sm" type="button" id="privacy-check-btn">Check text for sensitive strings</button>
+                      <span class="privacy-result" id="privacy-result" aria-live="polite"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <div class="form-section-head">
+                  <h3 class="form-section-title">Discord identity</h3>
+                  <span class="form-section-note">From your own Developer Portal application</span>
+                </div>
+                <div class="form-grid">
+                  <div class="field span-2" data-field="appId">
+                    <label class="field-label" for="pres-appid"><span>Application ID mapping</span></label>
+                    <div class="select-wrap full">
+                      <select class="select" id="pres-appid" aria-describedby="pres-appid-hint pres-appid-error"></select>
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                    <p class="field-hint" id="pres-appid-hint">SIGNAL never uses another application's ID without permission. This sample uses reserved placeholder IDs.</p>
+                    <p class="field-error" id="pres-appid-error"></p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <div class="form-section-head">
+                  <h3 class="form-section-title">Artwork</h3>
+                  <span class="form-section-note">Asset keys from the mapped application</span>
+                </div>
+                <div class="form-grid">
+                  <div class="field" data-field="largeAlt">
+                    <label class="field-label" for="pres-large"><span>Large image</span></label>
+                    <div class="select-wrap full">
+                      <select class="select" id="pres-large"></select>
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                    <label class="field-label" style="margin-top:9px" for="pres-large-alt"><span>Large image alt text</span></label>
+                    <input class="input" id="pres-large-alt" type="text" maxlength="128" autocomplete="off" aria-describedby="pres-large-alt-error">
+                    <p class="field-error" id="pres-large-alt-error"></p>
+                  </div>
+                  <div class="field" data-field="smallAlt">
+                    <label class="field-label" for="pres-small"><span>Small badge</span></label>
+                    <div class="select-wrap full">
+                      <select class="select" id="pres-small"></select>
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                    <label class="field-label" style="margin-top:9px" for="pres-small-alt"><span>Small image alt text</span></label>
+                    <input class="input" id="pres-small-alt" type="text" maxlength="128" autocomplete="off" aria-describedby="pres-small-alt-error">
+                    <p class="field-error" id="pres-small-alt-error"></p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <div class="form-section-head">
+                  <h3 class="form-section-title">Session timer</h3>
+                  <span class="form-section-note" id="timer-note">Elapsed time starts when the activity is selected</span>
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label class="field-label" for="pres-timer-mode"><span>Timer mode</span></label>
+                    <div class="select-wrap full">
+                      <select class="select" id="pres-timer-mode">
+                        <option value="elapsed">Elapsed</option>
+                        <option value="remaining">Remaining</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                  </div>
+                  <div class="field" data-field="remaining">
+                    <label class="field-label" for="pres-timer-minutes"><span>Remaining (minutes)</span></label>
+                    <input class="input" id="pres-timer-minutes" type="number" min="1" max="720" step="1" aria-describedby="pres-timer-minutes-error">
+                    <p class="field-error" id="pres-timer-minutes-error"></p>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+                  <button class="btn btn-ghost btn-sm" type="button" id="pres-timer-reset">
+                    <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                    Reset timer
+                  </button>
+                  <span class="field-hint" style="margin-top:0">Reset only affects the local session display.</span>
+                </div>
+              </div>
+
+              <div class="editor-foot">
+                <span class="editor-foot-note" id="last-applied">No changes applied in this preview.</span>
+                <div class="editor-actions">
+                  <button class="btn btn-ghost" type="button" id="reset-presence">Reset to detected</button>
+                  <button class="btn btn-primary" type="submit" id="apply-presence">Apply presence</button>
+                </div>
+              </div>
+            </form>
+
+            <aside class="preview-pane" aria-labelledby="preview-pane-title">
+              <section class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title" id="preview-pane-title">Discord activity preview</h2>
+                  <span class="badge">sample</span>
+                </div>
+                <div class="preview-stage">
+                  <div id="presence-card"></div>
+                  <div class="preview-caption">
+                    <span>Activity block in Discord</span>
+                    <span class="mono" id="preview-appid">1284&hellip;5217</span>
+                  </div>
+                </div>
+                <div class="preview-validation" id="validation-summary" role="status" aria-live="polite">
+                  <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
+                  <span><strong>Payload valid.</strong> 6 fields ready to publish.</span>
+                </div>
+                <div class="preview-actions">
+                  <button class="btn btn-primary" type="button" id="preview-apply">Apply presence</button>
+                  <button class="btn btn-secondary" type="button" id="preview-reset">Reset</button>
+                </div>
+                <details class="payload">
+                  <summary><span>Validated payload</span><span class="mono">JSON</span></summary>
+                  <pre id="payload-json" aria-label="Sample Rich Presence payload"></pre>
+                </details>
+                <div class="panel-foot">
+                  <span>No data leaves this file</span>
+                  <span class="mono">preview</span>
+                </div>
+              </section>
+            </aside>
+          </div>
+
+          <p class="view-footnote">Static design preview &middot; <span class="mono">sample data</span> &middot; the preview validates locally and never contacts Discord.</p>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="-1" hidden>
+        <div class="view-inner">
+          <div class="view-head">
+            <div class="view-head-copy">
+              <h1 tabindex="-1">Settings</h1>
+              <p class="view-sub">Selection, privacy, connection, and lifecycle. Changes save immediately.</p>
+            </div>
+            <div class="view-actions">
+              <span class="save-state" id="settings-save" aria-live="polite">All changes saved</span>
+            </div>
+          </div>
+
+          <div class="settings-layout">
+            <section class="panel" aria-labelledby="settings-selection">
+              <div class="panel-head"><h2 class="panel-title" id="settings-selection">Selection</h2></div>
+              <div class="setting-row">
+                <div><div class="setting-label">Selection mode</div><div class="setting-desc">How SIGNAL chooses when more than one enabled app is running.</div></div>
+                <div class="setting-control">
+                  <div class="select-wrap">
+                    <select class="select" data-setting="mode" aria-label="Selection mode">
+                      <option value="recent">Most recent active</option>
+                      <option value="priority">Highest priority</option>
+                      <option value="manual">Manual pin only</option>
+                    </select>
+                    <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Manual pin</div><div class="setting-desc">Allow a pinned app to override automatic selection until it closes or you unpin it.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="allowPin" aria-label="Allow manual pin"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Idle timeout</div><div class="setting-desc">Stop publishing after this much input inactivity.</div></div>
+                <div class="setting-control"><input class="input" type="number" min="1" max="240" step="1" value="15" data-setting="idle" aria-label="Idle timeout in minutes"><span class="unit">min</span></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Lock screen counts as idle</div><div class="setting-desc">Useful when the workstation is locked but SIGNAL keeps running.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="lockIdle" aria-label="Treat lock screen as idle"></button></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="settings-idle">
+              <div class="panel-head"><h2 class="panel-title" id="settings-idle">Idle and fullscreen</h2></div>
+              <div class="setting-row">
+                <div><div class="setting-label">Pause for fullscreen apps</div><div class="setting-desc">Avoid publishing while a game or fullscreen video is active.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="false" data-setting="fullscreenPause" aria-label="Pause for fullscreen apps"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Clear presence on idle</div><div class="setting-desc">Remove the activity instead of showing an idle state.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="clearOnIdle" aria-label="Clear presence on idle"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Idle grace period</div><div class="setting-desc">Wait before clearing after the idle timeout is reached.</div></div>
+                <div class="setting-control"><input class="input" type="number" min="0" max="60" step="1" value="5" data-setting="idleGrace" aria-label="Idle grace period in minutes"><span class="unit">min</span></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="settings-privacy">
+              <div class="panel-head"><h2 class="panel-title" id="settings-privacy">Privacy</h2><span class="panel-meta">Recommended</span></div>
+              <div class="setting-row">
+                <div><div class="setting-label">Hide window titles</div><div class="setting-desc">Use the application name instead of the active document title.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="hideTitles" aria-label="Hide window titles"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Hide absolute paths</div><div class="setting-desc">Strip drive letters and user directories from activity text and logs.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="hidePaths" aria-label="Hide absolute paths"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Redact workspace names</div><div class="setting-desc">Replace project names with a generic workspace label.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="redactWorkspaces" aria-label="Redact workspace names"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Confirm before publishing</div><div class="setting-desc">Ask before applying a manually edited presence payload.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="false" data-setting="confirmPublish" aria-label="Confirm before publishing"></button></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="settings-connection">
+              <div class="panel-head"><h2 class="panel-title" id="settings-connection">Connection and startup</h2></div>
+              <div class="setting-row">
+                <div><div class="setting-label">Reconnect automatically</div><div class="setting-desc">Retry with bounded backoff when Discord restarts.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="autoReconnect" aria-label="Reconnect automatically"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Retry interval</div><div class="setting-desc">Initial delay between reconnection attempts. Backoff still applies.</div></div>
+                <div class="setting-control">
+                  <div class="select-wrap">
+                    <select class="select" data-setting="retry" aria-label="Retry interval">
+                      <option value="2s">2 seconds</option>
+                      <option value="5s">5 seconds</option>
+                      <option value="10s">10 seconds</option>
+                      <option value="30s">30 seconds</option>
+                    </select>
+                    <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Start with Windows</div><div class="setting-desc" id="startup-help">Off by default. When enabled, SIGNAL starts in the tray after you sign in.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="false" data-setting="startup" aria-label="Start with Windows"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Keep running in the tray</div><div class="setting-desc">Closing the dashboard leaves presence running.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="tray" aria-label="Keep running in the tray"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Close button minimizes to tray</div><div class="setting-desc">Off by default so the window closes predictably.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="false" data-setting="closeToTray" aria-label="Close button minimizes to tray"></button></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="settings-notifications">
+              <div class="panel-head"><h2 class="panel-title" id="settings-notifications">Notifications</h2></div>
+              <div class="setting-row">
+                <div><div class="setting-label">Publish failures</div><div class="setting-desc">Show a toast when Discord rejects an update or the connection drops.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="toastFailure" aria-label="Notify on publish failures"></button></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-label">Reconnects</div><div class="setting-desc">Show a toast when SIGNAL restores the Discord connection.</div></div>
+                <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" data-setting="toastReconnect" aria-label="Notify on reconnect"></button></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="settings-amwin">
+              <div class="panel-head"><h2 class="panel-title" id="settings-amwin">AMWin-RP compatibility</h2><span class="panel-meta">Apple Music</span></div>
+              <div class="guidance">
+                <p>AMWin-RP can keep running. Do not disable it unless you want to. Two local presence clients can still compete for the same Discord activity slot.</p>
+                <ol>
+                  <li>If both are active, check which app is showing in Discord before changing either one.</li>
+                  <li>If SIGNAL's activity is overwritten, pause SIGNAL instead of restarting Discord.</li>
+                  <li>Use the tray pause as the emergency stop. SIGNAL never clears another app's activity.</li>
+                </ol>
+                <div class="guidance-foot">
+                  <span class="field-hint" style="margin:0">Detection is read-only. SIGNAL does not read AMWin-RP settings or credentials.</span>
+                  <button class="btn btn-ghost btn-sm" type="button" data-action="copy-guidance">
+                    <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+                    Copy guidance
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel danger-zone" aria-labelledby="settings-reset">
+              <div class="panel-head"><h2 class="panel-title" id="settings-reset">Reset</h2></div>
+              <div class="danger-row">
+                <div><div class="setting-label">Reset SIGNAL settings</div><div class="setting-desc">Restores selection, idle, privacy, connection, and tray preferences. Application profiles and logs are kept.</div></div>
+                <button class="btn btn-danger" type="button" data-action="reset-settings">
+                  <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                  Reset settings
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <p class="view-footnote">Static design preview &middot; <span class="mono">sample data</span> &middot; settings are saved to this page only. Nothing is written to disk or the registry.</p>
+        </div>
+      </section>
+
+      <section class="view" id="view-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" tabindex="-1" hidden>
+        <div class="view-inner">
+          <div class="view-head">
+            <div class="view-head-copy">
+              <h1 tabindex="-1">Diagnostics</h1>
+              <p class="view-sub">Connection health, adapter state, and redacted local logs. Share only what you need.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-secondary" type="button" data-action="copy-diagnostics">
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+                Copy diagnostics
+              </button>
+              <button class="btn btn-primary" type="button" data-action="reconnect" id="diag-reconnect">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                <span>Reconnect</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="diag-top">
+            <section class="panel" aria-labelledby="health-title">
+              <div class="panel-head"><h2 class="panel-title" id="health-title">Connection health</h2><span class="panel-meta" id="diag-last-check">Checked just now</span></div>
+              <div class="health-grid">
+                <div class="health-cell">
+                  <span class="health-label">Discord IPC</span>
+                  <div class="health-value"><span class="dot ok" id="diag-ipc-dot" aria-hidden="true"></span><span id="diag-ipc-state">Connected</span></div>
+                  <div class="health-meta" id="diag-ipc-meta">Local pipe &middot; 42 ms</div>
+                </div>
+                <div class="health-cell">
+                  <span class="health-label">Gateway</span>
+                  <div class="health-value"><span class="dot ok" id="diag-gateway-dot" aria-hidden="true"></span><span id="diag-gateway-state">Ready</span></div>
+                  <div class="health-meta" id="diag-gateway-meta">Heartbeat 42 ms</div>
+                </div>
+                <div class="health-cell">
+                  <span class="health-label">Publisher</span>
+                  <div class="health-value"><span class="dot ok" id="diag-publisher-dot" aria-hidden="true"></span><span id="diag-publisher-state">Active</span></div>
+                  <div class="health-meta" id="diag-publisher-meta">Last update 8s ago</div>
+                </div>
+                <div class="health-cell">
+                  <span class="health-label">Detector</span>
+                  <div class="health-value"><span class="dot ok" aria-hidden="true"></span><span>Running</span></div>
+                  <div class="health-meta">2s poll &middot; 5 apps known</div>
+                </div>
+              </div>
+              <div class="panel-foot">
+                <span id="diag-action-note">Discord is reachable. No action needed.</span>
+                <button class="link" type="button" id="diag-disconnect">Disconnect</button>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="adapters-title">
+              <div class="panel-head"><h2 class="panel-title" id="adapters-title">Adapters</h2><span class="panel-meta">Local modules</span></div>
+              <div class="adapter-list" id="adapter-list"></div>
+              <div class="panel-foot">
+                <span>No external network calls</span>
+                <span class="mono" id="diag-last-detection">detect 12:32:31</span>
+              </div>
+            </section>
+          </div>
+
+          <section class="panel logs-panel" aria-labelledby="logs-title">
+            <div class="panel-head">
+              <h2 class="panel-title" id="logs-title">Redacted logs</h2>
+              <span class="panel-meta">Today &middot; local time</span>
+            </div>
+            <div class="log-toolbar">
+              <div class="select-wrap">
+                <select class="select" id="log-level" aria-label="Filter logs by level">
+                  <option value="all">All levels</option>
+                  <option value="info">Info</option>
+                  <option value="warn">Warn</option>
+                  <option value="error">Error</option>
+                </select>
+                <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" id="log-pause" aria-pressed="false">
+                <svg class="icon" aria-hidden="true"><use href="#i-pause"></use></svg>
+                <span id="log-pause-label">Pause stream</span>
+              </button>
+              <span class="log-state"><span class="dot ok" id="log-state-dot" aria-hidden="true"></span><span id="log-state-text">Streaming</span></span>
+              <span class="toolbar-spacer"></span>
+              <span class="log-state" id="log-count" aria-live="polite">10 entries</span>
+              <button class="btn btn-ghost btn-sm" type="button" data-action="copy-logs">
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+                Copy
+              </button>
+              <button class="btn btn-ghost btn-sm" type="button" data-action="clear-logs">
+                <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+                Clear
+              </button>
+            </div>
+            <div class="log-list" id="log-list"></div>
+            <div class="log-foot">
+              <span>Paths, usernames, and tokens are redacted before logs are written.</span>
+              <span class="mono">retention 7 days</span>
+            </div>
+          </section>
+
+          <div class="trouble-grid" aria-label="Troubleshooting">
+            <details class="trouble">
+              <summary>Discord is not detected</summary>
+              <div class="trouble-body">
+                <ol>
+                  <li>Open the Discord desktop client and sign in.</li>
+                  <li>Make sure Discord is not running only in a browser tab.</li>
+                  <li>Reconnect here. SIGNAL uses local IPC, not a bot token.</li>
+                </ol>
+              </div>
+            </details>
+            <details class="trouble">
+              <summary>Presence stops updating</summary>
+              <div class="trouble-body">
+                <ol>
+                  <li>Check that SIGNAL is not paused in the sidebar or tray.</li>
+                  <li>Confirm the selected app is still enabled in Applications.</li>
+                  <li>Try a manual pin to rule out automatic selection.</li>
+                </ol>
+              </div>
+            </details>
+            <details class="trouble">
+              <summary>AMWin-RP is also running</summary>
+              <div class="trouble-body">
+                <ol>
+                  <li>Both tools can publish local Rich Presence.</li>
+                  <li>If activity is overwritten, pause SIGNAL rather than restarting Discord.</li>
+                  <li>Do not clear another app's activity from SIGNAL.</li>
+                </ol>
+              </div>
+            </details>
+          </div>
+
+          <p class="view-footnote">Static design preview &middot; <span class="mono">sample data</span> &middot; log entries are illustrative and redacted. Reconnect and disconnect are simulated.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+  <form method="dialog" id="confirm-form">
+    <div class="dialog-head">
+      <h2 class="dialog-title" id="confirm-title">Confirm action</h2>
+      <p class="dialog-desc" id="confirm-desc"></p>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" type="submit" value="cancel" id="confirm-cancel">Cancel</button>
+      <button class="btn btn-danger-solid" type="submit" value="confirm" id="confirm-action">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="profile-dialog" aria-labelledby="profile-title">
+  <div class="dialog-head">
+    <h2 class="dialog-title" id="profile-title">Edit profile</h2>
+    <p class="dialog-desc">Local display settings for this application. Capability reflects what its adapter can verify.</p>
+  </div>
+  <div class="dialog-body">
+    <div class="field">
+      <label class="field-label" for="profile-name"><span>Display name</span><span class="count" id="profile-name-count">0/64</span></label>
+      <input class="input" id="profile-name" type="text" maxlength="64" autocomplete="off" aria-describedby="profile-error">
+      <p class="field-hint" id="profile-process">Process</p>
+    </div>
+    <div class="field">
+      <label class="field-label" for="profile-cap"><span>Capability level</span></label>
+      <div class="select-wrap full">
+        <select class="select" id="profile-cap">
+          <option value="1">L1 &mdash; App only</option>
+          <option value="2">L2 &mdash; Workspace context</option>
+          <option value="3">L3 &mdash; Session details</option>
+        </select>
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+      </div>
+      <p class="field-hint">Do not raise a level unless the adapter verifies that metadata. The UI must not imply more than SIGNAL can prove.</p>
+    </div>
+    <div class="setting-row" style="border:0;padding:0">
+      <div><div class="setting-label">Enabled</div><div class="setting-desc">Allow this application to be selected.</div></div>
+      <div class="setting-control"><button class="switch" type="button" role="switch" aria-checked="true" id="profile-enabled" aria-label="Enable application"></button></div>
+    </div>
+    <p class="field-error" id="profile-error" role="alert"></p>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-secondary" type="button" id="profile-cancel">Cancel</button>
+    <button class="btn btn-primary" type="button" id="profile-save">Save profile</button>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------
+     Sample state. No network, storage, or system access.
+     ------------------------------------------------------------ */
+
+  const DEFAULT_SETTINGS = {
+    mode: 'recent',
+    allowPin: true,
+    idle: 15,
+    lockIdle: true,
+    fullscreenPause: false,
+    clearOnIdle: true,
+    idleGrace: 5,
+    hideTitles: true,
+    hidePaths: true,
+    redactWorkspaces: true,
+    confirmPublish: false,
+    autoReconnect: true,
+    retry: '5s',
+    startup: false,
+    tray: true,
+    closeToTray: false,
+    toastFailure: true,
+    toastReconnect: true
+  };
+
+  const APP_SEED = [
+    {
+      id: 'codex', name: 'Codex', process: 'codex.exe', glyph: 'terminal',
+      capability: 3, priority: 1, enabled: true, lastActive: 0, lastLabel: 'Active now', adapter: 'Local API',
+      profileName: 'Codex', details: 'Editing signal-ui.tsx', state: 'Workspace SIGNAL',
+      appId: '12847362910455217', large: 'codex_mark', small: 'cap_l3',
+      largeAlt: 'Codex app mark', smallAlt: 'Capability level 3', custom: false
+    },
+    {
+      id: 'opencode', name: 'OpenCode', process: 'opencode.exe', glyph: 'code',
+      capability: 3, priority: 2, enabled: true, lastActive: 2, lastLabel: '2m ago', adapter: 'Local API',
+      profileName: 'OpenCode', details: 'Refactoring the IPC bridge', state: 'Workspace SIGNAL',
+      appId: '12847362910455218', large: 'opencode_mark', small: 'cap_l3',
+      largeAlt: 'OpenCode glyph', smallAlt: 'Capability level 3', custom: false
+    },
+    {
+      id: 'vscode', name: 'Visual Studio Code', process: 'Code.exe', glyph: 'code',
+      capability: 2, priority: 3, enabled: true, lastActive: 6, lastLabel: '6m ago', adapter: 'Window title',
+      profileName: 'VS Code', details: 'Editing App.tsx', state: 'Workspace SIGNAL',
+      appId: '12847362910455219', large: 'vscode_mark', small: 'cap_l2',
+      largeAlt: 'Visual Studio Code glyph', smallAlt: 'Capability level 2', custom: false
+    },
+    {
+      id: 'blender', name: 'Blender', process: 'blender.exe', glyph: 'cube',
+      capability: 2, priority: 4, enabled: true, lastActive: 18, lastLabel: '18m ago', adapter: 'Window title',
+      profileName: 'Blender', details: 'Modeling the enclosure', state: 'File hidden',
+      appId: '12847362910455220', large: 'blender_mark', small: 'status_connected',
+      largeAlt: 'Blender cube glyph', smallAlt: 'Connected status', custom: false
+    },
+    {
+      id: 'figma', name: 'Figma', process: 'Figma.exe', glyph: 'pen',
+      capability: 1, priority: 5, enabled: false, lastActive: 60, lastLabel: '1h ago', adapter: 'Process',
+      profileName: 'Figma', details: 'Design review', state: 'File hidden',
+      appId: '12847362910455221', large: 'figma_mark', small: 'none',
+      largeAlt: 'Figma pen glyph', smallAlt: '', custom: false
+    }
+  ];
+
+  const APP_ID_OPTIONS = [
+    { value: '12847362910455217', label: 'Codex \u2014 1284\u20265217' },
+    { value: '12847362910455218', label: 'OpenCode \u2014 1284\u20265218' },
+    { value: '12847362910455219', label: 'VS Code \u2014 1284\u20265219' },
+    { value: '12847362910455220', label: 'Blender \u2014 1284\u20265220' },
+    { value: '12847362910455221', label: 'Figma \u2014 1284\u20265221' }
+  ];
+
+  const LOG_SEED = [
+    { time: '12:29:48', level: 'error', source: 'discord', message: 'IPC pipe unavailable (os error 2). Retrying in 5s.' },
+    { time: '12:29:54', level: 'info', source: 'discord', message: 'Connected to Discord IPC. pid=14872.' },
+    { time: '12:29:54', level: 'info', source: 'gateway', message: 'Handshake accepted. Heartbeat 42 ms.' },
+    { time: '12:30:01', level: 'info', source: 'detector', message: 'Scan complete. apps=5 enabled=4.' },
+    { time: '12:31:09', level: 'info', source: 'arbiter', message: 'Selected Codex. source=manual_pin.' },
+    { time: '12:31:09', level: 'info', source: 'publisher', message: 'Presence applied. app_id=[redacted] details="Editing signal-ui.tsx".' },
+    { time: '12:31:12', level: 'warn', source: 'assets', message: 'Small image "l3_badge" not cached. Retrying once.' },
+    { time: '12:31:13', level: 'info', source: 'assets', message: 'Asset cache resolved small_image after retry.' },
+    { time: '12:32:02', level: 'info', source: 'detector', message: 'Foreground changed VS Code \u2192 Codex. Manual pin kept.' },
+    { time: '12:32:31', level: 'info', source: 'privacy', message: 'Redacted 2 paths and 1 username before log write.' }
+  ];
+
+  const CAP_TEXT = { 1: 'App only', 2: 'Workspace context', 3: 'Session details' };
+  const MODE_TEXT = { recent: 'Most recent active', priority: 'Highest priority', manual: 'Manual pin only' };
+  const LARGE_ASSETS = [
+    { value: 'codex_mark', label: 'codex_mark (Codex)' },
+    { value: 'opencode_mark', label: 'opencode_mark (OpenCode)' },
+    { value: 'vscode_mark', label: 'vscode_mark (VS Code)' },
+    { value: 'blender_mark', label: 'blender_mark (Blender)' },
+    { value: 'figma_mark', label: 'figma_mark (Figma)' },
+    { value: 'signal_mark', label: 'signal_mark (SIGNAL)' },
+    { value: 'none', label: 'None' }
+  ];
+  const SMALL_ASSETS = [
+    { value: 'cap_l1', label: 'cap_l1 (Level 1)' },
+    { value: 'cap_l2', label: 'cap_l2 (Level 2)' },
+    { value: 'cap_l3', label: 'cap_l3 (Level 3)' },
+    { value: 'status_connected', label: 'status_connected (Green dot)' },
+    { value: 'none', label: 'None' }
+  ];
+
+  const state = {
+    view: 'overview',
+    connection: 'connected',
+    paused: false,
+    apps: structuredClone(APP_SEED),
+    selectedId: 'codex',
+    pinned: true,
+    filter: 'all',
+    search: '',
+    settings: { ...DEFAULT_SETTINGS },
+    presence: null,
+    appliedPresence: null,
+    logs: structuredClone(LOG_SEED),
+    pendingLogs: [],
+    logsPaused: false,
+    logFilter: 'all',
+    profileAppId: null,
+    profileTrigger: null,
+    confirmAction: null,
+    timer: {
+      mode: 'elapsed',
+      remainingMinutes: 60,
+      start: Date.now() - (1 * 3600 + 24 * 60 + 36) * 1000,
+      end: Date.now() + 60 * 60 * 1000
+    }
+  };
+
+  let settingsSavedTimer = null;
+  let toastTimers = new Map();
+
+  /* ------------------------------------------------------------
+     Helpers
+     ------------------------------------------------------------ */
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[char]));
+  }
+
+  function icon(name, className = '') {
+    return '<svg class="icon ' + className + '" aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
+  }
+
+  function appById(id) {
+    return state.apps.find((app) => app.id === id) || null;
+  }
+
+  function selectedApp() {
+    return appById(state.selectedId);
+  }
+
+  function sortedApps() {
+    return [...state.apps].sort((a, b) => a.priority - b.priority);
+  }
+
+  function enabledApps() {
+    return sortedApps().filter((app) => app.enabled);
+  }
+
+  function capBadge(app) {
+    return '<span class="cap l' + app.capability + '" aria-label="Capability level ' + app.capability + ': ' + CAP_TEXT[app.capability] + '">L' + app.capability + '</span>';
+  }
+
+  function glyphFor(app, extra = '') {
+    return '<span class="app-glyph ' + extra + '">' + icon(app.glyph) + '</span>';
+  }
+
+  function assetGlyph(key) {
+    if (!key || key === 'none') return 'none';
+    if (key === 'signal_mark') return 'mark';
+    if (key === 'blender_mark') return 'cube';
+    if (key === 'figma_mark') return 'pen';
+    if (key === 'vscode_mark') return 'code';
+    if (key === 'opencode_mark') return 'code';
+    if (key === 'codex_mark') return 'terminal';
+    return 'terminal';
+  }
+
+  function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  function elapsedSeconds() {
+    return Math.max(0, Math.floor((Date.now() - state.timer.start) / 1000));
+  }
+
+  function remainingSeconds() {
+    return Math.max(0, Math.floor((state.timer.end - Date.now()) / 1000));
+  }
+
+  function timerSecondsForDisplay() {
+    if (state.timer.mode === 'remaining') return remainingSeconds();
+    if (state.timer.mode === 'hidden') return null;
+    return elapsedSeconds();
+  }
+
+  function timerLabel() {
+    if (state.timer.mode === 'remaining') return 'left';
+    return 'elapsed';
+  }
+
+  function timerText() {
+    const seconds = timerSecondsForDisplay();
+    return seconds === null ? '' : formatDuration(seconds);
+  }
+
+  function resetSessionTimer() {
+    state.timer.start = Date.now();
+    state.timer.end = Date.now() + state.timer.remainingMinutes * 60 * 1000;
+  }
+
+  function sessionStartText() {
+    const date = new Date(state.timer.start);
+    return 'Started ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ' \u00b7 this app';
+  }
+
+  function maskAppId(id) {
+    if (!id) return 'not set';
+    const digits = String(id).replace(/\D/g, '');
+    if (digits.length < 8) return digits;
+    return digits.slice(0, 4) + '\u2026' + digits.slice(-4);
+  }
+
+  function statusDot(kind, label) {
+    const cls = kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : kind === 'danger' ? 'danger' : '';
+    return '<span class="dot ' + cls + '" aria-hidden="true"></span>' + (label ? '<span>' + escapeHtml(label) + '</span>' : '');
+  }
+
+  function setDot(el, kind) {
+    if (!el) return;
+    el.classList.remove('ok', 'warn', 'danger', 'accent');
+    if (kind === 'ok' || kind === 'warn' || kind === 'danger' || kind === 'accent') el.classList.add(kind);
+  }
+
+  function publishState() {
+    if (state.connection !== 'connected') return 'offline';
+    if (state.paused) return 'paused';
+    return 'active';
+  }
+
+  function showToast(message, kind = 'neutral') {
+    const container = $('#toasts');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = 'toast ' + kind;
+    const iconName = kind === 'success' ? 'check' : kind === 'danger' || kind === 'warn' ? 'alert' : 'info';
+    toast.innerHTML =
+      '<svg class="toast-icon" aria-hidden="true"><use href="#i-' + iconName + '"></use></svg>' +
+      '<div class="toast-message">' + escapeHtml(message) + '</div>' +
+      '<button class="toast-close" type="button" aria-label="Dismiss notification">' + icon('x', 'icon-sm') + '</button>';
+    container.appendChild(toast);
+    while (container.children.length > 3) container.removeChild(container.firstElementChild);
+
+    const remove = () => {
+      if (!toast.isConnected) return;
+      clearTimeout(toastTimers.get(toast));
+      toastTimers.delete(toast);
+      toast.classList.add('is-leaving');
+      window.setTimeout(() => toast.remove(), 180);
+    };
+    const startTimer = () => {
+      const id = window.setTimeout(remove, 5000);
+      toastTimers.set(toast, id);
+    };
+    const pauseTimer = () => {
+      clearTimeout(toastTimers.get(toast));
+      toastTimers.delete(toast);
+    };
+    toast.querySelector('.toast-close').addEventListener('click', remove);
+    toast.addEventListener('mouseenter', pauseTimer);
+    toast.addEventListener('mouseleave', startTimer);
+    toast.addEventListener('focusin', pauseTimer);
+    toast.addEventListener('focusout', (event) => {
+      if (!toast.contains(event.relatedTarget)) startTimer();
+    });
+    startTimer();
+  }
+
+  async function copyText(text, successMessage = 'Copied to clipboard.') {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+      showToast(successMessage);
+    } catch (error) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        if (!ok) throw new Error('copy rejected');
+        showToast(successMessage);
+      } catch (fallbackError) {
+        showToast('Copy was blocked by this browser. Select the text and copy manually.', 'warn');
+      }
+    }
+  }
+
+  function nowClock() {
+    const date = new Date();
+    return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0') + ':' + String(date.getSeconds()).padStart(2, '0');
+  }
+
+  /* ------------------------------------------------------------
+     Selection and profile model
+     ------------------------------------------------------------ */
+
+  function pickAutomatic() {
+    if (state.settings.mode === 'manual') return null;
+    const enabled = enabledApps();
+    if (!enabled.length) return null;
+    if (state.settings.mode === 'priority') return enabled[0];
+    return [...enabled].sort((a, b) => a.lastActive - b.lastActive)[0];
+  }
+
+  function ensureSelection() {
+    const current = selectedApp();
+    if (state.pinned && current && current.enabled) return current;
+    if (state.settings.mode === 'manual') {
+      state.pinned = false;
+      state.selectedId = null;
+      state.presence = null;
+      return null;
+    }
+    if (current && current.enabled) return current;
+    const auto = pickAutomatic();
+    state.pinned = false;
+    state.selectedId = auto ? auto.id : null;
+    return auto;
+  }
+
+  function loadPresenceForApp(app, preserveTimer = true) {
+    if (!app) {
+      state.presence = null;
+      state.appliedPresence = null;
+      return;
+    }
+    state.presence = {
+      appId: app.id,
+      name: app.profileName || app.name,
+      details: app.details || '',
+      state: app.state || '',
+      discordAppId: app.appId,
+      large: app.large || 'none',
+      small: app.small || 'none',
+      largeAlt: app.largeAlt || '',
+      smallAlt: app.smallAlt || ''
+    };
+    if (!preserveTimer) {
+      state.timer.start = Date.now();
+      state.timer.end = Date.now() + state.timer.remainingMinutes * 60 * 1000;
+    }
+    state.appliedPresence = clonePresence(state.presence);
+  }
+
+  function clonePresence(presence) {
+    return presence ? JSON.parse(JSON.stringify(presence)) : null;
+  }
+
+  function presenceEquals(a, b) {
+    if (!a || !b) return a === b;
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function selectApp(id, options = {}) {
+    const app = appById(id);
+    if (!app || !app.enabled) return;
+    if (options.pin !== false && !state.settings.allowPin) {
+      showToast('Manual pin is off. Enable it in Settings first.', 'warn');
+      return;
+    }
+    resetSessionTimer();
+    state.selectedId = id;
+    state.pinned = options.pin === false ? false : true;
+    loadPresenceForApp(app);
+    syncPresenceForm();
+    renderAll();
+    if (options.toast !== false) {
+      showToast(state.pinned ? app.name + ' pinned as the current activity.' : 'Selection returned to automatic.');
+    }
+  }
+
+  function unpin() {
+    if (!state.pinned) return;
+    state.pinned = false;
+    const auto = pickAutomatic();
+    state.selectedId = auto ? auto.id : null;
+    if (auto) { resetSessionTimer(); loadPresenceForApp(auto); }
+    else { state.presence = null; state.appliedPresence = null; }
+    syncPresenceForm();
+    renderAll();
+    showToast(auto ? 'Manual pin cleared. Automatic selection is active.' : 'Manual pin cleared. No activity is selected.');
+  }
+
+  function toggleEnabled(id) {
+    const app = appById(id);
+    if (!app) return;
+    app.enabled = !app.enabled;
+    if (!app.enabled && state.selectedId === id) {
+      state.pinned = false;
+      state.selectedId = null;
+      const auto = pickAutomatic();
+      if (auto) {
+        state.selectedId = auto.id;
+        resetSessionTimer();
+        loadPresenceForApp(auto);
+        syncPresenceForm();
+      } else {
+        state.presence = null;
+        state.appliedPresence = null;
+        syncPresenceForm();
+      }
+      showToast(app.name + ' disabled. Selection moved to ' + (auto ? auto.name : 'none') + '.');
+    } else {
+      if (app.enabled && !state.selectedId) {
+        const auto = pickAutomatic();
+        if (auto) {
+          state.selectedId = auto.id;
+          resetSessionTimer();
+          loadPresenceForApp(auto);
+          syncPresenceForm();
+        }
+      }
+      showToast(app.name + (app.enabled ? ' enabled.' : ' disabled.'));
+    }
+    renderAll();
+  }
+
+  function movePriority(id, value) {
+    const app = appById(id);
+    if (!app) return;
+    const target = Number(value);
+    if (!Number.isInteger(target) || target < 1 || target > 5) return;
+    const old = app.priority;
+    const other = state.apps.find((item) => item.priority === target && item.id !== id);
+    if (other) other.priority = old;
+    app.priority = target;
+    renderApplications();
+    renderOverview();
+    showToast(app.name + ' moved to priority P' + target + '.');
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: global shell
+     ------------------------------------------------------------ */
+
+  function renderGlobal() {
+    const connected = state.connection === 'connected';
+    const reconnecting = state.connection === 'reconnecting';
+    const offline = state.connection === 'offline';
+    const publish = publishState();
+    const app = selectedApp();
+
+    document.body.dataset.connection = state.connection;
+    document.body.dataset.paused = String(state.paused);
+
+    const connText = connected ? 'Discord connected' : reconnecting ? 'Reconnecting\u2026' : 'Discord offline';
+    const connSub = connected ? 'Desktop client \u00b7 IPC' : reconnecting ? 'Opening local pipe' : 'Presence paused';
+    $('#top-conn-text').textContent = connText;
+    $('#side-conn-title').textContent = connText;
+    $('#side-conn-sub').textContent = connSub;
+    setDot($('#top-conn-dot'), connected ? 'ok' : reconnecting ? 'warn' : 'danger');
+    setDot($('#side-conn-dot'), connected ? 'ok' : reconnecting ? 'warn' : 'danger');
+
+    $('#rail-discord-value').textContent = connected ? 'Connected' : reconnecting ? 'Reconnecting' : 'Offline';
+    $('#rail-discord-meta').textContent = connected ? 'Desktop client \u00b7 IPC v1' : reconnecting ? 'Handshaking \u00b7 retry ' + state.settings.retry : 'Last seen 12:32:31';
+    setDot($('#rail-discord-dot'), connected ? 'ok' : reconnecting ? 'warn' : 'danger');
+
+    $('#rail-publish-value').textContent = publish === 'active' ? 'Active' : publish === 'paused' ? 'Paused' : 'Waiting';
+    $('#rail-publish-meta').textContent = publish === 'active' ? 'Last update 8s ago' : publish === 'paused' ? 'Paused by you' : 'Discord is offline';
+    setDot($('#rail-publish-dot'), publish === 'active' ? 'ok' : publish === 'paused' ? 'warn' : 'danger');
+
+    $('#rail-selected-value').textContent = app ? app.profileName : 'No activity';
+    $('#rail-selected-meta').textContent = app ? (state.pinned ? 'Pinned manually' : 'Auto-selected') + ' \u00b7 L' + app.capability : 'Nothing selected';
+    $('#rail-session').textContent = formatDuration(elapsedSeconds());
+    $('#rail-session-meta').textContent = sessionStartText();
+
+    $$('[data-pause-label]').forEach((label) => { label.textContent = state.paused ? 'Resume presence' : 'Pause presence'; });
+    $$('[data-action="toggle-pause"]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(state.paused));
+      const use = button.querySelector('use');
+      if (use) use.setAttribute('href', state.paused ? '#i-play' : '#i-pause');
+    });
+
+    const banner = $('#global-banner');
+    const bannerText = $('#banner-text');
+    const bannerButton = $('#banner-reconnect');
+    if (reconnecting) {
+      bannerText.textContent = 'Reconnecting to Discord. SIGNAL will keep your selection.';
+      bannerButton.textContent = 'Reconnecting\u2026';
+      bannerButton.disabled = true;
+    } else if (offline) {
+      bannerText.textContent = 'Discord is offline. SIGNAL keeps your selection and resumes when the client returns.';
+      bannerButton.textContent = 'Reconnect';
+      bannerButton.disabled = false;
+    } else {
+      bannerButton.disabled = false;
+    }
+    if (banner) banner.setAttribute('aria-live', 'polite');
+
+    const pauseNote = publish === 'active' ? 'Publishing to Discord' : publish === 'paused' ? 'Paused \u2014 Discord shows no SIGNAL activity' : 'Not publishing \u2014 Discord offline';
+    $('#presence-note').textContent = pauseNote;
+
+    $('#side-selected').innerHTML = app
+      ? '<span class="selected-mini-label">Current activity</span>' +
+        '<div class="selected-mini-row">' + glyphFor(app, 'sm' + (state.pinned ? ' accent' : '')) +
+        '<span class="selected-mini-name">' + escapeHtml(app.profileName) + '</span>' + capBadge(app) + '</div>'
+      : '<span class="selected-mini-label">Current activity</span><span class="selected-mini-empty">No activity selected</span>';
+
+    const navCount = state.apps.length;
+    $('#nav-app-count').textContent = String(navCount);
+    $('#nav-app-count').setAttribute('aria-label', navCount + ' applications');
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: overview
+     ------------------------------------------------------------ */
+
+  function activityCardMarkup(app, presence, options = {}) {
+    if (!app || !presence) {
+      return '<div class="activity-empty"><strong>No activity selected</strong>Enable an application or pin one to build a presence payload.</div>';
+    }
+    const hasArt = presence.large && presence.large !== 'none';
+    const glyph = assetGlyph(presence.large);
+    const small = presence.small && presence.small !== 'none' ? presence.small : null;
+    let smallMarkup = '';
+    if (small === 'status_connected') {
+      smallMarkup = '<span class="art-badge" aria-label="Connected status"><span class="dot ok" aria-hidden="true"></span></span>';
+    } else if (small) {
+      smallMarkup = '<span class="art-badge" aria-label="' + escapeHtml(presence.smallAlt || 'Small badge') + '">' + escapeHtml(small.replace('cap_', '').toUpperCase()) + '</span>';
+    }
+    const chip = options.chip
+      ? '<span class="activity-chip">' + escapeHtml(options.chip) + '</span>'
+      : '';
+    const cardClass = 'activity-card' +
+      (hasArt ? '' : ' no-art') +
+      (options.chip === 'Paused' ? ' is-paused' : '') +
+      (options.chip === 'Offline' ? ' is-offline' : '');
+    return '<div class="' + cardClass + '" role="group" aria-label="Activity preview for ' + escapeHtml(presence.name || app.name) + '">' +
+      chip +
+      (hasArt ? '<div class="activity-art">' + icon(glyph) + smallMarkup + '</div>' : '') +
+      '<div class="activity-body">' +
+        '<div class="activity-app">' + escapeHtml(presence.name || 'Unnamed activity') + '<span class="badge">L' + app.capability + '</span></div>' +
+        '<div class="activity-details' + (presence.details ? '' : ' muted') + '">' + escapeHtml(presence.details || 'Details not set') + '</div>' +
+        '<div class="activity-state' + (presence.state ? '' : ' muted') + '">' + escapeHtml(presence.state || 'State not set') + '</div>' +
+        (state.timer.mode === 'hidden'
+          ? ''
+          : '<div class="activity-timer">' + icon('clock') + '<span data-timer>' + timerText() + '</span><span>' + timerLabel() + '</span></div>') +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderOverview() {
+    const app = selectedApp();
+    const presence = state.presence;
+    const publish = publishState();
+
+    const cardHost = $('#overview-card');
+    if (cardHost) {
+      let chip = null;
+      if (state.connection === 'offline') chip = 'Offline';
+      else if (state.connection === 'reconnecting') chip = 'Reconnecting';
+      else if (state.paused) chip = 'Paused';
+      cardHost.innerHTML = activityCardMarkup(app, presence, { chip });
+    }
+
+    if (app && presence) {
+      $('#overview-facts').innerHTML =
+        '<div class="facts-row"><dt>Application</dt><dd>' + escapeHtml(app.name) + '</dd></div>' +
+        '<div class="facts-row"><dt>Capability</dt><dd>L' + app.capability + ' \u00b7 ' + CAP_TEXT[app.capability] + '</dd></div>' +
+        '<div class="facts-row"><dt>Details</dt><dd>' + escapeHtml(presence.details || 'Not set') + '</dd></div>' +
+        '<div class="facts-row"><dt>State</dt><dd>' + escapeHtml(presence.state || 'Not set') + '</dd></div>' +
+        '<div class="facts-row"><dt>App ID</dt><dd class="mono">' + escapeHtml(maskAppId(presence.discordAppId)) + '</dd></div>';
+      $('#payload-foot').textContent = 'app ' + maskAppId(presence.discordAppId);
+    } else {
+      $('#overview-facts').innerHTML = '<div class="facts-row"><dt>Selection</dt><dd class="muted">No enabled application</dd></div>';
+      $('#payload-foot').textContent = 'no payload';
+    }
+
+    const current = $('#overview-current');
+    if (app && presence) {
+      current.innerHTML =
+        '<div class="current-app">' + glyphFor(app, 'lg') +
+          '<div class="current-app-copy"><div class="current-app-name">' + escapeHtml(app.profileName) + ' ' + capBadge(app) + '</div>' +
+          '<div class="current-app-meta">' + escapeHtml(app.process) + ' \u00b7 ' + (state.pinned ? 'pinned manually' : 'automatic selection') + '</div></div>' +
+        '</div>' +
+        '<dl class="kv">' +
+          '<div class="kv-row"><dt>Source</dt><dd>' + (state.pinned ? 'Manual pin' : 'Selection policy') + '</dd></div>' +
+          '<div class="kv-row"><dt>Published</dt><dd>' + (publish === 'active' ? '8 seconds ago' : publish === 'paused' ? 'Paused' : 'Not published') + '</dd></div>' +
+          '<div class="kv-row"><dt>Privacy</dt><dd>' + privacySummary() + '</dd></div>' +
+          '<div class="kv-row"><dt>Since</dt><dd class="mono">' + formatDuration(elapsedSeconds()) + '</dd></div>' +
+        '</dl>' +
+        '<p class="panel-hint">' + (state.pinned
+          ? 'A manual pin overrides automatic selection until that app closes or you unpin it.'
+          : 'SIGNAL is following the selection policy. Pin an app to hold it in place.') + '</p>';
+    } else {
+      current.innerHTML = '<div class="activity-empty" style="border:0;padding:18px 0;background:transparent"><strong>No activity selected</strong>Enable an application in Applications to select it.</div>';
+    }
+
+    const detected = $('#overview-detected');
+    const enabled = state.apps.filter((item) => item.enabled);
+    $('#overview-detected-count').textContent = enabled.length + ' of ' + state.apps.length + ' enabled';
+    detected.innerHTML = sortedApps().map((item) => {
+      const isPinned = item.id === state.selectedId && state.pinned;
+      const active = item.enabled && item.lastActive <= 1;
+      const status = !item.enabled ? 'Off' : active ? 'Active' : item.lastLabel;
+      return '<div class="detected-row">' + glyphFor(item, 'sm') +
+        '<div><div class="detected-name">' + escapeHtml(item.profileName) + (isPinned ? ' <span class="badge badge-accent">Pinned</span>' : '') + '</div>' +
+        '<div class="detected-meta">' + escapeHtml(item.process) + ' \u00b7 L' + item.capability + '</div></div>' +
+        '<span class="detected-status' + (active ? ' is-active' : ' is-idle') + '">' +
+        (item.enabled ? '<span class="dot ' + (active ? 'ok' : '') + '" aria-hidden="true"></span>' : '') +
+        escapeHtml(status) + '</span></div>';
+    }).join('');
+
+    const policy = $('#overview-policy');
+    if (policy) {
+      policy.innerHTML =
+        '<div class="kv-row"><dt>Mode</dt><dd>' + MODE_TEXT[state.settings.mode] + '</dd></div>' +
+        '<div class="kv-row"><dt>Manual pin</dt><dd>' + (state.settings.allowPin ? (state.pinned ? 'Active \u00b7 ' + escapeHtml(app ? app.profileName : '') : 'Allowed') : 'Off') + '</dd></div>' +
+        '<div class="kv-row"><dt>Idle after</dt><dd>' + state.settings.idle + ' min</dd></div>' +
+        '<div class="kv-row"><dt>Privacy</dt><dd>' + privacySummary() + '</dd></div>';
+    }
+    const hint = $('#policy-hint');
+    if (hint) {
+      hint.textContent = state.settings.allowPin
+        ? 'A manual pin overrides automatic selection until that app closes or you unpin it.'
+        : 'Manual pin is off. SIGNAL always follows the selection mode.';
+    }
+
+    const dirty = $('#presence-dirty');
+    if (dirty) {
+      dirty.textContent = presenceEquals(state.presence, state.appliedPresence) ? 'Matches applied payload' : 'Unsaved changes';
+    }
+
+    renderOverviewLower();
+  }
+
+  function renderOverviewLower() {
+    const app = selectedApp();
+    const presence = state.presence;
+    const publish = publishState();
+    const errors = presence ? validatePresence() : [];
+
+    const pipeline = $('#pipeline');
+    if (pipeline) {
+      const step = (number, title, meta, kind) =>
+        '<li class="pipeline-step ' + kind + '"><span class="step-num">' + number + '</span><span class="step-copy"><span class="step-title">' + title + '</span><span class="step-meta">' + meta + '</span></span></li>';
+
+      const selectedMeta = app ? escapeHtml(app.profileName) + ' \u00b7 ' + (state.pinned ? 'manual pin' : 'auto') : 'No enabled application';
+      const redactKeys = [state.settings.hideTitles, state.settings.hidePaths, state.settings.redactWorkspaces].filter(Boolean).length;
+      const redactMeta = redactKeys === 0 ? 'Filters off \u2014 review manually' : '2 paths \u00b7 1 username removed';
+      const validatedMeta = presence && errors.length === 0
+        ? countPayloadFields(presence) + ' fields \u00b7 schema check'
+        : errors.length ? errors.length + ' ' + (errors.length === 1 ? 'issue' : 'issues') : 'No payload';
+      const publishedMeta = publish === 'active' ? 'Discord IPC \u00b7 8s ago' : publish === 'paused' ? 'Paused by you' : state.connection === 'reconnecting' ? 'Reconnecting' : 'Waiting for Discord';
+
+      pipeline.innerHTML =
+        step('1', 'Selected', selectedMeta, app ? 'is-done' : 'is-warn') +
+        step('2', 'Redacted', redactMeta, redactKeys ? 'is-done' : 'is-warn') +
+        step('3', 'Validated', validatedMeta, presence && errors.length === 0 ? 'is-done' : 'is-warn') +
+        step('4', 'Published', publishedMeta, publish === 'active' ? 'is-live' : 'is-warn');
+      $('#pipeline-meta').textContent = publish === 'active' ? 'Last update 8s ago' : publish === 'paused' ? 'Paused' : 'Waiting';
+    }
+
+    const filtersHost = $('#privacy-filters');
+    if (filtersHost) {
+      const filters = [
+        { name: 'Window titles', on: state.settings.hideTitles, detailOn: 'Replaced with application name', detailOff: 'Published as-is' },
+        { name: 'Absolute paths', on: state.settings.hidePaths, detailOn: 'Drive and user paths removed', detailOff: 'Paths may be published' },
+        { name: 'Workspace names', on: state.settings.redactWorkspaces, detailOn: 'Replaced with a generic label', detailOff: 'Project names may be shown' }
+      ];
+      filtersHost.innerHTML = '<div class="filter-list">' + filters.map((filter) =>
+        '<div class="filter-row"><span class="filter-mark' + (filter.on ? '' : ' off') + '">' + icon(filter.on ? 'check' : 'x', 'icon-sm') + '</span>' +
+        '<span class="filter-copy"><span class="filter-name">' + filter.name + '</span><span class="filter-detail">' + (filter.on ? filter.detailOn : filter.detailOff) + '</span></span></div>'
+      ).join('') + '</div>' +
+      '<div class="filter-foot">' + (filters.every((filter) => filter.on)
+        ? 'All filters applied before the payload leaves SIGNAL.'
+        : 'Some filters are off. Review the payload before applying it.') + '</div>';
+    }
+  }
+
+  function privacySummary() {
+    const active = [];
+    if (state.settings.hideTitles) active.push('titles');
+    if (state.settings.hidePaths) active.push('paths');
+    if (state.settings.redactWorkspaces) active.push('names');
+    if (!active.length) return 'No filters';
+    if (active.length === 3) return 'Titles, paths, names hidden';
+    return active.map((item) => item[0].toUpperCase() + item.slice(1)).join(' + ') + ' hidden';
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: applications
+     ------------------------------------------------------------ */
+
+  function filteredApps() {
+    const query = state.search.trim().toLowerCase();
+    return sortedApps().filter((app) => {
+      if (state.filter === 'enabled' && !app.enabled) return false;
+      if (state.filter === 'disabled' && app.enabled) return false;
+      if (!query) return true;
+      return (app.name + ' ' + app.process + ' L' + app.capability).toLowerCase().includes(query);
+    });
+  }
+
+  function renderApplications() {
+    const list = $('#app-list');
+    if (!list) return;
+    const apps = filteredApps();
+    const all = state.apps.length;
+    const enabled = state.apps.filter((app) => app.enabled).length;
+    $('#filter-count-all').textContent = String(all);
+    $('#filter-count-enabled').textContent = String(enabled);
+    $('#filter-count-disabled').textContent = String(all - enabled);
+    $('#app-count-label').textContent = 'Showing ' + apps.length + ' of ' + all;
+    $$('[data-filter]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
+    });
+
+    if (!apps.length) {
+      const filterText = state.filter === 'all' ? '' : ' in ' + (state.filter === 'enabled' ? 'enabled' : 'disabled') + ' applications';
+      list.innerHTML = '<li class="empty-state">' + icon('search', 'icon') +
+        '<h3>No applications match' + filterText + '</h3>' +
+        '<p>' + (state.search ? 'Nothing matches \u201c' + escapeHtml(state.search) + '\u201d. Try a shorter search or clear the filters.' : 'No applications are in this filter.') + '</p>' +
+        '<button class="btn btn-secondary btn-sm" type="button" data-action="clear-search">Clear search and filters</button></li>';
+      return;
+    }
+
+    list.innerHTML = apps.map((app) => {
+      const isPinned = app.id === state.selectedId && state.pinned;
+      const priorityOptions = [1, 2, 3, 4, 5].map((value) =>
+        '<option value="' + value + '"' + (value === app.priority ? ' selected' : '') + '>P' + value + '</option>'
+      ).join('');
+      return '<li class="app-row' + (isPinned ? ' is-pinned' : '') + (app.enabled ? '' : ' is-disabled') + '" data-app-row="' + app.id + '">' +
+        glyphFor(app) +
+        '<div class="app-name-cell"><div class="app-line"><span class="app-line-name">' + escapeHtml(app.name) + '</span>' +
+          (isPinned ? '<span class="badge badge-accent">Pinned</span>' : '') +
+          (app.custom ? '<span class="badge">Custom</span>' : '') + '</div>' +
+          '<div class="app-meta"><span class="mono">' + escapeHtml(app.process) + '</span><span class="meta-last"> \u00b7 ' + (app.enabled ? escapeHtml(app.lastLabel) : 'Disabled') + '</span></div></div>' +
+        '<span class="app-context col-context">' + escapeHtml(app.details || 'No context') + '</span>' +
+        capBadge(app) +
+        '<span class="app-adapter col-adapter">' + escapeHtml(app.adapter) + '</span>' +
+        '<div class="select-wrap priority-wrap"><select class="select select-sm" data-priority="' + app.id + '" aria-label="Priority for ' + escapeHtml(app.name) + '">' + priorityOptions + '</select>' +
+          icon('chevron-down') + '</div>' +
+        '<span class="app-last col-last">' + escapeHtml(app.lastLabel) + '</span>' +
+        '<button class="btn btn-ghost btn-sm profile-btn" type="button" data-profile="' + app.id + '" aria-label="Edit profile for ' + escapeHtml(app.name) + '">' +
+          icon('sliders') + '<span class="label">' + (app.custom ? 'Custom' : 'Profile') + '</span></button>' +
+        '<button class="switch" type="button" role="switch" aria-checked="' + app.enabled + '" aria-label="' + (app.enabled ? 'Disable ' : 'Enable ') + escapeHtml(app.name) + '" data-toggle="' + app.id + '"></button>' +
+        '<button class="btn btn-ghost btn-sm pin-btn' + (isPinned ? ' is-pinned' : '') + '" type="button" data-pin="' + app.id + '" aria-pressed="' + isPinned + '"' + (app.enabled && state.settings.allowPin ? '' : ' disabled') + ' aria-label="' + (isPinned ? 'Unpin ' : 'Pin ') + escapeHtml(app.name) + '">' +
+          icon('pin') + '<span>' + (isPinned ? 'Pinned' : 'Pin') + '</span></button>' +
+      '</li>';
+    }).join('');
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: presence editor
+     ------------------------------------------------------------ */
+
+  function syncPresenceForm() {
+    const presence = state.presence;
+    const app = selectedApp();
+    if (!presence) {
+      $('#pres-name').value = '';
+      $('#pres-details').value = '';
+      $('#pres-state').value = '';
+      $('#pres-appid').innerHTML = '<option value="">No application selected</option>';
+      $('#pres-large').innerHTML = '<option value="none">None</option>';
+      $('#pres-small').innerHTML = '<option value="none">None</option>';
+      $('#pres-large-alt').value = '';
+      $('#pres-small-alt').value = '';
+      updatePresencePreview();
+      return;
+    }
+    $('#pres-name').value = presence.name;
+    $('#pres-details').value = presence.details;
+    $('#pres-state').value = presence.state;
+    $('#pres-appid').innerHTML = APP_ID_OPTIONS.map((option) =>
+      '<option value="' + option.value + '"' + (option.value === presence.discordAppId ? ' selected' : '') + '>' + option.label + '</option>'
+    ).join('');
+    $('#pres-large').innerHTML = LARGE_ASSETS.map((option) =>
+      '<option value="' + option.value + '"' + (option.value === presence.large ? ' selected' : '') + '>' + option.label + '</option>'
+    ).join('');
+    $('#pres-small').innerHTML = SMALL_ASSETS.map((option) =>
+      '<option value="' + option.value + '"' + (option.value === presence.small ? ' selected' : '') + '>' + option.label + '</option>'
+    ).join('');
+    $('#pres-large-alt').value = presence.largeAlt;
+    $('#pres-small-alt').value = presence.smallAlt;
+    $('#pres-timer-mode').value = state.timer.mode;
+    $('#pres-timer-minutes').value = state.timer.remainingMinutes;
+    $('#pres-timer-minutes').disabled = state.timer.mode !== 'remaining';
+    $('#timer-note').textContent = state.timer.mode === 'hidden'
+      ? 'No timestamp is sent to Discord'
+      : state.timer.mode === 'remaining'
+        ? 'Discord counts down to the end time'
+        : 'Elapsed time starts when the activity is selected';
+    $('#presence-profile-name').textContent = (app ? app.profileName : presence.name) + ' profile';
+    updateCounters();
+    updatePresencePreview();
+  }
+
+  function updateCounters() {
+    const name = $('#pres-name').value;
+    const details = $('#pres-details').value;
+    const stateValue = $('#pres-state').value;
+    $('#pres-name-count').textContent = name.length + '/64';
+    $('#pres-details-count').textContent = details.length + '/128';
+    $('#pres-state-count').textContent = stateValue.length + '/128';
+  }
+
+  function validatePresence() {
+    const presence = state.presence;
+    const errors = [];
+    if (!presence) {
+      errors.push({ field: 'name', message: 'Select an application first.' });
+      return errors;
+    }
+    if (!presence.name.trim()) errors.push({ field: 'name', message: 'Display name is required.' });
+    else if (presence.name.length > 64) errors.push({ field: 'name', message: 'Use 64 characters or fewer.' });
+    if (presence.details.length > 128) errors.push({ field: 'details', message: 'Details must be 128 characters or fewer.' });
+    if (presence.state.length > 128) errors.push({ field: 'state', message: 'State must be 128 characters or fewer.' });
+    if (!/^\d{17,20}$/.test(presence.discordAppId)) errors.push({ field: 'appId', message: 'Application ID must be 17 to 20 digits.' });
+    if (presence.large !== 'none' && !presence.largeAlt.trim()) errors.push({ field: 'largeAlt', message: 'Add alt text for the large image.' });
+    if (presence.small !== 'none' && !presence.smallAlt.trim()) errors.push({ field: 'smallAlt', message: 'Add alt text for the small badge.' });
+    if (state.timer.mode === 'remaining') {
+      const minutes = Number($('#pres-timer-minutes').value);
+      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 720) errors.push({ field: 'remaining', message: 'Use 1 to 720 minutes.' });
+    }
+    return errors;
+  }
+
+  function setFieldError(field, message) {
+    const wrapper = $('[data-field="' + field + '"]');
+    const inputMap = {
+      name: '#pres-name', details: '#pres-details', state: '#pres-state',
+      appId: '#pres-appid', largeAlt: '#pres-large-alt', smallAlt: '#pres-small-alt',
+      remaining: '#pres-timer-minutes'
+    };
+    const errorMap = {
+      name: 'pres-name-error', details: 'pres-details-error', state: 'pres-state-error',
+      appId: 'pres-appid-error', largeAlt: 'pres-large-alt-error', smallAlt: 'pres-small-alt-error',
+      remaining: 'pres-timer-minutes-error'
+    };
+    const input = inputMap[field] ? $(inputMap[field]) : null;
+    if (wrapper) wrapper.classList.toggle('has-error', Boolean(message));
+    if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
+    const error = errorMap[field] ? $('#' + errorMap[field]) : null;
+    if (error) error.textContent = message || '';
+  }
+
+  function updatePresencePreview() {
+    const app = selectedApp();
+    const presence = state.presence;
+    if (!presence) {
+      $('#presence-card').innerHTML = activityCardMarkup(null, null, {});
+      $('#preview-appid').textContent = 'not mapped';
+      $('#validation-summary').className = 'preview-validation has-errors';
+      $('#validation-summary').innerHTML = icon('alert') + '<span><strong>No application selected.</strong> Choose an enabled app to build a payload.</span>';
+      $('#apply-presence').disabled = true;
+      $('#preview-apply').disabled = true;
+      $('#payload-json').textContent = '{\n  "status": "no application selected"\n}';
+      return;
+    }
+    $('#presence-card').innerHTML = activityCardMarkup(app, presence, {});
+    $('#preview-appid').textContent = maskAppId(presence.discordAppId);
+
+    const errors = validatePresence();
+    errors.forEach((error) => setFieldError(error.field, error.message));
+    const errorFields = new Set(errors.map((error) => error.field));
+    ['name', 'details', 'state', 'appId', 'largeAlt', 'smallAlt', 'remaining'].forEach((field) => {
+      if (!errorFields.has(field)) setFieldError(field, '');
+    });
+
+    const summary = $('#validation-summary');
+    const valid = errors.length === 0;
+    const canSend = state.connection === 'connected';
+    summary.className = 'preview-validation' + (valid ? (canSend ? '' : ' is-offline') : ' has-errors');
+    if (valid && canSend) {
+      summary.innerHTML = icon('check') + '<span><strong>Payload valid.</strong> ' + countPayloadFields(presence) + ' fields pass local validation.</span>';
+    } else if (valid) {
+      summary.innerHTML = icon('alert') + '<span><strong>Discord is offline.</strong> Payload is valid; Apply is disabled until you reconnect.</span>';
+    } else {
+      summary.innerHTML = icon('alert') + '<span><strong>' + errors.length + ' ' + (errors.length === 1 ? 'issue' : 'issues') + ' to fix.</strong> ' + escapeHtml(errors[0].message) + '</span>';
+    }
+    $('#apply-presence').disabled = !valid || !canSend;
+    $('#preview-apply').disabled = !valid || !canSend;
+
+    const payload = buildPayload(presence);
+    $('#payload-json').textContent = JSON.stringify(payload, null, 2);
+    const dirty = !presenceEquals(state.presence, state.appliedPresence);
+    const dirtyLabel = $('#presence-dirty');
+    if (dirtyLabel) dirtyLabel.textContent = dirty ? 'Unsaved changes' : 'Matches applied payload';
+    updateCounters();
+  }
+
+  function countPayloadFields(presence) {
+    let count = 0;
+    if (presence.name) count++;
+    if (presence.details) count++;
+    if (presence.state) count++;
+    if (presence.discordAppId) count++;
+    if (presence.large !== 'none') count++;
+    if (presence.small !== 'none') count++;
+    return count;
+  }
+
+  function buildPayload(presence) {
+    const payload = { application_id: presence.discordAppId };
+    if (presence.details) payload.details = presence.details;
+    if (presence.state) payload.state = presence.state;
+    if (presence.large !== 'none' || presence.small !== 'none') {
+      payload.assets = {};
+      if (presence.large !== 'none') {
+        payload.assets.large_image = presence.large;
+        if (presence.largeAlt) payload.assets.large_text = presence.largeAlt;
+      }
+      if (presence.small !== 'none') {
+        payload.assets.small_image = presence.small;
+        if (presence.smallAlt) payload.assets.small_text = presence.smallAlt;
+      }
+    }
+    if (state.timer.mode === 'elapsed') payload.timestamps = { start: Math.floor(state.timer.start / 1000) };
+    if (state.timer.mode === 'remaining') payload.timestamps = { end: Math.floor(state.timer.end / 1000) };
+    payload.instance = true;
+    return payload;
+  }
+
+  function readPresenceForm() {
+    if (!state.presence) return;
+    state.presence.name = $('#pres-name').value;
+    state.presence.details = $('#pres-details').value;
+    state.presence.state = $('#pres-state').value;
+    state.presence.discordAppId = $('#pres-appid').value;
+    state.presence.large = $('#pres-large').value;
+    state.presence.small = $('#pres-small').value;
+    state.presence.largeAlt = $('#pres-large-alt').value;
+    state.presence.smallAlt = $('#pres-small-alt').value;
+    const previousRemaining = state.timer.remainingMinutes;
+    state.timer.remainingMinutes = Number($('#pres-timer-minutes').value) || 60;
+    if (state.timer.mode === 'remaining' && state.timer.remainingMinutes !== previousRemaining) {
+      state.timer.end = Date.now() + state.timer.remainingMinutes * 60 * 1000;
+    }
+    updatePresencePreview();
+    renderOverview();
+  }
+
+  function applyPresence() {
+    const errors = validatePresence();
+    if (errors.length) {
+      showToast('Fix ' + errors.length + ' ' + (errors.length === 1 ? 'field' : 'fields') + ' before applying.', 'warn');
+      return;
+    }
+    if (state.connection !== 'connected') {
+      showToast('Discord is offline. Reconnect before applying presence.', 'warn');
+      return;
+    }
+    if (state.settings.confirmPublish) {
+      openConfirm({
+        title: 'Apply this presence?',
+        description: 'SIGNAL will send the validated activity to Discord. Confirm before the payload leaves the app.',
+        confirmLabel: 'Apply presence',
+        danger: false,
+        onConfirm: commitPresence
+      });
+      return;
+    }
+    commitPresence();
+  }
+
+  function commitPresence() {
+    if (state.connection !== 'connected') {
+      showToast('Discord is offline. Presence was not applied.', 'warn');
+      return;
+    }
+    const errors = validatePresence();
+    if (errors.length || !state.presence) return;
+    state.appliedPresence = clonePresence(state.presence);
+    const app = selectedApp();
+    if (app) {
+      app.profileName = state.presence.name;
+      app.details = state.presence.details;
+      app.state = state.presence.state;
+      app.appId = state.presence.discordAppId;
+      app.large = state.presence.large;
+      app.small = state.presence.small;
+      app.largeAlt = state.presence.largeAlt;
+      app.smallAlt = state.presence.smallAlt;
+      app.custom = state.presence.name !== app.name;
+    }
+    $('#last-applied').textContent = 'Applied at ' + nowClock() + ' \u00b7 preview only';
+    updatePresencePreview();
+    renderOverview();
+    renderApplications();
+    showToast('Presence applied in this preview. No Discord connection was used.');
+  }
+
+  function resetPresenceToDetected() {
+    const app = selectedApp();
+    if (!app) return;
+    loadPresenceForApp(app);
+    syncPresenceForm();
+    renderOverview();
+    showToast('Presence reset to the detected profile.');
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: settings
+     ------------------------------------------------------------ */
+
+  function syncSettingsForm() {
+    const s = state.settings;
+    $$('[data-setting]').forEach((control) => {
+      const name = control.dataset.setting;
+      if (!(name in s)) return;
+      if (control.getAttribute('role') === 'switch') {
+        control.setAttribute('aria-checked', String(Boolean(s[name])));
+      } else if (control.tagName === 'SELECT' || control.tagName === 'INPUT') {
+        control.value = s[name];
+      }
+    });
+    $('#startup-help').textContent = s.startup
+      ? 'Enabled. SIGNAL will start in the tray after you sign in. This preview does not change Windows startup.'
+      : 'Off by default. When enabled, SIGNAL starts in the tray after you sign in.';
+  }
+
+  function markSettingsSaved() {
+    const label = $('#settings-save');
+    if (!label) return;
+    label.textContent = 'Saved';
+    label.classList.add('is-saved');
+    clearTimeout(settingsSavedTimer);
+    settingsSavedTimer = window.setTimeout(() => {
+      label.textContent = 'All changes saved';
+      label.classList.remove('is-saved');
+    }, 1600);
+  }
+
+  function setSetting(name, value) {
+    if (!(name in state.settings)) return;
+    if (name === 'idle') value = Math.min(240, Math.max(1, Number(value) || 15));
+    if (name === 'idleGrace') value = Math.min(60, Math.max(0, Number(value) || 0));
+    state.settings[name] = value;
+    if (name === 'allowPin' && !value && state.pinned) {
+      state.pinned = false;
+      const auto = pickAutomatic();
+      state.selectedId = auto ? auto.id : null;
+      if (auto) { resetSessionTimer(); loadPresenceForApp(auto); }
+      else { state.presence = null; state.appliedPresence = null; }
+      syncPresenceForm();
+      showToast('Manual pin turned off. Selection returned to automatic.');
+    }
+    if (name === 'mode' && !state.pinned) {
+      const auto = pickAutomatic();
+      state.selectedId = auto ? auto.id : null;
+      if (auto) { resetSessionTimer(); loadPresenceForApp(auto); }
+      else { state.presence = null; state.appliedPresence = null; }
+      syncPresenceForm();
+    }
+    if (name === 'startup') {
+      syncSettingsForm();
+    }
+    markSettingsSaved();
+    renderAll();
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: diagnostics
+     ------------------------------------------------------------ */
+
+  function renderDiagnostics() {
+    const connected = state.connection === 'connected';
+    const reconnecting = state.connection === 'reconnecting';
+    const offline = state.connection === 'offline';
+    const publish = publishState();
+
+    $('#diag-ipc-state').textContent = connected ? 'Connected' : reconnecting ? 'Connecting' : 'Disconnected';
+    setDot($('#diag-ipc-dot'), connected ? 'ok' : reconnecting ? 'warn' : 'danger');
+    $('#diag-ipc-meta').textContent = connected ? 'Local pipe \u00b7 42 ms' : reconnecting ? 'Attempt 1 \u00b7 opening pipe' : 'No local pipe found';
+    $('#diag-gateway-state').textContent = connected ? 'Ready' : reconnecting ? 'Handshaking' : 'Unavailable';
+    setDot($('#diag-gateway-dot'), connected ? 'ok' : reconnecting ? 'warn' : 'danger');
+    $('#diag-gateway-meta').textContent = connected ? 'Heartbeat 42 ms' : 'No heartbeat';
+    $('#diag-publisher-state').textContent = publish === 'active' ? 'Active' : publish === 'paused' ? 'Paused' : 'Waiting';
+    setDot($('#diag-publisher-dot'), publish === 'active' ? 'ok' : publish === 'paused' ? 'warn' : 'danger');
+    $('#diag-publisher-meta').textContent = publish === 'active' ? 'Last update 8s ago' : publish === 'paused' ? 'Paused by user' : 'Discord offline';
+    $('#diag-last-check').textContent = 'Checked just now';
+    $('#diag-action-note').textContent = connected
+      ? 'Discord is reachable. No action needed.'
+      : reconnecting ? 'Opening the Discord IPC pipe\u2026' : 'Discord is not reachable. Sign in to the desktop client, then reconnect.';
+    $('#diag-disconnect').disabled = !connected;
+    $('#diag-reconnect').disabled = reconnecting;
+    $('#diag-reconnect').querySelector('span').textContent = reconnecting ? 'Reconnecting\u2026' : 'Reconnect';
+
+    const adapters = [
+      { name: 'Discord IPC', detail: connected ? 'Local pipe \u00b7 pid 14872' : 'Local pipe', state: connected ? 'Connected' : reconnecting ? 'Connecting' : 'Disconnected', kind: connected ? 'ok' : reconnecting ? 'warn' : 'danger' },
+      { name: 'RPC gateway', detail: connected ? 'Heartbeat 42 ms' : 'No heartbeat', state: connected ? 'Ready' : reconnecting ? 'Handshaking' : 'Unavailable', kind: connected ? 'ok' : reconnecting ? 'warn' : 'danger' },
+      { name: 'Application detector', detail: '2s poll \u00b7 5 apps known', state: 'Running', kind: 'ok' },
+      { name: 'Presence publisher', detail: state.paused ? 'Paused by user' : connected ? 'Last update 8s ago' : 'Waiting for IPC', state: publish === 'active' ? 'Active' : publish === 'paused' ? 'Paused' : 'Waiting', kind: publish === 'active' ? 'ok' : publish === 'paused' ? 'warn' : 'danger' },
+      { name: 'Settings store', detail: 'Validated \u00b7 local', state: 'Saved', kind: 'ok' },
+      { name: 'Tray', detail: '6 menu actions', state: 'Ready', kind: 'ok' }
+    ];
+    $('#adapter-list').innerHTML = adapters.map((adapter) =>
+      '<div class="adapter-row"><div><div class="adapter-name">' + escapeHtml(adapter.name) + '</div><div class="adapter-detail">' + escapeHtml(adapter.detail) + '</div></div>' +
+      '<div class="adapter-state"><span class="dot ' + adapter.kind + '" aria-hidden="true"></span>' + escapeHtml(adapter.state) + '</div></div>'
+    ).join('');
+
+    renderLogs();
+    $('#log-pause').setAttribute('aria-pressed', String(state.logsPaused));
+    $('#log-pause-label').textContent = state.logsPaused ? 'Resume stream' : 'Pause stream';
+    $('#log-pause').querySelector('use').setAttribute('href', state.logsPaused ? '#i-play' : '#i-pause');
+    $('#log-state-dot').className = 'dot ' + (state.logsPaused ? 'warn' : 'ok');
+    $('#log-state-text').textContent = state.logsPaused ? 'Paused' : 'Streaming';
+  }
+
+  function filteredLogs() {
+    return state.logs.filter((row) => state.logFilter === 'all' || row.level === state.logFilter);
+  }
+
+  function renderLogs() {
+    const logs = filteredLogs();
+    const list = $('#log-list');
+    const buffered = state.pendingLogs.length;
+    $('#log-count').textContent = logs.length + (logs.length === 1 ? ' entry' : ' entries') + (buffered ? ' \u00b7 ' + buffered + ' buffered' : '');
+    if (!logs.length) {
+      const message = state.logs.length === 0 ? 'No log entries in this session.' : 'No ' + state.logFilter + ' entries in this session.';
+      list.innerHTML = '<div class="log-empty">' + escapeHtml(message) + (state.logFilter !== 'all' ? '<div style="margin-top:8px"><button class="btn btn-secondary btn-sm" type="button" data-action="clear-log-filter">Show all levels</button></div>' : '') + '</div>';
+      return;
+    }
+    list.innerHTML = logs.map((row) =>
+      '<div class="log-row"><span class="log-time">' + escapeHtml(row.time) + '</span>' +
+      '<span class="log-level ' + row.level + '">' + row.level.toUpperCase() + '</span>' +
+      '<span class="log-source">' + escapeHtml(row.source) + '</span>' +
+      '<span class="log-message">' + escapeHtml(row.message).replace(/\[redacted\]/g, '<span class="redacted">[redacted]</span>') + '</span></div>'
+    ).join('');
+  }
+
+  function appendLog(level, source, message) {
+    const entry = { time: nowClock(), level, source, message };
+    if (state.logsPaused) {
+      state.pendingLogs.push(entry);
+      if (state.pendingLogs.length > 200) state.pendingLogs.shift();
+      return;
+    }
+    state.logs.push(entry);
+    if (state.logs.length > 200) state.logs.shift();
+    renderLogs();
+  }
+
+  function reconnect() {
+    if (state.connection === 'reconnecting') return;
+    state.connection = 'reconnecting';
+    renderAll();
+    window.setTimeout(() => {
+      state.connection = 'connected';
+      appendLog('info', 'discord', 'Reconnected to Discord IPC. pid=14872.');
+      renderAll();
+      showToast('Discord connected. Presence will resume.', 'success');
+    }, 1100);
+  }
+
+  function disconnect() {
+    if (state.connection === 'offline') return;
+    state.connection = 'offline';
+    appendLog('warn', 'discord', 'IPC disconnected by user. SIGNAL-owned activity will not be cleared.');
+    renderAll();
+    showToast('Discord disconnected. Reconnect when you are ready.', 'warn');
+  }
+
+  /* ------------------------------------------------------------
+     Rendering: all
+     ------------------------------------------------------------ */
+
+  function renderAll() {
+    ensureSelection();
+    renderGlobal();
+    renderOverview();
+    renderApplications();
+    renderDiagnostics();
+    syncSettingsForm();
+    updatePresencePreview();
+  }
+
+  /* ------------------------------------------------------------
+     View tabs
+     ------------------------------------------------------------ */
+
+  const VIEW_NAMES = {
+    overview: 'Overview',
+    applications: 'Applications',
+    presence: 'Presence',
+    settings: 'Settings',
+    diagnostics: 'Diagnostics'
+  };
+
+  function activateView(view, options = {}) {
+    if (!VIEW_NAMES[view]) return;
+    const previous = state.view;
+    state.view = view;
+    $$('[role="tab"]').forEach((tab) => {
+      const active = tab.dataset.view === view;
+      tab.setAttribute('aria-selected', String(active));
+      tab.setAttribute('tabindex', active ? '0' : '-1');
+    });
+    $$('.view').forEach((panel) => {
+      const active = panel.id === 'view-' + view;
+      panel.hidden = !active;
+      panel.classList.toggle('is-active', active);
+    });
+    $('#breadcrumb-current').textContent = VIEW_NAMES[view];
+    document.title = 'SIGNAL \u2014 ' + VIEW_NAMES[view] + ' (preview, sample data)';
+    if (history.replaceState) history.replaceState(null, '', '#' + view);
+    if (previous !== view) {
+      const announcer = $('#view-announcer');
+      if (announcer) announcer.textContent = VIEW_NAMES[view] + ' view';
+    }
+    if (options.focusHeading) {
+      const heading = $('#view-' + view + ' h1');
+      if (heading) heading.focus();
+    }
+    if (view === 'presence') {
+      syncPresenceForm();
+      updatePresencePreview();
+    }
+    if (view === 'diagnostics') renderDiagnostics();
+    if (view === 'settings') syncSettingsForm();
+  }
+
+  function bindTabs() {
+    const tabs = $$('[role="tab"]');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => activateView(tab.dataset.view));
+      tab.addEventListener('keydown', (event) => {
+        const index = tabs.indexOf(tab);
+        let next = null;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
+        if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = tabs[(index - 1 + tabs.length) % tabs.length];
+        if (event.key === 'Home') next = tabs[0];
+        if (event.key === 'End') next = tabs[tabs.length - 1];
+        if (next) {
+          event.preventDefault();
+          next.focus();
+          activateView(next.dataset.view);
+        }
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------
+     Dialogs
+     ------------------------------------------------------------ */
+
+  function openConfirm(options) {
+    const dialog = $('#confirm-dialog');
+    $('#confirm-title').textContent = options.title;
+    $('#confirm-desc').textContent = options.description;
+    const action = $('#confirm-action');
+    action.textContent = options.confirmLabel || 'Confirm';
+    action.className = 'btn ' + (options.danger === false ? 'btn-primary' : 'btn-danger-solid');
+    state.confirmAction = options.onConfirm || null;
+    dialog.returnValue = '';
+    dialog.showModal();
+    if (options.danger === false) action.focus();
+    else $('#confirm-cancel').focus();
+  }
+
+  function bindConfirmDialog() {
+    const dialog = $('#confirm-dialog');
+    dialog.addEventListener('close', () => {
+      if (dialog.returnValue === 'confirm' && typeof state.confirmAction === 'function') {
+        const action = state.confirmAction;
+        state.confirmAction = null;
+        action();
+      } else {
+        state.confirmAction = null;
+      }
+    });
+  }
+
+  function openProfile(appId, trigger) {
+    const app = appById(appId);
+    if (!app) return;
+    state.profileAppId = appId;
+    state.profileTrigger = trigger || null;
+    $('#profile-title').textContent = 'Edit ' + app.name + ' profile';
+    $('#profile-name').value = app.profileName;
+    $('#profile-name-count').textContent = app.profileName.length + '/64';
+    $('#profile-process').textContent = app.process + ' \u00b7 detected process';
+    $('#profile-cap').value = String(app.capability);
+    $('#profile-enabled').setAttribute('aria-checked', String(app.enabled));
+    $('#profile-error').textContent = '';
+    const dialog = $('#profile-dialog');
+    dialog.showModal();
+    $('#profile-name').focus();
+    $('#profile-name').select();
+  }
+
+  function bindProfileDialog() {
+    const dialog = $('#profile-dialog');
+    const nameInput = $('#profile-name');
+    nameInput.addEventListener('input', () => {
+      $('#profile-name-count').textContent = nameInput.value.length + '/64';
+      $('#profile-error').textContent = '';
+    });
+    $('#profile-enabled').addEventListener('click', () => {
+      const button = $('#profile-enabled');
+      button.setAttribute('aria-checked', button.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+    });
+    $('#profile-cancel').addEventListener('click', () => dialog.close());
+    $('#profile-save').addEventListener('click', () => {
+      const app = appById(state.profileAppId);
+      if (!app) return;
+      const name = nameInput.value.trim();
+      if (!name) {
+        $('#profile-error').textContent = 'Display name is required.';
+        nameInput.focus();
+        return;
+      }
+      app.profileName = name;
+      app.capability = Number($('#profile-cap').value);
+      app.custom = name !== app.name;
+      const shouldEnable = $('#profile-enabled').getAttribute('aria-checked') === 'true';
+      if (shouldEnable !== app.enabled) {
+        app.enabled = shouldEnable;
+        if (!app.enabled && state.selectedId === app.id) {
+          state.pinned = false;
+          state.selectedId = null;
+          const auto = pickAutomatic();
+          if (auto) {
+            state.selectedId = auto.id;
+            resetSessionTimer();
+            loadPresenceForApp(auto);
+            syncPresenceForm();
+          } else {
+            state.presence = null;
+            state.appliedPresence = null;
+            syncPresenceForm();
+          }
+        }
+      }
+      if (state.selectedId === app.id) {
+        state.presence.name = app.profileName;
+        syncPresenceForm();
+      }
+      if (!state.selectedId) {
+        const auto = pickAutomatic();
+        if (auto) {
+          state.selectedId = auto.id;
+          resetSessionTimer();
+          loadPresenceForApp(auto);
+          syncPresenceForm();
+        }
+      }
+      dialog.close();
+      renderAll();
+      showToast('Profile saved for ' + app.name + '.');
+    });
+    dialog.addEventListener('close', () => {
+      if (state.profileTrigger && state.profileTrigger.isConnected) state.profileTrigger.focus();
+      state.profileTrigger = null;
+    });
+  }
+
+  /* ------------------------------------------------------------
+     Event binding
+     ------------------------------------------------------------ */
+
+  function bindEvents() {
+    document.addEventListener('click', (event) => {
+      const goto = event.target.closest('[data-goto]');
+      if (goto) {
+        activateView(goto.dataset.goto, { focusHeading: true });
+        return;
+      }
+      const action = event.target.closest('[data-action]');
+      if (action) {
+        const name = action.dataset.action;
+        if (name === 'toggle-pause') {
+          state.paused = !state.paused;
+          renderAll();
+          showToast(state.paused ? 'Presence paused. Discord will clear the SIGNAL activity.' : 'Presence resumed.', state.paused ? 'warn' : 'success');
+        }
+        if (name === 'reconnect') reconnect();
+        if (name === 'refresh-scan') {
+          $('#app-scan-note').textContent = 'Last scan just now';
+          showToast('Detection scan complete. ' + state.apps.length + ' applications known.');
+        }
+        if (name === 'clear-search') {
+          state.search = '';
+          state.filter = 'all';
+          $('#app-search').value = '';
+          renderApplications();
+        }
+        if (name === 'copy-logs') {
+          const text = state.logs.map((row) => '[' + row.time + '] ' + row.level.toUpperCase() + ' ' + row.source + ': ' + row.message).join('\n');
+          copyText(text, 'Logs copied (redacted).');
+        }
+        if (name === 'clear-logs') {
+          openConfirm({
+            title: 'Clear local logs?',
+            description: 'This removes all entries shown in this session. It cannot be undone. Nothing is deleted from disk in this preview.',
+            confirmLabel: 'Clear logs',
+            onConfirm: () => {
+              state.logs = [];
+              state.pendingLogs = [];
+              renderLogs();
+              showToast('Local log entries cleared (preview).');
+            }
+          });
+        }
+        if (name === 'copy-diagnostics') {
+          const health = $('#diag-ipc-state').textContent + ' / ' + $('#diag-gateway-state').textContent + ' / ' + $('#diag-publisher-state').textContent;
+          const text = 'SIGNAL diagnostics (sample)\nHealth: ' + health + '\nApps: ' + state.apps.map((app) => app.name + ' L' + app.capability).join(', ') + '\n\n' +
+            state.logs.map((row) => '[' + row.time + '] ' + row.level.toUpperCase() + ' ' + row.source + ': ' + row.message).join('\n');
+          copyText(text, 'Redacted diagnostics prepared.');
+        }
+        if (name === 'clear-log-filter') {
+          state.logFilter = 'all';
+          $('#log-level').value = 'all';
+          renderLogs();
+        }
+        if (name === 'reset-settings') {
+          openConfirm({
+            title: 'Reset SIGNAL settings?',
+            description: 'Selection, idle, privacy, connection, and tray preferences return to their defaults. Application profiles and logs are kept.',
+            confirmLabel: 'Reset settings',
+            onConfirm: () => {
+              state.settings = { ...DEFAULT_SETTINGS };
+              syncSettingsForm();
+              renderAll();
+              showToast('Settings reset to defaults (preview).');
+            }
+          });
+        }
+        if (name === 'copy-guidance') {
+          copyText('AMWin-RP and SIGNAL can both run. If Discord shows the wrong activity, pause SIGNAL; do not restart Discord or clear another app\u2019s activity. SIGNAL never reads AMWin-RP settings or credentials.', 'AMWin-RP guidance copied.');
+        }
+        return;
+      }
+
+      const toggle = event.target.closest('[data-toggle]');
+      if (toggle) {
+        toggleEnabled(toggle.dataset.toggle);
+        return;
+      }
+      const pin = event.target.closest('[data-pin]');
+      if (pin) {
+        const id = pin.dataset.pin;
+        if (state.selectedId === id && state.pinned) unpin();
+        else selectApp(id);
+        return;
+      }
+      const profile = event.target.closest('[data-profile]');
+      if (profile) {
+        openProfile(profile.dataset.profile, profile);
+        return;
+      }
+      const filter = event.target.closest('[data-filter]');
+      if (filter) {
+        state.filter = filter.dataset.filter;
+        renderApplications();
+      }
+    });
+
+    $('#app-search')?.addEventListener('input', (event) => {
+      state.search = event.target.value;
+      renderApplications();
+    });
+
+    document.addEventListener('change', (event) => {
+      const priority = event.target.closest('[data-priority]');
+      if (priority) {
+        movePriority(priority.dataset.priority, priority.value);
+        return;
+      }
+      const setting = event.target.closest('[data-setting]');
+      if (setting) {
+        const name = setting.dataset.setting;
+        if (setting.getAttribute('role') === 'switch') return;
+        const value = setting.tagName === 'INPUT' && setting.type === 'number' ? Number(setting.value) : setting.value;
+        setSetting(name, value);
+      }
+    });
+
+    document.addEventListener('click', (event) => {
+      const setting = event.target.closest('[data-setting][role="switch"]');
+      if (!setting) return;
+      const name = setting.dataset.setting;
+      const value = setting.getAttribute('aria-checked') !== 'true';
+      setting.setAttribute('aria-checked', String(value));
+      setSetting(name, value);
+    });
+
+    $('#log-level')?.addEventListener('change', (event) => {
+      state.logFilter = event.target.value;
+      renderLogs();
+    });
+
+    $('#log-pause')?.addEventListener('click', () => {
+      state.logsPaused = !state.logsPaused;
+      let buffered = 0;
+      if (!state.logsPaused) {
+        buffered = state.pendingLogs.length;
+        state.logs.push(...state.pendingLogs);
+        if (state.logs.length > 200) state.logs = state.logs.slice(-200);
+        state.pendingLogs = [];
+      }
+      renderDiagnostics();
+      showToast(
+        state.logsPaused
+          ? 'Log stream paused. New entries will be buffered.'
+          : 'Log stream resumed' + (buffered ? '. ' + buffered + ' buffered ' + (buffered === 1 ? 'entry' : 'entries') + ' added.' : '.'),
+        state.logsPaused ? 'warn' : 'neutral'
+      );
+    });
+
+    $('#diag-disconnect')?.addEventListener('click', disconnect);
+
+    document.addEventListener('keydown', (event) => {
+      const target = event.target;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      if (event.key === '/' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        activateView('applications', { focusHeading: false });
+        const search = $('#app-search');
+        if (search) search.focus();
+      }
+      if (event.key === 'Escape' && target && target.id === 'app-search') {
+        if (state.search) {
+          state.search = '';
+          target.value = '';
+          renderApplications();
+        }
+      }
+    });
+
+    /* Presence form */
+    const presenceForm = $('#presence-form');
+    presenceForm?.addEventListener('input', (event) => {
+      if (!event.target.matches('input, textarea, select')) return;
+      readPresenceForm();
+    });
+    presenceForm?.addEventListener('change', (event) => {
+      if (event.target.id === 'pres-appid') {
+        const app = selectedApp();
+        if (app) app.appId = event.target.value;
+      }
+      if (event.target.id === 'pres-timer-mode') {
+        state.timer.mode = event.target.value;
+        $('#pres-timer-minutes').disabled = state.timer.mode !== 'remaining';
+        if (state.timer.mode === 'remaining') {
+          state.timer.end = Date.now() + state.timer.remainingMinutes * 60 * 1000;
+        }
+        $('#timer-note').textContent = state.timer.mode === 'hidden'
+          ? 'No timestamp is sent to Discord'
+          : state.timer.mode === 'remaining'
+            ? 'Discord counts down to the end time'
+            : 'Elapsed time starts when the activity is selected';
+      }
+      readPresenceForm();
+    });
+    presenceForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      applyPresence();
+    });
+    $('#preview-apply')?.addEventListener('click', applyPresence);
+    $('#reset-presence')?.addEventListener('click', resetPresenceToDetected);
+    $('#preview-reset')?.addEventListener('click', resetPresenceToDetected);
+    $('#pres-timer-reset')?.addEventListener('click', () => {
+      resetSessionTimer();
+      $('#rail-session').textContent = formatDuration(elapsedSeconds());
+      $('#rail-session-meta').textContent = sessionStartText();
+      updatePresencePreview();
+      renderOverview();
+      showToast('Session timer reset.');
+    });
+    $('#privacy-check-btn')?.addEventListener('click', () => {
+      const text = $('#pres-details').value + ' ' + $('#pres-state').value + ' ' + $('#pres-name').value;
+      const matches = text.match(/[A-Za-z]:[\\/]|\/Users\/|\/home\/|token|secret|@[^\s]+/gi);
+      const result = $('#privacy-result');
+      if (matches) {
+        const unique = [...new Set(matches.map((value) => value.trim()).filter(Boolean))];
+        result.textContent = 'Review: ' + unique.slice(0, 4).join(', ') + (unique.length > 4 ? ' and more' : '');
+        result.classList.add('is-warn');
+        showToast('The text contains strings that may be private. Review them before publishing.', 'warn');
+      } else {
+        result.textContent = 'No absolute paths, usernames, or token-like strings found.';
+        result.classList.remove('is-warn');
+      }
+    });
+
+    /* Initial hash */
+    const hash = window.location.hash.replace('#', '');
+    if (VIEW_NAMES[hash]) {
+      state.view = hash;
+      $$('[role="tab"]').forEach((tab) => {
+        const active = tab.dataset.view === hash;
+        tab.setAttribute('aria-selected', String(active));
+        tab.setAttribute('tabindex', active ? '0' : '-1');
+      });
+      $$('.view').forEach((panel) => {
+        const active = panel.id === 'view-' + hash;
+        panel.hidden = !active;
+        panel.classList.toggle('is-active', active);
+      });
+      $('#breadcrumb-current').textContent = VIEW_NAMES[hash];
+    }
+  }
+
+  /* ------------------------------------------------------------
+     Boot
+     ------------------------------------------------------------ */
+
+  function tick() {
+    const seconds = timerText();
+    if (seconds) {
+      $$('[data-timer]').forEach((node) => { node.textContent = seconds; });
+    }
+    $('#rail-session').textContent = formatDuration(elapsedSeconds());
+    if (state.view === 'presence' && state.presence) {
+      $('#payload-json').textContent = JSON.stringify(buildPayload(state.presence), null, 2);
+    }
+  }
+
+  function boot() {
+    const app = selectedApp();
+    loadPresenceForApp(app);
+    bindTabs();
+    bindConfirmDialog();
+    bindProfileDialog();
+    bindEvents();
+    syncPresenceForm();
+    renderAll();
+    activateView(state.view);
+    window.setInterval(tick, 1000);
+    // Expose a tiny read-only-ish inspection surface for design verification.
+    window.__SIGNAL_PREVIEW__ = {
+      state,
+      activateView,
+      version: '0.1.0-preview'
+    };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

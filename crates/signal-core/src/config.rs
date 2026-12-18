@@ -22,6 +22,9 @@ pub const MAX_PRESENCE_BUTTONS: usize = 2;
 /// Upper bound for user-muted observed application keys. Muting only
 /// hides unconfigured rows in the Running views; it never alters sharing.
 pub const MAX_MUTED_APPS: usize = 256;
+/// Upper bound for explicit Smart Auto visibility overrides, keyed by
+/// profile id (configured apps) or canonical app key (observed apps).
+pub const MAX_AUTO_SHOW_OVERRIDES: usize = 512;
 pub const MIN_PRIORITY: i32 = 0;
 pub const MAX_PRIORITY: i32 = 1000;
 
@@ -31,6 +34,30 @@ pub enum TransportMode {
     #[default]
     Mock,
     Live,
+}
+
+/// Discovery/publication policy. `Manual` is the v2.3.0 behavior: only
+/// explicitly enabled apps may appear. `Smart` additionally auto-shows
+/// eligible open applications unless the built-in blocklist
+/// (`crate::auto_show`) or an explicit per-app mute hides them. Defaults to
+/// `Manual` so migrated configurations never start broadcasting apps the
+/// owner has not chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoShowMode {
+    #[default]
+    Manual,
+    Smart,
+}
+
+/// Explicit per-app Smart Auto decision. Always wins over the built-in
+/// blocklist and the stored enabled state in Smart mode; ignored in Manual
+/// mode (where the stored enabled state remains authoritative).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoShowVisibility {
+    Allow,
+    Mute,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +130,19 @@ pub struct Config {
     /// configured rule. Legacy files without this key load empty.
     #[serde(default)]
     pub muted_apps: Vec<String>,
+    /// Smart Auto policy (v2.4). Legacy files without these keys deserialize
+    /// to `Manual` with browsers excluded and no per-app overrides, so an
+    /// upgrade never changes what is published until the owner opts in.
+    #[serde(default)]
+    pub auto_show_mode: AutoShowMode,
+    /// Whether Smart Auto may auto-show browsers. Per-browser explicit
+    /// allows always win regardless of this setting.
+    #[serde(default)]
+    pub smart_auto_include_browsers: bool,
+    /// Explicit per-app Smart Auto decisions keyed by profile id
+    /// (configured apps) or canonical app key (observed running apps).
+    #[serde(default)]
+    pub auto_show_overrides: BTreeMap<String, AutoShowVisibility>,
     pub discovery: DiscoveryConfig,
     pub experience: ExperienceConfig,
     /// Passive GitHub Releases update check preference (enabled by default).
@@ -133,6 +173,9 @@ impl Default for Config {
             custom_profiles: Vec::new(),
             universal_apps: Vec::new(),
             muted_apps: Vec::new(),
+            auto_show_mode: AutoShowMode::Manual,
+            smart_auto_include_browsers: false,
+            auto_show_overrides: BTreeMap::new(),
             discovery: DiscoveryConfig::default(),
             experience: ExperienceConfig::default(),
             check_for_updates: true,
@@ -956,6 +999,21 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
         }
     }
 
+    if config.auto_show_overrides.len() > MAX_AUTO_SHOW_OVERRIDES {
+        issues.push(ConfigIssue::error(
+            "autoShowOverrides",
+            format!("at most {MAX_AUTO_SHOW_OVERRIDES} Smart Auto overrides are supported"),
+        ));
+    }
+    for key in config.auto_show_overrides.keys() {
+        if !is_valid_auto_show_key(key) {
+            issues.push(ConfigIssue::error(
+                format!("autoShowOverrides.{key}"),
+                "Smart Auto override key is not a canonical local identity",
+            ));
+        }
+    }
+
     issues
 }
 
@@ -1221,6 +1279,17 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             "invalid or duplicate muted application keys were removed",
         ));
         config.muted_apps = sanitized_muted;
+    }
+
+    // Smart Auto overrides: drop invalid keys and cap the map so a bad
+    // hand-edited file can never trip strict validation on load.
+    let sanitized_overrides = sanitize_auto_show_overrides(&config.auto_show_overrides);
+    if sanitized_overrides != config.auto_show_overrides {
+        issues.push(ConfigIssue::warning(
+            "autoShowOverrides",
+            "invalid or excess Smart Auto overrides were removed",
+        ));
+        config.auto_show_overrides = sanitized_overrides;
     }
 
     if config.version != CONFIG_VERSION {
@@ -1715,6 +1784,46 @@ impl Config {
         Ok(self.muted_apps.len() != before)
     }
 
+    /// The explicit Smart Auto decision for one profile id or canonical
+    /// app key, when the owner has made one.
+    pub fn auto_show_override(&self, key: &str) -> Option<AutoShowVisibility> {
+        self.auto_show_overrides.get(key).copied()
+    }
+
+    /// Records (`Some`) or clears (`None`) one explicit Smart Auto decision.
+    /// Returns `Ok(true)` when the map changed. Keys must be profile ids or
+    /// canonical app keys; anything else is rejected rather than stored.
+    pub fn set_auto_show_override(
+        &mut self,
+        key: &str,
+        visibility: Option<AutoShowVisibility>,
+    ) -> Result<bool, String> {
+        let key = key.trim();
+        if !is_valid_auto_show_key(key) {
+            return Err(
+                "Use a canonical application key or profile id for a Smart Auto override."
+                    .to_string(),
+            );
+        }
+        match visibility {
+            Some(visibility) => {
+                if self.auto_show_overrides.get(key) == Some(&visibility) {
+                    return Ok(false);
+                }
+                if !self.auto_show_overrides.contains_key(key)
+                    && self.auto_show_overrides.len() >= MAX_AUTO_SHOW_OVERRIDES
+                {
+                    return Err(format!(
+                        "At most {MAX_AUTO_SHOW_OVERRIDES} Smart Auto overrides are supported."
+                    ));
+                }
+                self.auto_show_overrides.insert(key.to_string(), visibility);
+                Ok(true)
+            }
+            None => Ok(self.auto_show_overrides.remove(key).is_some()),
+        }
+    }
+
     /// Sets one profile's priority wherever it is stored (built-in
     /// override, custom profile, or universal rule). Returns false for
     /// unknown profiles or out-of-range values.
@@ -1831,6 +1940,35 @@ pub fn normalize_muted_app_key(key: &str) -> Option<String> {
         return None;
     }
     Some(normalized)
+}
+
+/// Whether a Smart Auto override key is a safe local identity: a profile
+/// id (configured apps) or a canonical app key (observed running apps).
+/// Keys never contain paths, so they cannot smuggle filesystem locations.
+pub fn is_valid_auto_show_key(key: &str) -> bool {
+    if key.is_empty()
+        || key
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\' || c == '/')
+    {
+        return false;
+    }
+    is_valid_profile_id(key) || crate::identity::is_valid_app_key(key)
+}
+
+fn sanitize_auto_show_overrides(
+    values: &BTreeMap<String, AutoShowVisibility>,
+) -> BTreeMap<String, AutoShowVisibility> {
+    let mut out = BTreeMap::new();
+    for (key, visibility) in values {
+        if is_valid_auto_show_key(key) {
+            out.insert(key.clone(), *visibility);
+        }
+        if out.len() >= MAX_AUTO_SHOW_OVERRIDES {
+            break;
+        }
+    }
+    out
 }
 
 fn sanitize_muted_app_keys(values: &[String]) -> Vec<String> {
@@ -2648,6 +2786,135 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.field == "customProfiles.bad-icon.iconUrl"));
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn v230_config_without_auto_show_fields_migrates_to_manual() {
+        // A v2.3.0 file has no Smart Auto keys; it must load as Manual with
+        // browsers excluded and every existing value preserved.
+        let v230 = r#"{
+            "version": 2,
+            "discord": {"mode": "mock", "appId": "123456789012345678"},
+            "selection": {"mode": "foreground", "pinnedProfileId": null, "switchDebounceMs": 1200, "fallbackToPriority": true},
+            "profileOverrides": {"opencode": {"enabled": true, "priority": 100}},
+            "universalApps": [
+                {
+                    "key": "exe:notepad.exe#microsoft-corporation",
+                    "displayName": "Notepad",
+                    "exeNames": ["notepad.exe"],
+                    "company": "Microsoft Corporation",
+                    "category": "other",
+                    "activityLabel": "Writing",
+                    "enabled": true,
+                    "priority": 10,
+                    "showSessionTimer": true,
+                    "artwork": {},
+                    "addedAtMs": 1760000000000
+                }
+            ],
+            "mutedApps": ["exe:terminal.exe"]
+        }"#;
+        let parsed: Config = serde_json::from_str(v230).expect("v2.3.0 config should deserialize");
+        assert_eq!(parsed.auto_show_mode, AutoShowMode::Manual);
+        assert!(!parsed.smart_auto_include_browsers);
+        assert!(parsed.auto_show_overrides.is_empty());
+        assert_eq!(parsed.profile_overrides["opencode"].enabled, Some(true));
+        assert!(parsed.universal_apps[0].enabled);
+        assert_eq!(parsed.muted_apps, vec!["exe:terminal.exe".to_string()]);
+        assert!(validate_config(&parsed).is_empty());
+
+        let (migrated, _) = sanitize_config(parsed);
+        assert_eq!(migrated.auto_show_mode, AutoShowMode::Manual);
+        assert!(validate_config(&migrated).is_empty());
+
+        // The rewritten wire always carries the new keys explicitly.
+        let wire = serde_json::to_string(&migrated).unwrap();
+        assert!(wire.contains("\"autoShowMode\":\"manual\""), "wire: {wire}");
+        assert!(
+            wire.contains("\"smartAutoIncludeBrowsers\":false"),
+            "wire: {wire}"
+        );
+        assert!(wire.contains("\"autoShowOverrides\":{}"), "wire: {wire}");
+        let reparsed: Config = serde_json::from_str(&wire).unwrap();
+        assert_eq!(reparsed, migrated);
+    }
+
+    #[test]
+    fn auto_show_overrides_round_trip_and_validate() {
+        let mut config = Config::default();
+        assert!(config
+            .set_auto_show_override("exe:notepad.exe", Some(AutoShowVisibility::Mute))
+            .unwrap());
+        assert!(!config
+            .set_auto_show_override("exe:notepad.exe", Some(AutoShowVisibility::Mute))
+            .unwrap());
+        assert!(config
+            .set_auto_show_override("comet", Some(AutoShowVisibility::Allow))
+            .unwrap());
+        assert_eq!(
+            config.auto_show_override("exe:notepad.exe"),
+            Some(AutoShowVisibility::Mute)
+        );
+        assert_eq!(
+            config.auto_show_override("comet"),
+            Some(AutoShowVisibility::Allow)
+        );
+        assert!(validate_config(&config).is_empty());
+
+        // Clearing removes the decision; invalid keys are rejected.
+        assert!(config
+            .set_auto_show_override("exe:notepad.exe", None)
+            .unwrap());
+        assert!(!config
+            .set_auto_show_override("exe:notepad.exe", None)
+            .unwrap());
+        assert!(config
+            .set_auto_show_override(r"exe:C:\apps\app.exe", Some(AutoShowVisibility::Allow))
+            .is_err());
+
+        // Serialized round-trip keeps decisions that were recorded.
+        config
+            .set_auto_show_override("exe:chrome.exe", Some(AutoShowVisibility::Allow))
+            .unwrap();
+        let wire = serde_json::to_string(&config).unwrap();
+        let parsed: Config = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            parsed.auto_show_override("exe:chrome.exe"),
+            Some(AutoShowVisibility::Allow)
+        );
+        assert!(validate_config(&parsed).is_empty());
+    }
+
+    #[test]
+    fn auto_show_overrides_are_validated_and_sanitized_on_load() {
+        let mut config = Config::default();
+        config.auto_show_overrides.insert(
+            "exe:good.exe".to_string(),
+            AutoShowVisibility::Mute,
+        );
+        config.auto_show_overrides.insert(
+            "bad key".to_string(),
+            AutoShowVisibility::Allow,
+        );
+        config.auto_show_overrides.insert(
+            r"exe:C:\path\app.exe".to_string(),
+            AutoShowVisibility::Allow,
+        );
+        let issues = validate_config(&config);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field.starts_with("autoShowOverrides")));
+
+        let (sanitized, warnings) = sanitize_config(config);
+        assert_eq!(sanitized.auto_show_overrides.len(), 1);
+        assert_eq!(
+            sanitized.auto_show_override("exe:good.exe"),
+            Some(AutoShowVisibility::Mute)
+        );
+        assert!(warnings
+            .iter()
+            .any(|issue| issue.field == "autoShowOverrides"));
         assert!(validate_config(&sanitized).is_empty());
     }
 }

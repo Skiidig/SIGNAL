@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod arbitration;
+pub mod auto_show;
 pub mod bridge;
 pub mod capabilities;
 pub mod config;

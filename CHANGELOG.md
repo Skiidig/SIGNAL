@@ -2,6 +2,41 @@
 
 All notable changes to this release candidate are recorded here. The project has not been published.
 
+## [2.4.0] — 18 December 2026
+
+Zero-config presence: sensible Discord status on first launch, with a strict
+privacy blocklist. Existing `config.json` files load with no settings loss.
+
+### Added
+
+- **Smart Auto mode (opt-in).** New `Manual`/`Smart Auto` show-apps policy in
+  Applications and Settings. Manual keeps v2.3.0 behavior — only apps you
+  turn on appear. Smart Auto shows open regular apps automatically, while a
+  built-in blocklist keeps system tools, installers/updaters, password
+  managers (Bitwarden, 1Password, KeePassXC, Proton Pass), VPN/auth helpers,
+  and browsers hidden by default. Browsers can be included wholesale
+  ("Include browsers in Smart Auto") or allowed per browser; per-app
+  mute/allow overrides always win and survive mode switches and restarts.
+  Rows read "Shown automatically", "Muted", or "Hidden by Smart Auto".
+  Upgrades default to Manual, so nothing new is broadcast until you opt in.
+- **Expanded built-in catalog: 65 apps.** AI & coding (T3 Code, Cursor,
+  Windsurf, Claude Desktop, VS Code Insiders, Zed, JetBrains IDEs, Visual
+  Studio, Windows Terminal, Warp, Postman, Bruno, Docker Desktop, DBeaver,
+  Sublime Text, Neovim), creative/3D/CAD/media (Photoshop, Illustrator,
+  Premiere Pro, After Effects, DaVinci Resolve, AutoCAD, SketchUp, Revit,
+  Unreal Engine, Unity, Aseprite, Krita, GIMP, OBS Studio, FL Studio,
+  Ableton Live, Audacity), productivity (Obsidian, Notion, Microsoft Word /
+  Excel / PowerPoint, LibreOffice), and browsers (Zen, Arc, Chrome, Brave,
+  Firefox, Edge, Vivaldi, Opera) — all with verified Windows process
+  matching. Built-in browsers stay off by default in Smart Auto.
+- **Static Tier-2 Discord icon pack.** 512×512 PNGs in
+  `assets/discord-icons/` (built reproducibly by
+  `scripts/build-discord-icons.py`; per-icon source/license recorded in
+  `assets/discord-icons/manifest.json`) served to Discord RPC via jsDelivr
+  from this repository. Tier-1 Developer Portal artwork keys are unchanged;
+  everything else falls back cleanly to `signal_neutral`. Icons are
+  referenced by URL only and are not bundled into the binary.
+
 ## 2.3.0 — 18 December 2026
 
 Graphite UI refinement and architecture simplification. Builds default to live

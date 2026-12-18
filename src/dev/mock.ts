@@ -51,6 +51,9 @@ const baseConfig: Config = {
   customProfiles: [],
   universalApps: [],
   mutedApps: [],
+  autoShowMode: "manual",
+  smartAutoIncludeBrowsers: false,
+  autoShowOverrides: {},
   discovery: { showRunningApps: true, maxRunningApps: 60, maxCatalogEntries: 500 },
   experience: { onboardingCompleted: false },
   checkForUpdates: true,
@@ -379,7 +382,7 @@ function makeSample(): DashboardState {
       amwinDetected: true,
       startupRegistered: false,
       bridgeDirectoryDisplay: "%LOCALAPPDATA%\\SIGNAL\\profiles\\profile-daily\\bridge",
-      version: "2.3.0",
+      version: "2.4.0",
       publicationScope: "Preview / mock build — live Discord publication disabled",
       livePublicationAvailable: false,
       liveConsentGranted: false,
@@ -1117,6 +1120,26 @@ export async function mockInvoke(
           }
         } else {
           draft.config.mutedApps = draft.config.mutedApps.filter((item) => item !== key);
+        }
+      });
+      return getMockState();
+    }
+    case "set_auto_show_override": {
+      rejectFailedSave();
+      const key = args.key;
+      const visibility = args.visibility;
+      if (
+        typeof key !== "string" ||
+        (visibility !== null && visibility !== "allow" && visibility !== "mute")
+      ) {
+        throw new Error("Use a canonical application key or profile id for a Smart Auto override.");
+      }
+      setState((draft) => {
+        if (!draft.config.autoShowOverrides) draft.config.autoShowOverrides = {};
+        if (visibility === null) {
+          delete draft.config.autoShowOverrides[key];
+        } else {
+          draft.config.autoShowOverrides[key] = visibility;
         }
       });
       return getMockState();

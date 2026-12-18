@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Category, ConnectionInfo } from "../../lib/types";
+import type { AutoShowMode, AutoShowVisibility, Category, ConnectionInfo } from "../../lib/types";
+import { AUTO_SHOW_MANUAL_HINT, AUTO_SHOW_SMART_HINT } from "../autoShow";
 import type { UiCatalogEntry, UiRule, UiRunningApp, UiSettings, UiTrace } from "../types";
 import { hasSessionStart } from "../sessionClock";
 import { Icon } from "../Icons";
@@ -14,6 +15,7 @@ import { isSystemNoiseApp } from "./applications/systemApps";
 import { useMediaQuery } from "./applications/useMediaQuery";
 import {
   emptySanitizedDraft,
+  matchesCategoryFilter,
   type AppsTab,
   type CategoryFilter,
   type EligibilityFilter,
@@ -65,6 +67,8 @@ export function ApplicationsView({
   onSetObservedAppMuted,
   onMoveProfilePriority,
   onRescanCatalog,
+  onUpdateSettings,
+  onSetAutoShowOverride,
 }: {
   connection?: ConnectionInfo;
   settings: UiSettings;
@@ -105,6 +109,8 @@ export function ApplicationsView({
   onSetObservedAppMuted: (key: string, muted: boolean) => void;
   onMoveProfilePriority: (profileId: string, direction: "up" | "down") => Promise<boolean> | void;
   onRescanCatalog: () => void;
+  onUpdateSettings: (mutate: (draft: UiSettings) => void, toast?: string) => void;
+  onSetAutoShowOverride: (key: string, visibility: AutoShowVisibility) => Promise<boolean>;
 }) {
   const isLiveTransport = connection?.mode === "live" || settings.discordMode === "live";
   const isUltrawide = useMediaQuery("(min-width: 1680px)");
@@ -363,9 +369,10 @@ export function ApplicationsView({
       runningApps.filter((app) => {
         const rule = rules.find((r) => r.key === app.key || r.id === app.profileId);
         const name = rule?.displayName ?? app.displayName;
-        if (category !== "all" && (rule?.category ?? app.category) !== category) return false;
-        if (eligibility === "enabled" && !rule?.enabled) return false;
-        if (eligibility === "disabled" && (!rule || rule.enabled)) return false;
+        if (!matchesCategoryFilter(category, rule?.category ?? app.category)) return false;
+        const effectiveShown = rule ? rule.enabled : app.enabled;
+        if (eligibility === "enabled" && !effectiveShown) return false;
+        if (eligibility === "disabled" && effectiveShown) return false;
         if (eligibility === "detected" && rule) return false;
         if (!needle) return true;
         return (
@@ -423,7 +430,7 @@ export function ApplicationsView({
     () =>
       catalog.filter((entry) => {
         const rule = rules.find((r) => r.key === entry.key);
-        if (category !== "all" && entry.category !== category) return false;
+        if (!matchesCategoryFilter(category, entry.category)) return false;
         if (eligibility === "enabled" && !rule?.enabled) return false;
         if (eligibility === "disabled" && (!rule || rule.enabled)) return false;
         if (eligibility === "detected" && rule) return false;
@@ -440,7 +447,7 @@ export function ApplicationsView({
   const filteredConfigured = useMemo(
     () =>
       rules.filter((rule) => {
-        if (category !== "all" && rule.category !== category) return false;
+        if (!matchesCategoryFilter(category, rule.category)) return false;
         if (eligibility === "enabled" && !rule.enabled) return false;
         if (eligibility === "disabled" && rule.enabled) return false;
         if (eligibility === "detected") return false;
@@ -661,6 +668,26 @@ export function ApplicationsView({
         </div>
       </div>
 
+      <div className="apps-autoshow-bar">
+        <span className="field-label">Show apps</span>
+        <Segmented<AutoShowMode>
+          label="Show apps"
+          value={settings.autoShowMode}
+          options={[
+            { value: "manual", label: "Manual" },
+            { value: "smart", label: "Smart Auto" },
+          ]}
+          onChange={(mode) =>
+            onUpdateSettings((draft) => {
+              draft.autoShowMode = mode;
+            })
+          }
+        />
+        <span className="field-hint" role="status">
+          {settings.autoShowMode === "smart" ? AUTO_SHOW_SMART_HINT : AUTO_SHOW_MANUAL_HINT}
+        </span>
+      </div>
+
       {tab === "installed" && catalogPartial ? (
         <div className="inline-alert" role="status">
           <span>
@@ -701,6 +728,7 @@ export function ApplicationsView({
           onToggleRule={handleToggleRule}
           onEnableUnconfigured={handleEnableUnconfigured}
           onSetObservedAppMuted={onSetObservedAppMuted}
+          onSetAutoShowOverride={onSetAutoShowOverride}
           onMovePriority={(ruleId, direction) => void handleMovePriority(ruleId, direction)}
         />
 

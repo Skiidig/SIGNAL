@@ -312,7 +312,11 @@ mod tests {
         use crate::config::{Config, CustomProfile, PriorityMove};
 
         let mut config = Config::default();
-        for (id, priority) in [("fixture-a", 30), ("fixture-b", 20), ("fixture-c", 10)] {
+        // Fixture priorities sit above every built-in (max 100) so the
+        // three fixtures stay consecutive in the global order; with the
+        // expanded catalog, low priorities would interleave with built-ins
+        // and a one-step move would swap with a built-in instead.
+        for (id, priority) in [("fixture-a", 990), ("fixture-b", 980), ("fixture-c", 970)] {
             config.custom_profiles.push(CustomProfile {
                 id: id.to_string(),
                 display_name: id.to_string(),

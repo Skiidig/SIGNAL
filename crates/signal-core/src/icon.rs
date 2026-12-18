@@ -8,6 +8,33 @@ pub const DEFAULT_SIGNAL_ASSET_KEY: &str = "signal_neutral";
 pub const MAX_ICON_URL_CHARS: usize = 256;
 pub const DASHBOARD_ICONS_BASE_URL: &str =
     "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png";
+/// Tier-2 artwork CDN base. Tier-2 built-ins reference `<base>/<id>.png`
+/// hosted in `assets/discord-icons/` of the SIGNAL repository; Tier-1
+/// profiles keep their owner-uploaded Portal keys and anything unknown
+/// falls back to `signal_neutral`.
+pub const TIER2_ICON_BASE_URL: &str =
+    "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons";
+
+/// Tier-2 icon URL for a built-in profile id: `{TIER2_ICON_BASE_URL}/{id}.png`.
+///
+/// Ids are static built-in identifiers, validated defensively: only
+/// lowercase letters, digits, `-` and `_` (not leading/trailing `-`) are
+/// accepted. Anything else (including path traversal) falls back to the
+/// neutral asset key instead of producing a URL.
+pub fn tier2_icon_url(id: &str) -> String {
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if valid {
+        format!("{TIER2_ICON_BASE_URL}/{id}.png")
+    } else {
+        DEFAULT_SIGNAL_ASSET_KEY.to_string()
+    }
+}
 
 /// Strictly validates an `https://` URL up to `max_chars` characters.
 ///
@@ -434,6 +461,34 @@ mod tests {
                 resolve_app_icon(app_name, exe_name, None),
                 format!("{DASHBOARD_ICONS_BASE_URL}/{expected_slug}.png"),
                 "failed for ({app_name}, {exe_name})"
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_icon_url_is_the_exact_cdn_url_for_valid_ids() {
+        assert_eq!(
+            TIER2_ICON_BASE_URL,
+            "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons"
+        );
+        assert_eq!(
+            tier2_icon_url("cursor"),
+            "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/cursor.png"
+        );
+        assert_eq!(
+            tier2_icon_url("microsoft-powerpoint"),
+            "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/microsoft-powerpoint.png"
+        );
+        assert!(is_valid_icon_url(&tier2_icon_url("cursor")));
+    }
+
+    #[test]
+    fn tier2_icon_url_rejects_traversal_and_malformed_ids() {
+        for id in ["", "../evil", "a/b", "a\\b", "Cursor", "-cursor", "cursor-", "cu rsor"] {
+            assert_eq!(
+                tier2_icon_url(id),
+                DEFAULT_SIGNAL_ASSET_KEY,
+                "id {id:?} must fall back to the neutral key"
             );
         }
     }

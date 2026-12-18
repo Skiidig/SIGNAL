@@ -5,6 +5,8 @@
 import type {
   ArtworkConfig,
   AppSource,
+  AutoShowMode,
+  AutoShowVisibility,
   CapabilityLevel,
   Category,
   ConnectionInfo,
@@ -18,6 +20,7 @@ import type {
   SelectionSource,
   UniversalApp,
 } from "../lib/types";
+import type { ShownStatus } from "./autoShow";
 
 export interface UiRule {
   id: string;
@@ -46,6 +49,8 @@ export interface UiRule {
   addedAtMs: number;
   running: boolean;
   sessionStartMs: number | null;
+  /** Why this rule shows or stays hidden (Smart Auto classification). */
+  shownStatus: ShownStatus;
 }
 
 export interface UiRunningApp {
@@ -63,6 +68,8 @@ export interface UiRunningApp {
   configured: boolean;
   enabled: boolean;
   sessionStartMs: number | null;
+  /** Why this running app shows or stays hidden (Smart Auto classification). */
+  shownStatus: ShownStatus;
 }
 
 export type SettingsGroup = "general" | "discord" | "privacy";
@@ -84,6 +91,9 @@ export interface UiSettings {
   smartAfkTimeoutMinutes: number;
   /** Canonical keys hidden from default Running views (display-only). */
   mutedApps: string[];
+  autoShowMode: AutoShowMode;
+  smartAutoIncludeBrowsers: boolean;
+  autoShowOverrides: Record<string, AutoShowVisibility>;
   density: "compact" | "comfortable";
   reducedMotion: boolean;
   neutralArtwork: ArtworkConfig;

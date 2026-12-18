@@ -311,6 +311,20 @@ pub fn running_apps_with_index<'a>(
                 .as_deref()
                 .and_then(|id| registry.get(id));
             let configured = profile.is_some();
+            // Configured apps report their (policy-resolved) enabled state.
+            // Unconfigured apps are enabled only when Smart Auto makes them
+            // eligible to show; in Manual mode this is always false.
+            let enabled = match profile {
+                Some(profile) => profile.enabled,
+                None => registry.smart_running_enabled(
+                    &key,
+                    &accumulated.exe_name,
+                    &accumulated.display_name,
+                    Category::Other,
+                    accumulated.package_family.as_deref(),
+                    accumulated.window_count,
+                ),
+            };
             RunningApp {
                 key,
                 display_name: accumulated.display_name,
@@ -319,7 +333,7 @@ pub fn running_apps_with_index<'a>(
                     .map(|profile| profile.category)
                     .unwrap_or(Category::Other),
                 configured,
-                enabled: profile.map(|profile| profile.enabled).unwrap_or(false),
+                enabled,
                 profile_id: profile.map(|profile| profile.id.clone()),
                 source: accumulated.profile_source.unwrap_or(AppSource::Universal),
                 window_count: accumulated.window_count,
@@ -720,5 +734,65 @@ mod tests {
         assert_eq!(catalog.entries.len(), 1);
         assert_eq!(catalog.entries[0].display_name, "Acme Studio");
         assert_eq!(catalog.entries[0].source, CatalogSource::StartMenu);
+    }
+
+    #[test]
+    fn smart_mode_marks_eligible_running_apps_enabled_and_blocked_ones_not() {
+        let snapshot = DiscoverySnapshot {
+            processes: vec![
+                windowed(process(10, 1, "notepad.exe", r"C:\Windows\notepad.exe", 1_000)),
+                windowed(process(11, 1, "chrome.exe", r"C:\Chrome\chrome.exe", 1_100)),
+                windowed(process(12, 1, "Bitwarden.exe", r"C:\Bitwarden\Bitwarden.exe", 1_200)),
+            ],
+            ..Default::default()
+        };
+        let enabled_of = |config: &Config, exe: &str| {
+            let apps = running_apps(&snapshot, &Registry::build(config), std::process::id(), 60);
+            apps.iter()
+                .find(|app| app.exe_name.eq_ignore_ascii_case(exe))
+                .unwrap_or_else(|| panic!("missing {exe} in {apps:?}"))
+                .enabled
+        };
+
+        // Manual (default): observed apps never auto-show.
+        let manual = Config::default();
+        assert!(!enabled_of(&manual, "notepad.exe"));
+
+        let mut smart = Config::default();
+        smart.auto_show_mode = crate::config::AutoShowMode::Smart;
+        assert!(
+            enabled_of(&smart, "notepad.exe"),
+            "regular open app auto-shows in Smart mode"
+        );
+        assert!(
+            !enabled_of(&smart, "chrome.exe"),
+            "browser stays hidden by default"
+        );
+        assert!(
+            !enabled_of(&smart, "Bitwarden.exe"),
+            "password manager stays hidden"
+        );
+
+        smart.smart_auto_include_browsers = true;
+        assert!(enabled_of(&smart, "chrome.exe"));
+
+        // Explicit mute by canonical key survives alongside an explicit
+        // allow for a normally blocked app. Chrome is now a built-in
+        // profile, so its explicit allow is keyed by profile id.
+        smart.smart_auto_include_browsers = false;
+        smart
+            .set_auto_show_override(
+                "exe:notepad.exe",
+                Some(crate::config::AutoShowVisibility::Mute),
+            )
+            .unwrap();
+        smart
+            .set_auto_show_override(
+                "chrome",
+                Some(crate::config::AutoShowVisibility::Allow),
+            )
+            .unwrap();
+        assert!(!enabled_of(&smart, "notepad.exe"));
+        assert!(enabled_of(&smart, "chrome.exe"));
     }
 }

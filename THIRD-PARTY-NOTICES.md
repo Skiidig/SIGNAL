@@ -43,4 +43,14 @@ The distributed frontend contains only original SIGNAL artwork created for this 
 
 SIG-04 prepares a personal-use Discord upload package under `design/discord-assets/upload-package-transparent/`. The `app_*.png` files are extracted read-only from applications installed on the owner's workstation, are excluded from Git and the production bundle, and must not be redistributed. The dark/light contact sheet and manifest under `docs/verification/sig-04-evidence/` document the proposed marks and their provenance for owner review only. No trademark license, affiliation, sponsorship, or endorsement is claimed; the marks remain the property of their respective vendors.
 
+### Discord App Icons (`assets/discord-icons/`)
+
+The repository's static Tier-2 Discord icons under `assets/discord-icons/` are referenced by URL at runtime (via jsDelivr from this repository) and are not bundled into the frontend or the release binary. They are derived from the following open-source icon packs, under their respective licenses; per-icon source, license, SHA-256 and modification notes are recorded in `assets/discord-icons/manifest.json` (rebuilt by `scripts/build-discord-icons.py`):
+
+- `homarr-labs/dashboard-icons` — Apache-2.0. Icons resized and padded to 512×512 PNG.
+- `selfhst/icons` — CC-BY-4.0. Icons resized and padded to 512×512 PNG (modified).
+- `simple-icons` — CC0-1.0. Monochrome glyphs filled with `#EDEDED` for visibility on dark Discord backgrounds, resized and padded to 512×512 PNG (modified).
+
+Product and company names are trademarks of their respective owners. No affiliation, sponsorship, or endorsement is claimed.
+
 AMWin-RP is an independent project. SIGNAL does not include, modify or redistribute its code, assets or configuration. It was reviewed as a research reference only.

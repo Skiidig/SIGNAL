@@ -19,16 +19,18 @@ use crate::state::{AppState, ConnectionInfo, EngineMsg, SelectionInfo, Timestamp
 use signal_core::activity::PresenceSnapshot;
 use signal_core::arbitration::{Arbiter, ArbitrationInput, Candidate};
 use signal_core::bridge::{parse_bridge_report, BridgeError, BridgeMetadata, BridgeStatus};
-use signal_core::config::{Config, LogLevel, TransportMode};
+use signal_core::config::{AutoShowMode, Config, LogLevel, TransportMode};
 use signal_core::discord::publisher::{ClearCause, Publisher, PublisherState, ShutdownClear};
 use signal_core::discovery::DiscoverySnapshot;
 use signal_core::model::{
-    CapabilityLevel, ConnectionState, DetectedApp, DynamicNameStatus, SelectionMode,
+    CapabilityLevel, Category, ConnectionState, DetectedApp, DynamicNameStatus, SelectionMode,
     SelectionSource,
 };
 use signal_core::presence::{build_presence, BuildInput};
 use signal_core::registry::{Registry, ResolvedProfile};
-use signal_core::session::{ProfileProcesses, SessionTracker};
+use signal_core::identity::canonical_key;
+use signal_core::session::{ProcessIdentity, ProfileProcesses, SessionTracker};
+use signal_core::universal::{resolve_root, RunningApp};
 
 const MOCK_APP_ID: &str = "000000000000000000";
 
@@ -588,10 +590,46 @@ impl EngineLoop {
 
     fn apply_discovery(&mut self, snapshot: &DiscoverySnapshot, now: i64) {
         let by_pid = snapshot.process_index();
-        let (groups, foreground_profile, amwin_running) =
+        let (groups, mut foreground_profile, amwin_running) =
             snapshot.group_with_index(&self.registry, &by_pid);
         let observed_at = snapshot.taken_at_ms.max(1);
-        let expired = self.tracker.update(&groups, observed_at);
+        let own_pid_early = std::process::id();
+        let observed_early = signal_core::universal::running_apps_with_index(
+            snapshot,
+            &self.registry,
+            own_pid_early,
+            self.config.discovery.max_running_apps as usize,
+            &by_pid,
+        );
+        // Smart Auto: eligible observed apps with no configured rule get a
+        // transient synthetic profile so they can be tracked and selected
+        // like any rule, at the lowest configured priority tier. Registry
+        // profiles always resolve first; synthetics only fill the gap.
+        let synthetic_profiles =
+            synthetic_profiles(&observed_early, self.config.auto_show_mode);
+        let synthetic_by_key: BTreeMap<String, String> = synthetic_profiles
+            .iter()
+            .filter_map(|profile| {
+                profile
+                    .app_key
+                    .as_ref()
+                    .map(|key| (key.clone(), profile.id.clone()))
+            })
+            .collect();
+        let mut all_groups = groups.clone();
+        if !synthetic_profiles.is_empty() {
+            if foreground_profile.is_none() {
+                foreground_profile =
+                    synthetic_foreground_id(snapshot, &by_pid, &synthetic_by_key, own_pid_early);
+            }
+            all_groups.extend(synthetic_groups(
+                snapshot,
+                &by_pid,
+                &synthetic_by_key,
+                own_pid_early,
+            ));
+        }
+        let expired = self.tracker.update(&all_groups, observed_at);
         for profile_id in expired {
             self.state.log(
                 LogLevel::Debug,
@@ -630,19 +668,17 @@ impl EngineLoop {
         } else if self.state.is_live_armed() && self.state.competing_publisher_detected() {
             let _ = self.state.disarm_live_session_for_competing_publisher();
         }
-        let mut observed = signal_core::universal::running_apps_with_index(
-            snapshot,
-            &self.registry,
-            own_pid,
-            self.config.discovery.max_running_apps as usize,
-            &by_pid,
-        );
+        let mut observed = observed_early;
         // Align configured running apps to the single authoritative SessionTracker
         // anchor so the running list, detected profiles, and published Discord
         // payload always agree on the exact session start timestamp.
         for app in &mut observed {
             if let Some(profile_id) = app.profile_id.as_deref() {
                 if let Some(session) = self.tracker.get(profile_id) {
+                    app.session_start_ms = Some(session.start_ms);
+                }
+            } else if let Some(synthetic_id) = synthetic_by_key.get(&app.key) {
+                if let Some(session) = self.tracker.get(synthetic_id) {
                     app.session_start_ms = Some(session.start_ms);
                 }
             }
@@ -691,7 +727,8 @@ impl EngineLoop {
             .is_active_ms(snapshot.idle_ms);
         let paused = self.state.is_paused();
 
-        let candidates = publication_candidates(&groups, &self.tracker, &self.registry);
+        let mut candidates = publication_candidates(&groups, &self.tracker, &self.registry);
+        candidates.extend(synthetic_candidates(&synthetic_profiles, &self.tracker));
 
         let decision = self.arbiter.evaluate(&ArbitrationInput {
             now_ms: observed_at,
@@ -722,8 +759,12 @@ impl EngineLoop {
             // activity while it is set, even if an older config arrived later.
             self.publish_clear(ClearCause::Policy);
         } else if let Some(profile_id) = decision.profile_id.as_deref() {
+            let profile_opt = self
+                .registry
+                .get(profile_id)
+                .or_else(|| synthetic_profiles.iter().find(|p| p.id == profile_id));
             if let (Some(profile), Some(session)) =
-                (self.registry.get(profile_id), self.tracker.get(profile_id))
+                (profile_opt, self.tracker.get(profile_id))
             {
                 let real_app_id = self.config.discord_app_id_for(profile_id);
                 let metadata = bridge_metadata.get(profile_id);
@@ -1052,6 +1093,9 @@ impl EngineLoop {
 
 fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
     previous.discord != next.discord
+        || previous.auto_show_mode != next.auto_show_mode
+        || previous.smart_auto_include_browsers != next.smart_auto_include_browsers
+        || previous.auto_show_overrides != next.auto_show_overrides
         || previous.selection != next.selection
         || previous.idle_detection != next.idle_detection
         || previous.privacy != next.privacy
@@ -1101,6 +1145,162 @@ fn publication_candidates(
                 .get(&group.profile_id)
                 .filter(|profile| profile.enabled)?;
             let session = tracker.get(&group.profile_id)?;
+            Some(Candidate {
+                profile_id: profile.id.clone(),
+                category: profile.category,
+                priority: profile.priority,
+                session_start_ms: session.start_ms,
+            })
+        })
+        .collect()
+}
+
+/// Priority for Smart Auto synthetic profiles: the same tier as a newly
+/// added universal rule, far below built-in agents/editors, so any
+/// configured application wins priority arbitration over an auto-shown one.
+const SYNTHETIC_PRIORITY: i32 = 10;
+
+/// Stable transient profile id for a Smart Auto synthetic profile. The
+/// `auto-` prefix keeps it distinct from user-rule ids (`u-…`) derived from
+/// the same canonical key, so a disabled universal rule for the same app
+/// can never shadow (or be shadowed by) the synthetic profile.
+fn synthetic_profile_id_for_key(key: &str) -> String {
+    format!(
+        "auto-{:016x}",
+        signal_core::identity::fnv1a64(key.as_bytes())
+    )
+}
+
+/// Builds transient profiles for Smart-eligible observed apps that have no
+/// configured rule. Empty outside Smart mode; the running-app derivation
+/// already resolved policy, so only unconfigured-but-enabled apps qualify.
+fn synthetic_profiles(observed: &[RunningApp], mode: AutoShowMode) -> Vec<ResolvedProfile> {
+    if mode != AutoShowMode::Smart {
+        return Vec::new();
+    }
+    observed
+        .iter()
+        .filter(|app| !app.configured && app.enabled)
+        .map(|app| ResolvedProfile {
+            id: synthetic_profile_id_for_key(&app.key),
+            display_name: app.display_name.clone(),
+            category: if signal_core::auto_show::is_browser_exe(&app.exe_name) {
+                Category::Browser
+            } else {
+                app.category
+            },
+            process_names: vec![app.exe_name.to_ascii_lowercase()],
+            path_contains: Vec::new(),
+            exclude_path_contains: Vec::new(),
+            capability: CapabilityLevel::L1,
+            adapter: signal_core::model::AdapterKind::ProcessOnly,
+            bridge_supported: false,
+            builtin: false,
+            enabled: true,
+            priority: SYNTHETIC_PRIORITY,
+            activity_label: "In use".to_string(),
+            discord_app_id: None,
+            details_template: None,
+            state_template: None,
+            show_session_timer: true,
+            artwork: signal_core::config::ArtworkConfig::default(),
+            icon_url: None,
+            buttons: Vec::new(),
+            recommended_artwork_key: None,
+            bridge_enabled: false,
+            app_key: Some(app.key.clone()),
+            source: signal_core::identity::AppSource::Universal,
+            package_family: app.package_family.clone(),
+            company: if app.company.is_empty() {
+                None
+            } else {
+                Some(app.company.clone())
+            },
+        })
+        .collect()
+}
+
+/// Groups anchored processes by synthetic profile using the same root
+/// resolution as the running-app derivation.
+fn synthetic_groups(
+    snapshot: &DiscoverySnapshot,
+    by_pid: &BTreeMap<u32, &signal_core::discovery::ProcessEntry>,
+    synthetic_by_key: &BTreeMap<String, String>,
+    own_pid: u32,
+) -> Vec<ProfileProcesses> {
+    let mut grouped: BTreeMap<String, Vec<ProcessIdentity>> = BTreeMap::new();
+    for process in &snapshot.processes {
+        if process.pid == own_pid {
+            continue;
+        }
+        let is_anchor = process.has_window || snapshot.foreground_pid == Some(process.pid);
+        if !is_anchor {
+            continue;
+        }
+        if signal_core::identity::is_system_process(&process.exe_name)
+            && !signal_core::identity::is_helper_process(&process.exe_name)
+        {
+            continue;
+        }
+        let Some(root) = resolve_root(process.pid, by_pid) else {
+            continue;
+        };
+        let key = canonical_key(
+            &root.exe_name,
+            &root.company,
+            root.package_family.as_deref(),
+        );
+        let Some(profile_id) = synthetic_by_key.get(&key) else {
+            continue;
+        };
+        grouped
+            .entry(profile_id.clone())
+            .or_default()
+            .push(ProcessIdentity {
+                pid: process.pid,
+                start_ms: process.start_ms,
+            });
+    }
+    grouped
+        .into_iter()
+        .map(|(profile_id, mut processes)| {
+            processes.sort();
+            processes.dedup();
+            ProfileProcesses {
+                profile_id,
+                processes,
+            }
+        })
+        .collect()
+}
+
+/// Resolves the foreground process to a synthetic profile id via its root
+/// application's canonical key, when the foreground app auto-shows.
+fn synthetic_foreground_id(
+    snapshot: &DiscoverySnapshot,
+    by_pid: &BTreeMap<u32, &signal_core::discovery::ProcessEntry>,
+    synthetic_by_key: &BTreeMap<String, String>,
+    own_pid: u32,
+) -> Option<String> {
+    let pid = snapshot.foreground_pid.filter(|pid| *pid != own_pid)?;
+    let root = resolve_root(pid, by_pid)?;
+    let key = canonical_key(
+        &root.exe_name,
+        &root.company,
+        root.package_family.as_deref(),
+    );
+    synthetic_by_key.get(&key).cloned()
+}
+
+/// Arbitration candidates for synthetic profiles with a live session.
+fn synthetic_candidates(
+    profiles: &[ResolvedProfile],
+    tracker: &SessionTracker,
+) -> Vec<Candidate> {
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let session = tracker.get(&profile.id)?;
             Some(Candidate {
                 profile_id: profile.id.clone(),
                 category: profile.category,
@@ -1339,5 +1539,111 @@ mod tests {
             .iter()
             .skip(1)
             .all(|(_, activity)| activity.is_none()));
+    }
+
+    fn running_app(key: &str, exe_name: &str, configured: bool, enabled: bool) -> RunningApp {
+        RunningApp {
+            key: key.to_string(),
+            display_name: "Notepad".to_string(),
+            exe_name: exe_name.to_string(),
+            category: Category::Other,
+            configured,
+            enabled,
+            profile_id: None,
+            source: signal_core::identity::AppSource::Universal,
+            window_count: 1,
+            process_count: 1,
+            foreground: false,
+            session_start_ms: Some(1_000),
+            package_family: None,
+            identity: signal_core::identity::IdentityConfidence::BasenameOnly,
+            exe_path: String::new(),
+            company: String::new(),
+        }
+    }
+
+    #[test]
+    fn synthetic_profiles_only_cover_smart_eligible_unconfigured_apps() {
+        let observed = vec![
+            running_app("exe:notepad.exe", "notepad.exe", false, true),
+            running_app("exe:chrome.exe", "chrome.exe", false, false),
+            running_app("exe:code.exe", "Code.exe", true, true),
+        ];
+        assert!(
+            synthetic_profiles(&observed, AutoShowMode::Manual).is_empty(),
+            "manual mode never synthesizes profiles"
+        );
+        let profiles = synthetic_profiles(&observed, AutoShowMode::Smart);
+        assert_eq!(profiles.len(), 1);
+        let profile = &profiles[0];
+        assert_eq!(profile.app_key.as_deref(), Some("exe:notepad.exe"));
+        assert!(profile.enabled);
+        assert!(!profile.builtin);
+        assert!(profile.id.starts_with("auto-"));
+        assert!(
+            profile.priority < Registry::build(&Config::default()).get("opencode").unwrap().priority,
+            "a configured coding agent must outrank an auto-shown app"
+        );
+        // Distinct from the universal-rule id namespace for the same key.
+        assert_ne!(
+            profile.id,
+            signal_core::identity::profile_id_for_key("exe:notepad.exe")
+        );
+    }
+
+    #[test]
+    fn synthetic_groups_and_candidates_track_the_open_window() {
+        use signal_core::discovery::ProcessEntry;
+
+        let entry = |pid: u32, name: &str, start: i64| ProcessEntry {
+            pid,
+            parent_pid: 1,
+            exe_name: name.to_string(),
+            exe_path: format!(r"C:\Fixture\{name}"),
+            start_ms: start,
+            company: String::new(),
+            product_name: String::new(),
+            has_window: true,
+            package_family: None,
+            verified_package_process: false,
+        };
+        let snapshot = DiscoverySnapshot {
+            processes: vec![
+                entry(10, "notepad.exe", 1_000),
+                entry(11, "notepad.exe", 1_100),
+                entry(12, "chrome.exe", 1_200),
+            ],
+            foreground_pid: Some(11),
+            ..Default::default()
+        };
+        let observed = vec![running_app("exe:notepad.exe", "notepad.exe", false, true)];
+        let profiles = synthetic_profiles(&observed, AutoShowMode::Smart);
+        let by_key: BTreeMap<String, String> = profiles
+            .iter()
+            .map(|profile| {
+                (
+                    profile.app_key.clone().unwrap(),
+                    profile.id.clone(),
+                )
+            })
+            .collect();
+        let by_pid = snapshot.process_index();
+        let groups =
+            synthetic_groups(&snapshot, &by_pid, &by_key, std::process::id());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].profile_id, profiles[0].id);
+        assert_eq!(groups[0].processes.len(), 2);
+        assert_eq!(
+            synthetic_foreground_id(&snapshot, &by_pid, &by_key, std::process::id()),
+            Some(profiles[0].id.clone())
+        );
+
+        let mut tracker = SessionTracker::default();
+        tracker.update(&groups, 5_000);
+        let candidates = synthetic_candidates(&profiles, &tracker);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].profile_id, profiles[0].id);
+        assert_eq!(candidates[0].session_start_ms, 1_000);
+        assert_eq!(candidates[0].priority, SYNTHETIC_PRIORITY);
     }
 }

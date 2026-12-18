@@ -952,25 +952,80 @@ mod tests {
 
     #[test]
     fn known_custom_app_auto_resolves_dashboard_icon_cdn_url() {
+        // Spotify stays a non-built-in universal example: cursor.exe is now
+        // a Tier-2 built-in, so a universal rule for it would be shadowed.
         let mut config = Config::default();
         config.universal_apps.push(UniversalApp {
-            key: "exe:cursor.exe#anysphere".into(),
-            display_name: "Cursor".into(),
-            exe_names: vec!["cursor.exe".into()],
-            company: Some("Anysphere".into()),
+            key: "exe:spotify.exe#spotify-ab".into(),
+            display_name: "Spotify".into(),
+            exe_names: vec!["spotify.exe".into()],
+            company: Some("Spotify AB".into()),
             enabled: true,
             ..Default::default()
         });
         let registry = Registry::build(&config);
         let profile = registry
-            .get(&crate::identity::profile_id_for_key("exe:cursor.exe#anysphere"))
+            .get(&crate::identity::profile_id_for_key("exe:spotify.exe#spotify-ab"))
             .unwrap()
             .clone();
         let output = build(&profile, None, PrivacyConfig::default());
         let assets = output.snapshot.activity.assets.expect("assets");
         assert_eq!(
             assets.large_image.as_deref(),
-            Some("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cursor.png")
+            Some("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/spotify.png")
+        );
+    }
+
+    #[test]
+    fn tier2_builtin_presence_uses_tier2_url_first() {
+        let output = build(&profile("zed"), None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/zed.png")
+        );
+        assert_eq!(assets.large_text.as_deref(), Some("Zed"));
+    }
+
+    #[test]
+    fn tier2_cleared_artwork_falls_back_to_signal_neutral_without_leaking() {
+        let mut config = Config::default();
+        config
+            .profile_overrides
+            .entry("zed".into())
+            .or_default()
+            .artwork_configured = true;
+        let resolved = Registry::build(&config).get("zed").unwrap().clone();
+        let output = build(&resolved, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some(crate::icon::DEFAULT_SIGNAL_ASSET_KEY)
+        );
+        assert!(
+            !assets
+                .large_image
+                .as_deref()
+                .unwrap_or_default()
+                .contains(crate::icon::TIER2_ICON_BASE_URL),
+            "a cleared Tier-2 profile must not leak its CDN URL"
+        );
+    }
+
+    #[test]
+    fn tier2_custom_icon_url_wins_in_presence() {
+        let mut config = Config::default();
+        config
+            .profile_overrides
+            .entry("zed".into())
+            .or_default()
+            .icon_url = Some("https://cdn.example.com/icons/my-zed.png".into());
+        let resolved = Registry::build(&config).get("zed").unwrap().clone();
+        let output = build(&resolved, None, PrivacyConfig::default());
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.example.com/icons/my-zed.png")
         );
     }
 
@@ -994,20 +1049,22 @@ mod tests {
 
     #[test]
     fn universal_profile_with_signal_neutral_or_empty_asset_auto_resolves_cdn_icon() {
+        // acad.exe and zen.exe are now Tier-2 built-ins, so these
+        // non-built-in universal examples use Inkscape and VLC instead.
         let cases = [
             (
-                "exe:acad.exe#autodesk",
-                "AutoCAD Architecture 2027",
-                "acad.exe",
+                "exe:inkscape.exe#inkscape",
+                "Inkscape",
+                "inkscape.exe",
                 Some("signal_neutral"),
-                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/autocad.png",
+                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/inkscape.png",
             ),
             (
-                "exe:zen.exe#zen-team",
-                "Zen Browser",
-                "zen.exe",
+                "exe:vlc.exe#videolan",
+                "VLC",
+                "vlc.exe",
                 None,
-                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/zen-browser.png",
+                "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/vlc.png",
             ),
             (
                 "exe:dsh.exe#deepseek",

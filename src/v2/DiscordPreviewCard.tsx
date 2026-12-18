@@ -5,7 +5,7 @@
 // native sanitizer; it never implements a second privacy algorithm and never
 // claims to be a live Discord message.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ConnectionInfo, PresenceSnapshot, SelectionMode } from "../lib/types";
 import type { UiRule } from "./types";
 import {
@@ -164,10 +164,10 @@ export function DiscordPreviewCard({
     : rule?.artwork.smallImage ?? null;
   const largeKey = requestedLarge?.trim() || neutralKey;
   const isHttpsLarge = isValidHttpsIconUrl(largeKey);
-  const [httpsLoadFailed, setHttpsLoadFailed] = useState(false);
-  useEffect(() => {
-    setHttpsLoadFailed(false);
-  }, [largeKey]);
+  // Keyed by the requested artwork so a failure never suppresses a different
+  // URL: changing largeKey retries immediately, with no reset-effect flash.
+  const [failedLargeKey, setFailedLargeKey] = useState<string | null>(null);
+  const largeLoadFailed = failedLargeKey !== null && failedLargeKey === largeKey;
 
   if ((!presence && !rule) || (mode === "paused" && !isDraft)) {
     const emptyStatusLabel =
@@ -219,11 +219,11 @@ export function DiscordPreviewCard({
     );
   }
 
-  const largeSrc = isHttpsLarge
-    ? httpsLoadFailed
-      ? null
-      : largeKey
-    : getAuthorizedAssetPreview(largeKey);
+  const largeSrc = largeLoadFailed
+    ? null
+    : isHttpsLarge
+      ? largeKey
+      : getAuthorizedAssetPreview(largeKey);
   const bundledArtworkLabel = isHttpsLarge ? null : authorizedArtworkLabel(largeKey);
   const smallArtworkLabel = requestedSmall ? authorizedArtworkLabel(requestedSmall) : null;
   const smallSrc = requestedSmall ? getAuthorizedAssetPreview(requestedSmall) : null;
@@ -296,7 +296,7 @@ export function DiscordPreviewCard({
                 width={68}
                 height={68}
                 draggable={false}
-                onError={isHttpsLarge ? () => setHttpsLoadFailed(true) : undefined}
+                onError={() => setFailedLargeKey(largeKey)}
               />
             ) : rule ? (
               <AppIcon
@@ -304,6 +304,16 @@ export function DiscordPreviewCard({
                 appKey={rule.key}
                 name={rule.displayName}
                 category={rule.category}
+                size={68}
+              />
+            ) : presence ? (
+              // Presence snapshots carry no app key, so the extracted exe icon
+              // is unavailable here; AppIcon degrades to its bundled profile
+              // artwork or a clean monogram instead of a broken image.
+              <AppIcon
+                profileId={presence.profileId}
+                name={presence.displayName}
+                category={presence.category}
                 size={68}
               />
             ) : (

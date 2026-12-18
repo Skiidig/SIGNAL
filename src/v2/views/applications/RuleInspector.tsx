@@ -4,6 +4,7 @@ import type { UiRule, UiRunningApp, UiSettings } from "../../types";
 import { AppIcon, Icon } from "../../Icons";
 import { DiscordPreviewCard } from "../../DiscordPreviewCard";
 import { Button, Disclosure, NumberField, SwitchRow, TextField } from "../../Primitives";
+import { shownStatusLabel } from "../../autoShow";
 import { ArtworkSourceField } from "./ArtworkSourceField";
 import { ButtonsEditor } from "./ButtonsEditor";
 import type { PendingNavigation, SanitizedDraft } from "./types";
@@ -154,9 +155,27 @@ export function RuleInspector({
   ) : (
     <span className="status-line">
       <span className={`status-dot ${draft.enabled ? "is-active" : "is-off"}`} aria-hidden="true" />
-      <span className="status-text">{draft.enabled ? "Shown on Discord" : "Not shown"}</span>
+      <span className="status-text">
+        {isNewRule
+          ? draft.enabled
+            ? "Shown on Discord"
+            : "Not shown"
+          : shownStatusLabel(selectedRule.shownStatus, selectedRule.running)}
+      </span>
     </span>
   );
+
+  const smartToggleDescription =
+    settings.autoShowMode === "smart" && !isNewRule
+      ? {
+          auto: "Shown automatically while this app is open. Turn off to mute it in Smart Auto.",
+          explicit: "When on, this app can appear on your Discord status when selected.",
+          muted: "Muted in Smart Auto. Turn on to allow this app again.",
+          blocked:
+            "Hidden by Smart Auto. Turn on to allow this specific app, overriding the default block.",
+          off: "When on, this app can appear on your Discord status when selected. New apps start off.",
+        }[selectedRule.shownStatus]
+      : "When on, this app can appear on your Discord status when selected. New apps start off.";
 
   return (
     <div
@@ -227,7 +246,7 @@ export function RuleInspector({
       <div className="inspector-scroll">
         <SwitchRow
           label="Show on Discord"
-          description="When on, this app can appear on your Discord status when selected. New apps start off."
+          description={smartToggleDescription}
           checked={isNewRule ? draft.enabled : selectedRule.enabled}
           pending={savingEnabled}
           onChange={async (checked) => {

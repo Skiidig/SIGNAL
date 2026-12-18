@@ -30,6 +30,7 @@ function rule(overrides: Partial<UiRule>): UiRule {
     addedAtMs: 0,
     running: true,
     sessionStartMs: 1_000,
+    shownStatus: "explicit",
     ...overrides,
   };
 }
@@ -50,6 +51,7 @@ function running(overrides: Partial<UiRunningApp>): UiRunningApp {
     configured: true,
     enabled: true,
     sessionStartMs: 1_000,
+    shownStatus: "explicit",
     ...overrides,
   };
 }

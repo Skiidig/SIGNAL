@@ -6,7 +6,6 @@ dist/
 target/
 src-tauri/target/
 src-tauri/gen/
-src-tauri/release-notices/
 
 # Local runtime data (never commit user config, logs, or bridge files)
 *.local.json

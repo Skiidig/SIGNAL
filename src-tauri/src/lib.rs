@@ -319,6 +319,7 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             commands::set_profile_enabled,
             commands::move_profile_priority,
             commands::set_observed_app_muted,
+            commands::set_auto_show_override,
             commands::upsert_custom_profile,
             commands::upsert_universal_app,
             commands::delete_profile,

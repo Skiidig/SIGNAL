@@ -336,13 +336,15 @@ mod tests {
 
     #[test]
     fn foreground_in_unrelated_terminal_does_not_match() {
+        // WindowsTerminal.exe is now the windows-terminal built-in, so use
+        // Alacritty, which has no built-in profile.
         let snapshot = DiscoverySnapshot {
             processes: vec![
                 process(
                     1,
                     0,
-                    "WindowsTerminal.exe",
-                    r"C:\wt\WindowsTerminal.exe",
+                    "alacritty.exe",
+                    r"C:\alacritty\alacritty.exe",
                     1_000,
                 ),
                 process(2, 0, "opencode.exe", r"C:\opencode\opencode.exe", 1_100),

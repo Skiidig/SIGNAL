@@ -13,6 +13,8 @@ export type ConnectionState =
   | "mockReady"
   | "error";
 export type TransportMode = "mock" | "live";
+export type AutoShowMode = "manual" | "smart";
+export type AutoShowVisibility = "allow" | "mute";
 export type DynamicNameStatus = "unknown" | "acknowledged" | "unsupported";
 export type LogLevel = "error" | "warn" | "info" | "debug";
 export type Density = "comfortable" | "compact";
@@ -316,6 +318,12 @@ export interface Config {
   universalApps: UniversalApp[];
   /** Canonical keys hidden from default Running views (display-only). */
   mutedApps: string[];
+  /** Smart Auto policy. Missing in legacy configs; defaults to "manual". */
+  autoShowMode: AutoShowMode;
+  /** Whether Smart Auto may auto-show browsers. Defaults to false. */
+  smartAutoIncludeBrowsers: boolean;
+  /** Explicit per-app Smart Auto decisions by profile id or canonical key. */
+  autoShowOverrides: Record<string, AutoShowVisibility>;
   discovery: DiscoveryConfig;
   experience: ExperienceConfig;
   checkForUpdates: boolean;
