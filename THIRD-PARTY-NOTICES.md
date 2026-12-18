@@ -37,18 +37,6 @@ Microsoft Edge WebView2 is a system component supplied with Windows. SIGNAL does
 
 The release installer is produced with NSIS through the Tauri bundler. NSIS is a build and packaging tool, not an application runtime dependency.
 
-## Bundled fonts
-
-The dashboard bundles latin-subset WOFF2 files so the rendered UI does not depend on a font CDN.
-
-| Font | Source | License |
-|---|---|---|
-| Red Hat Text | https://github.com/RedHatOfficial/RedHatFont | SIL Open Font License 1.1 |
-| Instrument Sans | https://github.com/Instrument/instrument-sans | SIL Open Font License 1.1 |
-| Spline Sans Mono | https://github.com/SorkinType/SplineSansMono | SIL Open Font License 1.1 |
-
-The full license texts are installed with the frontend at `public/fonts/OFL-RedHatText.txt`, `public/fonts/OFL-InstrumentSans.txt`, and `public/fonts/OFL-SplineSansMono.txt`.
-
 ## Artwork and application names
 
 The distributed frontend contains only original SIGNAL artwork created for this project. Application names and process identifiers are used for interoperability and detection. No vendor logos or application artwork are bundled in the frontend or release artifacts.

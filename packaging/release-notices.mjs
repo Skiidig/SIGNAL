@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const targetFlag = process.argv.indexOf("--target");
@@ -14,7 +14,6 @@ const supplemental = "packaging/licenses";
 const packageJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const text = (path) => readFileSync(path, "utf8").trim();
 const cargo = (args) => execFileSync("cargo", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-const fileText = (dir, name) => text(join(dir, name));
 
 function noticeFiles(directory) {
   return readdirSync(directory, { withFileTypes: true })
@@ -89,11 +88,11 @@ for (const file of readdirSync(join(rustDocs, "licenses")).filter((name) => name
 for (const file of readdirSync(supplemental).filter((name) => /^(NSIS-|nsis-|webview2-sdk-)/.test(name))) {
   copyFileSync(join(supplemental, file), join(output, file));
 }
+// Bundled fonts were removed in v2.3.0 (system typography only); clear any
+// license files left by an earlier generated notice set in this directory.
 for (const name of ["InstrumentSans", "RedHatText", "SplineSansMono"]) {
-  const file = "OFL-" + name + ".txt";
-  assert.match(fileText("public/fonts", file), /SIL OPEN FONT LICENSE/);
-  copyFileSync(join("public/fonts", file), join(output, file));
+  rmSync(join(output, "OFL-" + name + ".txt"), { force: true });
 }
 assert(readdirSync(output).some((name) => /^webview2-sdk-.*license/i.test(name)), "Missing Microsoft SDK license");
 console.log("Prepared notices for " + rustCount + " locked Rust packages, " + javascript.length
-  + " locked npm packages, the installer components, and three bundled fonts.");
+  + " locked npm packages and the installer components.");
