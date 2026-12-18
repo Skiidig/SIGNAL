@@ -48,6 +48,12 @@
       ]
     },
     {
+      "assetKey": "app_orca",
+      "profileIds": [
+        "orca"
+      ]
+    },
+    {
       "assetKey": "app_vscode",
       "profileIds": [
         "vscode"

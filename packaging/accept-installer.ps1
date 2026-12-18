@@ -57,6 +57,37 @@ function Assert-That {
     if (-not $Condition) { throw $Message }
 }
 
+function Assert-LiveDiscordBinary {
+    param([Parameter(Mandatory)][string]$Exe)
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
+        throw "Live Discord assertion failed: binary not found: $Exe"
+    }
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $out = Join-Path $env:TEMP "signal-live-gate-$PID-$tag.out.txt"
+    $err = Join-Path $env:TEMP "signal-live-gate-$PID-$tag.err.txt"
+    try {
+        $proc = Start-Process -FilePath $Exe -ArgumentList @('--isolation-report') -Wait -PassThru `
+            -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+        if ($proc.ExitCode -ne 0) {
+            $stderr = if (Test-Path -LiteralPath $err) { (Get-Content -LiteralPath $err -Raw).Trim() } else { '' }
+            throw "Live Discord assertion failed for $Exe (exit $($proc.ExitCode)): $stderr"
+        }
+        $report = (Get-Content -LiteralPath $out -Raw) | ConvertFrom-Json
+        if ($report.live_publication_available -ne $true) {
+            throw "Live Discord assertion failed for $Exe : live_publication_available is not true."
+        }
+        if ($report.capability_transport -cne 'live') {
+            throw "Live Discord assertion failed for $Exe : capability_transport is '$($report.capability_transport)', expected 'live'."
+        }
+        if ("$($report.publication_scope)" -notlike 'Live publication build*') {
+            throw "Live Discord assertion failed for $Exe : publication_scope is '$($report.publication_scope)'."
+        }
+        Write-Host "[ok] live Discord binary verified: $Exe"
+    } finally {
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-StartupValue {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RunKey)
     if ($null -eq $key) { return }
@@ -474,6 +505,7 @@ Assert-That (-not (Get-Process -Name signal,Discord -ErrorAction SilentlyContinu
 
 Invoke-Setup $Installer @('/S')
 Assert-Installed $Version
+Assert-LiveDiscordBinary -Exe $InstalledExe
 Assert-That (-not (Get-StartupValue)) 'Clean setup registered startup without consent.'
 Write-Host 'Passed: clean per-user installation, installed notice hashes, and no unsolicited startup registration.'
 Assert-AppStarts
@@ -511,6 +543,7 @@ Assert-That ($savedStartup -eq ('"{0}" --profile daily' -f $InstalledExe)) 'Upgr
 
 Invoke-Setup $Installer @('/S')
 Assert-Installed $Version
+Assert-LiveDiscordBinary -Exe $InstalledExe
 Assert-That ((Get-FileHash -LiteralPath $ConfigPath).Hash -eq $savedHash) 'Upgrade changed the configuration file.'
 Assert-That ((Get-StartupValue) -eq $savedStartup) 'Upgrade changed the startup registry value.'
 Invoke-Probe verify

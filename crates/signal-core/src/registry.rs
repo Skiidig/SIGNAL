@@ -39,7 +39,14 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         // anchor) and may outlive or precede OpenCode.exe. It is classified as
         // a helper in `identity::HELPER_PROCESS_NAMES` so child helpers fold
         // into OpenCode's process count without dragging or holding the session.
-        process_names: &["opencode.exe", "OpenCode.exe"],
+        // The desktop app ships opencode-desktop.exe (window owner) plus an
+        // opencode-cli.exe service child; both are OpenCode, not separate apps.
+        process_names: &[
+            "opencode.exe",
+            "OpenCode.exe",
+            "opencode-desktop.exe",
+            "opencode-cli.exe",
+        ],
         path_contains: &[],
         exclude_path_contains: &[],
         capability: CapabilityLevel::L1,
@@ -266,9 +273,6 @@ pub struct ResolvedProfile {
     pub icon_url: Option<String>,
     /// Optional clickable link buttons (max 2) configured for this profile.
     pub buttons: Vec<PresenceButton>,
-    /// When true, automatic CDN/fallback artwork resolution is suppressed
-    /// (used by minimal approved-app automatic preview).
-    pub suppress_auto_artwork: bool,
     pub recommended_artwork_key: Option<String>,
     pub bridge_enabled: bool,
     /// Canonical identity for user-approved applications.
@@ -323,7 +327,6 @@ impl Registry {
                 artwork: artwork_for_builtin(def, &over),
                 icon_url: over.icon_url.clone(),
                 buttons: over.buttons.clone(),
-                suppress_auto_artwork: false,
                 recommended_artwork_key: Some(def.recommended_artwork_key.to_string()),
                 bridge_enabled: over.bridge_enabled,
                 app_key: None,
@@ -367,7 +370,6 @@ impl Registry {
                 artwork: custom.artwork.clone(),
                 icon_url: custom.icon_url.clone(),
                 buttons: custom.buttons.clone(),
-                suppress_auto_artwork: false,
                 recommended_artwork_key: None,
                 bridge_enabled: false,
                 app_key: None,
@@ -377,7 +379,30 @@ impl Registry {
             });
         }
 
+        // Executables owned by an unconstrained built-in (no path fragments to
+        // distinguish lookalikes) already classify into that built-in. A
+        // universal rule for the same executable would only duplicate it, so
+        // it stays out of the registry; the saved rule itself is untouched.
+        // Package-family universals remain distinct: the family is stronger
+        // identity than a shared basename.
+        let unconstrained_builtin_exes: std::collections::BTreeSet<String> = BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.path_contains.is_empty() && def.exclude_path_contains.is_empty())
+            .flat_map(|def| def.process_names.iter().map(|name| name.to_ascii_lowercase()))
+            .collect();
+
         for app in &config.universal_apps {
+            let duplicates_builtin = app
+                .package_family
+                .as_deref()
+                .is_none_or(|family| family.trim().is_empty())
+                && app
+                    .exe_names
+                    .iter()
+                    .any(|name| unconstrained_builtin_exes.contains(&name.to_ascii_lowercase()));
+            if duplicates_builtin {
+                continue;
+            }
             profiles.push(ResolvedProfile {
                 id: app.profile_id(),
                 display_name: app.display_name.clone(),
@@ -407,7 +432,6 @@ impl Registry {
                 artwork: app.artwork.clone(),
                 icon_url: app.icon_url.clone(),
                 buttons: app.buttons.clone(),
-                suppress_auto_artwork: false,
                 recommended_artwork_key: None,
                 bridge_enabled: false,
                 app_key: Some(app.key.clone()),
@@ -731,6 +755,16 @@ mod tests {
                 "opencode",
             ),
             (
+                "opencode-desktop.exe",
+                r"C:\Users\user\AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe",
+                "opencode",
+            ),
+            (
+                "opencode-cli.exe",
+                r"C:\Users\user\AppData\Roaming\rune-opencode.stable\cli\2.6.0-x64\opencode-cli.exe",
+                "opencode",
+            ),
+            (
                 "ChatGPT.exe",
                 r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1123.13983.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
                 "codex-desktop",
@@ -846,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_default_artwork_matches_the_key_fixture() {
+    fn builtin_default_artwork_matches_the_sig04_manifest() {
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/default-artwork-keys.json"))
                 .expect("default artwork key fixture");
@@ -976,6 +1010,61 @@ mod tests {
         let profile = registry.get("opencode").unwrap();
         assert!(!profile.enabled);
         assert_eq!(profile.priority, 3);
+    }
+
+    #[test]
+    fn universal_duplicate_of_unconstrained_builtin_is_shadowed_by_the_builtin() {
+        // Regression: the desktop app ships opencode-desktop.exe, which the
+        // built-in originally missed, so a universal "OpenCode · Added app"
+        // rule was saved for it and shadowed the built-in profile (duplicate
+        // Configured/Recap rows, wrong artwork fallback).
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:opencode-desktop.exe#opencode".into(),
+            display_name: "OpenCode".into(),
+            exe_names: vec!["opencode-desktop.exe".into()],
+            company: Some("OpenCode".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(
+            registry
+                .all()
+                .iter()
+                .all(|profile| profile.source != crate::identity::AppSource::Universal),
+            "the duplicate universal must not create a second OpenCode profile"
+        );
+        let matched = registry
+            .classify_observed(
+                "opencode-desktop.exe",
+                r"C:\Users\user\AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe",
+                "OpenCode",
+                None,
+            )
+            .expect("desktop exe classifies into the built-in");
+        assert_eq!(matched.id, "opencode");
+        assert!(matched.builtin);
+
+        // A package-family universal sharing the exe name stays distinct:
+        // the verified family is stronger identity than the basename.
+        let mut packaged = Config::default();
+        packaged.universal_apps.push(crate::config::UniversalApp {
+            key: "pkg:acme.opencode_abc123".into(),
+            display_name: "Packaged OpenCode".into(),
+            exe_names: vec!["opencode-desktop.exe".into()],
+            package_family: Some("acme.opencode_abc123".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let packaged_registry = Registry::build(&packaged);
+        assert!(
+            packaged_registry
+                .all()
+                .iter()
+                .any(|profile| profile.source == crate::identity::AppSource::Universal),
+            "package-family universals are not shadowed by a basename match"
+        );
     }
 
     #[test]

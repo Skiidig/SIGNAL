@@ -16,7 +16,7 @@
 //! - `clear_request`: an explicit, serialized request to remove SIGNAL's own
 //!   activity. It survives failures and reconnects until acknowledged.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::activity::Activity;
@@ -97,8 +97,6 @@ impl ConnectionBudget {
 pub struct DesiredActivity {
     pub app_id: String,
     pub activity: Option<Activity>,
-    /// Local-only authorization identity for an approved-app activity.
-    approved_profile: Option<String>,
     /// Monotonic internal serial. It correlates an acknowledgement with the
     /// exact intent that produced the frame; it is never sent to Discord.
     pub serial: u64,
@@ -108,9 +106,7 @@ impl DesiredActivity {
     /// Intent equality ignores the serial so de-duplication keeps working while
     /// acknowledgement tracking stays exact.
     fn same_intent(&self, other: &Self) -> bool {
-        self.app_id == other.app_id
-            && self.activity == other.activity
-            && self.approved_profile == other.approved_profile
+        self.app_id == other.app_id && self.activity == other.activity
     }
 }
 
@@ -193,9 +189,6 @@ pub struct Publisher<T: DiscordTransport> {
     /// Identity whose activity may still be visible. Kept separately from the
     /// connection so a failed clear can still target the right application.
     remote_app: Option<String>,
-    /// An unconfirmed send can leave either the last acknowledged profile
-    /// or an attempted replacement visible.
-    remote_approved_profiles: BTreeSet<String>,
     /// Transport on which the remote activity was last attempted. Prevents the
     /// mock sentinel or a mock acknowledgement from authorising a Live clear.
     remote_simulated: Option<bool>,
@@ -240,7 +233,6 @@ impl<T: DiscordTransport> Publisher<T> {
             last_ack_at: None,
             remote_may_hold: false,
             remote_app: None,
-            remote_approved_profiles: BTreeSet::new(),
             remote_simulated: None,
             clear_request: None,
             clear_ack_at: None,
@@ -295,32 +287,7 @@ impl<T: DiscordTransport> Publisher<T> {
     pub fn set_activity_at_revision(
         &mut self,
         app_id: &str,
-        activity: Option<Activity>,
-        now_ms: i64,
-        revision: u64,
-    ) {
-        self.set_profile_activity_at_revision(app_id, activity, None, now_ms, revision);
-    }
-
-    pub fn has_approved_intent(&self) -> bool {
-        !self.remote_approved_profiles.is_empty()
-            || self
-                .desired
-                .as_ref()
-                .is_some_and(|item| item.approved_profile.is_some())
-    }
-
-    pub fn approved_activity_lost_eligibility(&self, eligible: &BTreeSet<&str>) -> bool {
-        self.remote_approved_profiles
-            .iter()
-            .any(|profile| !eligible.contains(profile.as_str()))
-    }
-
-    pub fn set_profile_activity_at_revision(
-        &mut self,
-        app_id: &str,
         mut activity: Option<Activity>,
-        approved_profile: Option<&str>,
         now_ms: i64,
         revision: u64,
     ) {
@@ -359,7 +326,6 @@ impl<T: DiscordTransport> Publisher<T> {
         let next = DesiredActivity {
             app_id: app_id.to_string(),
             activity,
-            approved_profile: approved_profile.map(str::to_owned),
             serial: self.next_serial(),
         };
         if let Some(desired) = &self.desired {
@@ -369,11 +335,6 @@ impl<T: DiscordTransport> Publisher<T> {
             {
                 self.tick_at_revision(now_ms, revision);
                 return;
-            }
-            if desired.approved_profile != next.approved_profile {
-                // Identical text can belong to distinct profiles. Only a
-                // real write transfers the tracked authorization identity.
-                self.updates.forget_last();
             }
         }
         if self.desired.as_ref().map(|desired| desired.app_id.as_str()) != Some(app_id) {
@@ -420,7 +381,6 @@ impl<T: DiscordTransport> Publisher<T> {
         if targets_mock == Some(true) && !current_simulated {
             self.remote_may_hold = false;
             self.remote_app = None;
-            self.remote_approved_profiles.clear();
             self.remote_simulated = None;
             self.clear_request = None;
             self.desired = None;
@@ -500,7 +460,6 @@ impl<T: DiscordTransport> Publisher<T> {
         self.desired = Some(DesiredActivity {
             app_id,
             activity: None,
-            approved_profile: None,
             serial,
         });
         if request_simulated != current_simulated {
@@ -556,7 +515,6 @@ impl<T: DiscordTransport> Publisher<T> {
                 self.desired = Some(DesiredActivity {
                     app_id: request.app_id,
                     activity: None,
-                    approved_profile: None,
                     serial: request.serial,
                 });
             }
@@ -616,7 +574,6 @@ impl<T: DiscordTransport> Publisher<T> {
         self.desired = self.clear_request.as_ref().map(|request| DesiredActivity {
             app_id: request.app_id.clone(),
             activity: None,
-            approved_profile: None,
             serial: request.serial,
         });
         self.state = PublisherState::Idle;
@@ -645,7 +602,6 @@ impl<T: DiscordTransport> Publisher<T> {
         if ack {
             self.remote_may_hold = false;
             self.remote_app = None;
-            self.remote_approved_profiles.clear();
             self.clear_ack_at = Some(
                 self.clear_request
                     .as_ref()
@@ -657,7 +613,6 @@ impl<T: DiscordTransport> Publisher<T> {
             self.last_acked = self.connected_app.clone().map(|app_id| DesiredActivity {
                 app_id,
                 activity: None,
-                approved_profile: None,
                 serial: self.next_serial(),
             });
         }
@@ -734,7 +689,6 @@ impl<T: DiscordTransport> Publisher<T> {
             .map(|request| DesiredActivity {
                 app_id: request.app_id.clone(),
                 activity: None,
-                approved_profile: None,
                 serial: request.serial,
             })
             .or_else(|| self.desired.clone());
@@ -872,8 +826,6 @@ impl<T: DiscordTransport> Publisher<T> {
                     self.remote_may_hold = true;
                     self.remote_app = Some(desired.app_id.clone());
                     self.remote_simulated = Some(self.transport.is_simulated());
-                    self.remote_approved_profiles
-                        .extend(desired.approved_profile.clone());
                 }
                 let app_id = desired.app_id.clone();
                 let activity = desired.activity.clone();
@@ -882,11 +834,6 @@ impl<T: DiscordTransport> Publisher<T> {
                     .send_activity(self.pid, desired.activity.as_ref(), now_ms)
                 {
                     Ok(()) => {
-                        if desired.activity.is_some() {
-                            self.remote_approved_profiles.clear();
-                            self.remote_approved_profiles
-                                .extend(desired.approved_profile.clone());
-                        }
                         if desired
                             .activity
                             .as_ref()
@@ -978,12 +925,10 @@ impl<T: DiscordTransport> Publisher<T> {
                 self.clear_failures = 0;
                 self.remote_may_hold = false;
                 self.remote_app = None;
-                self.remote_approved_profiles.clear();
                 self.remote_simulated = Some(current_simulated);
             } else if self.clear_request.is_none() {
                 self.remote_may_hold = false;
                 self.remote_app = None;
-                self.remote_approved_profiles.clear();
                 self.remote_simulated = Some(current_simulated);
             }
         } else {
@@ -1392,75 +1337,6 @@ mod tests {
             sends[2].1.as_ref().and_then(|a| a.details.as_deref()),
             Some("replacement")
         );
-    }
-
-    #[test]
-    fn observation_loss_clears_same_id_even_when_the_dashboard_revision_moved() {
-        let gate = PublicationGate::new();
-        let mut publisher = publisher_with_gate(0, gate.clone());
-        publisher.set_profile_activity_at_revision(
-            APP_A,
-            Some(activity("first")),
-            Some("first"),
-            1,
-            0,
-        );
-        // An unrelated save rejects the stale dashboard projection. No
-        // publication rebuild is needed for that save.
-        let revision = gate.bump();
-        assert!(gate.begin(0).is_none());
-        assert_eq!(publisher.transport_mut().sends.len(), 1);
-
-        let eligible = BTreeSet::from(["replacement"]);
-        assert!(publisher.approved_activity_lost_eligibility(&eligible));
-        publisher.transport_mut().send_failures_remaining = 1;
-        publisher.clear_at(ClearCause::Revocation, 200, 200, revision);
-        publisher.set_profile_activity_at_revision(
-            APP_A,
-            Some(activity("replacement")),
-            Some("replacement"),
-            201,
-            revision,
-        );
-        assert!(publisher.status().clear_unconfirmed);
-        assert_eq!(publisher.transport_mut().sends.len(), 1);
-        publisher.tick_at_revision(10_000, revision);
-        assert!(!publisher.status().clear_pending);
-        assert_eq!(publisher.transport_mut().sends.len(), 2);
-        assert!(publisher.transport_mut().sends[1].1.is_none());
-        publisher.tick_at_revision(20_000, revision);
-        assert_eq!(
-            publisher.transport_mut().sends[2]
-                .1
-                .as_ref()
-                .and_then(|a| a.details.as_deref()),
-            Some("replacement"),
-        );
-        assert!(!publisher.approved_activity_lost_eligibility(&eligible));
-    }
-
-    #[test]
-    fn failed_replacement_does_not_erase_the_previously_acknowledged_profile() {
-        let mut publisher = publisher(0);
-        publisher.set_profile_activity_at_revision(
-            APP_A,
-            Some(activity("first")),
-            Some("first"),
-            1,
-            0,
-        );
-        publisher.transport_mut().send_failures_remaining = 1;
-        publisher.set_profile_activity_at_revision(
-            APP_A,
-            Some(activity("second")),
-            Some("second"),
-            8_000,
-            0,
-        );
-        assert_eq!(publisher.status().state, PublisherState::Backoff);
-        assert!(publisher.approved_activity_lost_eligibility(&BTreeSet::from(["first"])));
-        assert!(publisher.approved_activity_lost_eligibility(&BTreeSet::from(["second"])));
-        assert!(!publisher.approved_activity_lost_eligibility(&BTreeSet::from(["first", "second"])));
     }
 
     #[test]
@@ -2277,7 +2153,6 @@ mod tests {
             DesiredActivity {
                 app_id: APP_A.to_string(),
                 activity: None,
-                approved_profile: None,
                 serial: stale_serial,
             },
             10_000,

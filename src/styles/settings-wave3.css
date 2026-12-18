@@ -1,0 +1,529 @@
+/* Wave 3 Phase 2 — Settings, Diagnostics, Recap, and Onboarding refinements.
+   Scoped under view/modifier classes so the Phase 1 sheets keep ownership. */
+
+/* ==========================================================================
+   Settings
+   ========================================================================== */
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-section + .settings-section,
+.settings-summary-line + .settings-section,
+.settings-status-card + .settings-section {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
+}
+
+.settings-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-section-title {
+  margin: 0;
+  font-size: var(--type-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: var(--leading-snug);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.settings-mode-field {
+  max-width: none;
+}
+
+.settings-mode-field .segmented {
+  align-self: flex-start;
+}
+
+.settings-pin-field {
+  max-width: 22rem;
+}
+
+.settings-compact-field {
+  max-width: 14rem;
+}
+
+.settings-subfield {
+  max-width: 14rem;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.settings-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-1) 0;
+}
+
+.settings-inline-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+
+.settings-inline-row .segmented {
+  flex-shrink: 0;
+}
+
+.settings-summary-line {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-recessed);
+  color: var(--text-secondary);
+  font-size: var(--type-sm);
+  line-height: var(--leading-normal);
+  text-wrap: pretty;
+}
+
+.settings-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-recessed);
+}
+
+.settings-status-card .status-line {
+  font-size: var(--type-sm);
+  font-weight: 500;
+}
+
+.settings-status-meta {
+  margin: 0;
+  font-size: var(--type-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+  max-width: 64ch;
+  text-wrap: pretty;
+}
+
+.settings-status-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  flex-wrap: wrap;
+  padding-top: var(--space-1);
+}
+
+.settings-status-actions .field-hint {
+  flex: 1 1 16rem;
+}
+
+.settings-actions-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.settings-child-group {
+  display: flex;
+  flex-direction: column;
+  margin-left: var(--space-1);
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.settings-child-group .switch-row:first-child {
+  padding-top: var(--space-1);
+}
+
+.settings-child-group.is-disabled .switch-label {
+  color: var(--text-secondary);
+}
+
+.settings-advanced-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-advanced-block + .settings-advanced-block {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings-advanced-block .field {
+  max-width: 30rem;
+}
+
+.settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
+}
+
+.settings-footer-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-footer-title {
+  margin: 0;
+  font-size: var(--type-sm);
+  font-weight: 500;
+  line-height: var(--leading-snug);
+  color: var(--text-primary);
+}
+
+.settings-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.settings-update-label {
+  font-size: var(--type-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-layout .update-row {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.settings-layout .update-row-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* ==========================================================================
+   Diagnostics
+   ========================================================================== */
+
+.panel.diag-summary {
+  gap: var(--space-3);
+}
+
+.diag-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.diag-summary-grid {
+  flex: 1 1 36rem;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+.diag-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.diag-metric-label {
+  font-size: var(--type-xs);
+  font-weight: 500;
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+.diag-metric .status-line {
+  font-size: var(--type-md);
+  font-weight: 600;
+  line-height: var(--leading-heading);
+  color: var(--text-primary);
+  white-space: normal;
+}
+
+.diag-metric .status-line.is-warn {
+  color: var(--warn);
+}
+
+.diag-metric .status-line.is-danger {
+  color: var(--danger);
+}
+
+.diag-metric .status-line.is-live {
+  color: var(--text-primary);
+}
+
+.diag-metric-value {
+  font-size: var(--type-md);
+  font-weight: 600;
+  line-height: var(--leading-heading);
+  color: var(--text-primary);
+}
+
+.diag-metric-meta {
+  font-size: var(--type-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+  max-width: 36ch;
+  text-wrap: pretty;
+}
+
+.diag-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.diag-summary-note {
+  margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--type-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+  max-width: 88ch;
+  text-wrap: pretty;
+}
+
+.diag-technical {
+  min-width: 0;
+}
+
+.diag-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.diag-detail-section + .diag-detail-section {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.diag-detail-heading {
+  margin: 0;
+  font-size: var(--type-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: var(--leading-snug);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.diag-retain-field {
+  max-width: 14rem;
+}
+
+.log-panel.diag-log-panel {
+  gap: var(--space-3);
+}
+
+.diag-log-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.log-toolbar.diag-log-toolbar {
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.diag-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.diag-inline-label {
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.log-toolbar.diag-log-toolbar .diag-inline-select {
+  width: auto;
+  min-width: 6rem;
+}
+
+.diag-log-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 16rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.log-toolbar.diag-log-toolbar .diag-log-filters .select {
+  width: auto;
+  min-width: 7.5rem;
+}
+
+.log-toolbar.diag-log-toolbar .diag-log-filters .input {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+}
+
+/* ==========================================================================
+   Recap
+   ========================================================================== */
+
+.workspace.view-recap {
+  --page-max: 60rem;
+}
+
+.workspace.view-recap .recap-layout {
+  max-width: none;
+}
+
+.workspace.view-recap .recap-panel {
+  gap: var(--space-4);
+}
+
+.workspace.view-recap .recap-total {
+  gap: var(--space-2);
+}
+
+.workspace.view-recap .recap-row {
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) 5.5rem;
+  gap: var(--space-3);
+}
+
+.workspace.view-recap .recap-row-label {
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.workspace.view-recap .recap-app-name,
+.workspace.view-recap .recap-day-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace.view-recap .recap-row-label .app-icon-box {
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+}
+
+.workspace.view-recap .recap-bar {
+  height: 0.25rem;
+}
+
+.workspace.view-recap .recap-row.is-zero .recap-row-label,
+.workspace.view-recap .recap-row.is-zero .recap-row-value {
+  color: var(--text-muted);
+}
+
+.workspace.view-recap .recap-row.is-zero .recap-bar {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+@media (max-width: 45rem) {
+  .workspace.view-recap .recap-row {
+    grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) 4.5rem;
+  }
+}
+
+/* ==========================================================================
+   Onboarding
+   ========================================================================== */
+
+.onboarding-overlay.is-wave3-overlay {
+  background: rgba(14, 15, 17, 0.82);
+  padding: var(--space-6);
+}
+
+.onboarding-dialog.is-wave3-dialog {
+  width: min(34rem, 100%);
+  max-height: calc(100vh - 3rem);
+  padding: var(--space-6);
+  gap: var(--space-4);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-overlay);
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-head {
+  align-items: center;
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-kicker {
+  color: var(--text-secondary);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-head h2 {
+  margin-top: 2px;
+  font-size: var(--type-xl);
+  letter-spacing: -0.015em;
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-lead {
+  color: var(--text-secondary);
+  font-size: var(--type-base);
+  line-height: var(--leading-relaxed);
+  max-width: 60ch;
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-points li {
+  gap: 3px;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-points strong {
+  font-size: var(--type-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-points span {
+  color: var(--text-secondary);
+  font-size: var(--type-sm);
+  line-height: var(--leading-normal);
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-foot {
+  color: var(--text-muted);
+  font-size: var(--type-xs);
+  line-height: var(--leading-normal);
+}
+
+.onboarding-dialog.is-wave3-dialog .onboarding-actions {
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

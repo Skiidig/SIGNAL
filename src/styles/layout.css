@@ -1,4 +1,6 @@
-/* Adaptive Desktop Shell: Compact (<1080px) / Standard (1080-1679px) / Wide (>=1680px) */
+/* Adaptive desktop shell: compact (<1680px) / wide (>=1680px).
+   The rail only force-collapses at <=900px; between 901px and 1079px it
+   stays expanded and content layouts switch to their single-column forms. */
 
 .app-shell {
   display: grid;
@@ -14,26 +16,19 @@
   --rail-w: 56px;
 }
 
-@media (max-width: 1079px) {
-  .app-shell {
-    --rail-w: 56px;
-    --page-pad-x: 16px;
-  }
-}
-
 @media (min-width: 1680px) {
   .app-shell:not(.is-rail-collapsed) {
     --rail-w: 216px;
   }
 }
 
-/* Page-specific bounded widths */
+/* Page-specific bounded widths (anchored to the rail, not centered away from it) */
 .workspace.view-overview {
-  --page-max: 1240px;
+  --page-max: 1720px;
 }
 
 .workspace.view-applications {
-  --page-max: 1520px;
+  --page-max: 2100px;
 }
 
 .workspace.view-settings {
@@ -41,20 +36,19 @@
 }
 
 .workspace.view-diagnostics {
-  --page-max: 1400px;
+  --page-max: 1800px;
 }
 
-/* Left Navigation Rail */
+/* Left navigation rail */
 .nav-rail {
   position: relative;
   display: flex;
   flex-direction: column;
   background: var(--bg-rail);
   border-right: 1px solid var(--border-subtle);
-  padding: var(--space-3) var(--space-2);
+  padding: var(--space-3) 10px;
   gap: var(--space-3);
   min-width: 0;
-  user-select: none;
   z-index: 20;
 }
 
@@ -86,40 +80,39 @@
 }
 
 .rail-brand-name {
-  font-size: 0.875rem;
+  font-size: var(--type-base);
   font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
+  letter-spacing: 0.01em;
+  line-height: var(--leading-tight);
   color: var(--text-primary);
-}
-
-.rail-brand-sub {
-  font-size: 0.6875rem;
-  color: var(--text-muted);
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .rail-collapse-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
 }
 
 .rail-collapse-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.rail-collapse-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 .rail-nav {
@@ -139,7 +132,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: var(--type-sm);
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -160,8 +153,8 @@
   color: var(--text-primary);
 }
 
-.rail-nav-btn.is-active .rail-nav-icon {
-  color: var(--accent);
+.rail-nav-btn:focus-visible {
+  outline-offset: -2px;
 }
 
 .rail-nav-icon {
@@ -183,27 +176,38 @@
 .rail-nav-count {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.6875rem;
+  font-size: var(--type-xs);
   padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
 }
 
-.rail-nav-btn.is-active .rail-nav-count.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent);
+.rail-nav-btn.is-active .rail-nav-count {
+  color: var(--text-primary);
 }
 
-/* Compact / Collapsed rail adjustments */
+/* Collapsed rail: stack brand mark and expand control inside 56px */
+.app-shell.is-rail-collapsed .nav-rail {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
 .app-shell.is-rail-collapsed .rail-brand {
+  flex-direction: column;
   justify-content: center;
+  gap: var(--space-1);
   padding: 2px 0;
+}
+
+.app-shell.is-rail-collapsed .rail-brand-id {
+  justify-content: center;
 }
 
 .app-shell.is-rail-collapsed .rail-brand-copy,
 .app-shell.is-rail-collapsed .rail-nav-count,
-.app-shell.is-rail-collapsed .rail-foot-label {
+.app-shell.is-rail-collapsed .rail-footer {
   display: none;
 }
 
@@ -224,34 +228,6 @@
   padding: 6px;
 }
 
-@media (max-width: 1079px) {
-  .rail-brand {
-    justify-content: center;
-    padding: 2px 0;
-  }
-  .rail-brand-copy,
-  .rail-nav-count,
-  .rail-collapse-btn,
-  .rail-foot-label {
-    display: none;
-  }
-  .rail-nav-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-  .rail-nav-btn {
-    justify-content: center;
-    padding: 6px;
-  }
-}
-
 .rail-spacer {
   flex: 1;
 }
@@ -267,12 +243,60 @@
 .rail-version {
   margin: 0;
   padding: 0 var(--space-2);
-  font-size: 0.6875rem;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
   color: var(--text-muted);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Workspace Frame */
+/* Forced rail collapse at <=900px. Kept after base rail rules so the
+   collapsed geometry wins the cascade. */
+@media (max-width: 900px) {
+  .app-shell {
+    --rail-w: 56px;
+  }
+
+  .nav-rail {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .rail-brand {
+    justify-content: center;
+    padding: 2px 0;
+  }
+
+  .rail-brand-id {
+    justify-content: center;
+  }
+
+  .rail-brand-copy,
+  .rail-nav-count,
+  .rail-collapse-btn,
+  .rail-footer {
+    display: none;
+  }
+
+  .rail-nav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .rail-nav-btn {
+    justify-content: center;
+    padding: 6px;
+  }
+}
+
+/* Workspace frame */
 .workspace {
   display: flex;
   flex-direction: column;
@@ -281,7 +305,7 @@
   overflow: hidden;
 }
 
-/* Top Utility Bar (52px) aligned to --page-max */
+/* Top utility bar (52px) anchored to the workspace origin */
 .topbar {
   height: var(--topbar-h);
   min-height: var(--topbar-h);
@@ -295,11 +319,12 @@
 .topbar-inner {
   width: 100%;
   max-width: var(--page-max);
-  margin: 0 auto;
+  margin: 0 auto 0 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .topbar-title-wrap {
@@ -307,14 +332,17 @@
   align-items: baseline;
   gap: var(--space-3);
   min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 .topbar-title {
   margin: 0;
-  font-size: 1.375rem;
+  flex: 0 0 auto;
+  font-size: var(--type-xl);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.2;
+  line-height: var(--leading-tight);
   color: var(--text-primary);
   white-space: nowrap;
 }
@@ -325,7 +353,9 @@
 
 .topbar-subtitle {
   margin: 0;
-  font-size: 0.8125rem;
+  min-width: 0;
+  font-size: var(--type-sm);
+  line-height: var(--leading-snug);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -343,9 +373,44 @@
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
+  min-width: 0;
 }
 
-/* Main Content Scroll Region */
+.topbar-status {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.topbar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
+
+  .topbar-actions {
+    gap: var(--space-1);
+  }
+
+  .topbar-divider {
+    display: none;
+  }
+}
+
+/* Main content scroll region */
 .workspace-scroll {
   flex: 1;
   min-height: 0;
@@ -357,13 +422,13 @@
 .workspace-inner {
   width: 100%;
   max-width: var(--page-max);
-  margin: 0 auto;
+  margin: 0 auto 0 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
 
-/* Overview 2-Column Deliberate Grid */
+/* Overview two-column grid */
 .overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -371,9 +436,16 @@
   align-items: start;
 }
 
-@media (min-width: 1040px) {
+@media (min-width: 1080px) {
   .overview-grid {
     grid-template-columns: minmax(420px, 1.15fr) minmax(360px, 0.85fr);
+    gap: var(--space-6);
+  }
+}
+
+@media (min-width: 1680px) {
+  .overview-grid {
+    grid-template-columns: minmax(560px, 1.25fr) minmax(460px, 0.9fr);
     gap: var(--space-6);
   }
 }
@@ -385,7 +457,7 @@
   min-width: 0;
 }
 
-/* Applications Master-Detail */
+/* Applications master-detail */
 .apps-layout {
   display: flex;
   flex-direction: column;
@@ -401,14 +473,14 @@
 
 @media (min-width: 1080px) {
   .apps-split {
-    grid-template-columns: minmax(340px, 1fr) minmax(400px, 460px);
+    grid-template-columns: minmax(336px, 1fr) minmax(400px, 460px);
     gap: var(--space-6);
   }
 }
 
 @media (min-width: 1680px) {
   .apps-split {
-    grid-template-columns: minmax(380px, 1fr) minmax(420px, 480px) minmax(340px, 380px);
+    grid-template-columns: minmax(420px, 1fr) minmax(460px, 520px) minmax(360px, 420px);
     gap: var(--space-6);
   }
 }
@@ -425,17 +497,31 @@
     position: sticky;
     top: 0;
   }
+
   .apps-inspector-inline-preview {
     display: none;
   }
 }
 
-/* Settings 2-Column Layout */
+.desktop-inspector-pane {
+  min-width: 0;
+}
+
+@media (min-width: 1080px) {
+  .desktop-inspector-pane .inspector-shell {
+    /* Keep the workspace's bottom breathing room visible so the panel border
+       and sticky footer are never clipped by the viewport edge. */
+    max-height: calc(100vh - 216px);
+  }
+}
+
+/* Settings two-column layout */
 .settings-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
+  margin-left: 0;
 }
 
 @media (min-width: 1080px) {
@@ -445,23 +531,45 @@
   }
 }
 
-/* Diagnostics Layout */
+/* Diagnostics layout */
 .diag-layout {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
 
-.diag-body-grid {
+/* Fatal runtime shell */
+.fatal-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-  align-items: start;
+  place-items: center;
+  min-height: 100vh;
+  padding: var(--space-6);
+  background: var(--bg-canvas);
 }
 
-@media (min-width: 1440px) {
-  .diag-body-grid {
-    grid-template-columns: minmax(520px, 1.15fr) minmax(460px, 1fr);
-    gap: var(--space-6);
-  }
+.fatal-panel {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+.fatal-panel h1 {
+  margin: 0;
+  font-size: var(--type-lg);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: var(--leading-tight);
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+
+.fatal-panel p {
+  margin: 0;
+  font-size: var(--type-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
+  max-width: 60ch;
+  text-wrap: pretty;
 }

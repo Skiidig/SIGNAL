@@ -147,8 +147,7 @@ function Harness({ state }: { state: DashboardState }) {
       onConfigureRunning={() => undefined}
       onOpenApplications={() => undefined}
       onOpenSettings={() => undefined}
-      onMuteObservedApp={() => undefined}
-      onUnmuteObservedApp={() => undefined}
+      onSetObservedAppMuted={() => undefined}
     />
   );
 }
@@ -191,13 +190,13 @@ describe("UI-LIVE-02 session clock", () => {
     // 00:00:01 (24 min / 1000) and looked frozen for 16 minutes.
     const { container } = render(<Harness state={fixture()} />);
     expect(heroClock(container)).toBe("00:24:00");
-    expect(cardClock(container)).toBe("00:24:00 elapsed");
+    expect(cardClock(container)).toBe("00:24:00");
 
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
     expect(heroClock(container)).toBe("00:24:01");
-    expect(cardClock(container)).toBe("00:24:01 elapsed");
+    expect(cardClock(container)).toBe("00:24:01");
 
     act(() => {
       vi.advanceTimersByTime(2_000);
@@ -257,7 +256,7 @@ describe("UI-LIVE-02 session clock", () => {
     rerender(<Harness state={fixture()} />);
     expect(heroLabel(container)).toBe("Session elapsed");
     expect(heroClock(container)).toBe("00:24:07");
-    expect(cardClock(container)).toBe("00:24:07 elapsed");
+    expect(cardClock(container)).toBe("00:24:07");
   });
 
   it("shows no fabricated timer when the application has no session start", () => {
@@ -329,13 +328,13 @@ describe("UI-LIVE-02 session clock", () => {
     const { container } = render(<Harness state={state} />);
     expect(heroClock(container)).toBe("00:15:00");
     expect(heroLabel(container)).toBe("Session elapsed");
-    expect(cardClock(container)).toBe("00:15:00 elapsed");
+    expect(cardClock(container)).toBe("00:15:00");
 
     act(() => {
       vi.advanceTimersByTime(4_000);
     });
     expect(heroClock(container)).toBe("00:15:04");
-    expect(cardClock(container)).toBe("00:15:04 elapsed");
+    expect(cardClock(container)).toBe("00:15:04");
   });
 
   it("keeps the authoritative CLI-only session anchor across pause and resume when running list is empty", () => {
@@ -403,7 +402,7 @@ describe("UI-LIVE-02 session clock", () => {
     };
     rerender(<Harness state={resumedWithPresence} />);
     expect(heroClock(container)).toBe("00:15:03");
-    expect(cardClock(container)).toBe("00:15:03 elapsed");
+    expect(cardClock(container)).toBe("00:15:03");
   });
 
   it("derives the active clock when the Running list is hidden by privacy settings", () => {
@@ -411,12 +410,12 @@ describe("UI-LIVE-02 session clock", () => {
     const { container } = render(<Harness state={hidden} />);
     expect(heroLabel(container)).toBe("Session elapsed");
     expect(heroClock(container)).toBe("00:24:00");
-    expect(cardClock(container)).toBe("00:24:00 elapsed");
+    expect(cardClock(container)).toBe("00:24:00");
     act(() => {
       vi.advanceTimersByTime(4_000);
     });
     expect(heroClock(container)).toBe("00:24:04");
-    expect(cardClock(container)).toBe("00:24:04 elapsed");
+    expect(cardClock(container)).toBe("00:24:04");
   });
 
   it("catches up immediately on focus and visibilitychange after a sleep gap", () => {
@@ -428,7 +427,7 @@ describe("UI-LIVE-02 session clock", () => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(heroClock(container)).toBe("00:54:07");
-    expect(cardClock(container)).toBe("00:54:07 elapsed");
+    expect(cardClock(container)).toBe("00:54:07");
 
     act(() => {
       vi.setSystemTime(T0 + 35 * MINUTE + 12_000);
@@ -449,6 +448,6 @@ describe("UI-LIVE-02 session clock", () => {
     };
     const { container } = render(<Harness state={state} />);
     expect(heroClock(container)).toBe("00:14:00");
-    expect(cardClock(container)).toBe("00:14:00 elapsed");
+    expect(cardClock(container)).toBe("00:14:00");
   });
 });

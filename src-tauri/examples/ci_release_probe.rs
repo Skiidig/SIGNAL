@@ -1,5 +1,9 @@
 #[cfg(windows)]
 #[allow(dead_code)]
+#[path = "../src/persistence.rs"]
+mod persistence;
+#[cfg(windows)]
+#[allow(dead_code)]
 #[path = "../src/config_store.rs"]
 mod config_store;
 #[cfg(windows)]
@@ -65,6 +69,15 @@ fn main() {
         Some("verify") => {
             let loaded = config_store::load(&config_file);
             assert!(loaded.issues.is_empty() && loaded.recovered_from.is_none());
+            #[allow(clippy::assertions_on_constants)]
+            {
+                assert!(
+                    signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
+                    "release builds must enable the live-discord feature"
+                );
+            }
+            // The seeded default launch mode stays Mock until a session is
+            // explicitly armed, even in live-capable release builds.
             assert_eq!(loaded.config.discord.mode, TransportMode::Mock);
             assert_eq!(loaded.config.selection.switch_debounce_ms, 2345);
             assert!(loaded.config.startup.enabled);

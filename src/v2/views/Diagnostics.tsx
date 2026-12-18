@@ -10,8 +10,7 @@ import type {
 } from "../../lib/types";
 import type { UiRule, UiRunningApp, UiSettings } from "../types";
 import { formatRelative, formatTime } from "../../lib/format";
-import { Button, Disclosure, EmptyState, StatusPill } from "../Primitives";
-import { Icon } from "../Icons";
+import { Button, Disclosure, EmptyState, NumberField } from "../Primitives";
 
 type LevelFilter = "all" | LogLevel;
 
@@ -20,11 +19,11 @@ function automaticIntentLabel(intent: UiSettings["automaticConnectionIntent"]): 
     case "unavailable":
       return "Unavailable in this build";
     case "withheld":
-      return "Withheld";
+      return "Paused for now";
     case "waitingForObservation":
-      return "Waiting for first observation";
+      return "Waiting for the first app check";
     case "eligible":
-      return "Ready — automatic connection may arm";
+      return "Ready on a later launch";
     default:
       return "Off";
   }
@@ -37,7 +36,6 @@ function connectionLabel(connection: ConnectionInfo): string {
       case "ready":
         return "Preview ready";
       case "connecting":
-      case "handshaking":
         return "Starting preview";
       case "backoff":
         return "Waiting to retry";
@@ -52,8 +50,6 @@ function connectionLabel(connection: ConnectionInfo): string {
       return "Connected";
     case "connecting":
       return "Connecting";
-    case "handshaking":
-      return "Handshaking";
     case "backoff":
       return "Waiting to retry";
     case "error":
@@ -70,12 +66,11 @@ export function Diagnostics({
   runningApps,
   logs,
   logsError,
-  amwinDetected,
-  onOpenAdvancedSettings,
   onNotify,
   onRefreshLogs,
-  onOpenLogFolder,
+  onOpenTarget,
   onReconnect,
+  onUpdateSettings,
 }: {
   state: DashboardState;
   settings: UiSettings;
@@ -83,12 +78,11 @@ export function Diagnostics({
   runningApps: UiRunningApp[];
   logs: LogEntry[];
   logsError: string | null;
-  amwinDetected: boolean;
-  onOpenAdvancedSettings: () => void;
   onNotify: (tone: "default" | "accent" | "warn" | "danger", message: string) => void;
   onRefreshLogs: () => void;
-  onOpenLogFolder: () => void;
+  onOpenTarget: (target: "portal" | "bridge" | "logs") => void;
   onReconnect: () => void;
+  onUpdateSettings: (mutate: (draft: UiSettings) => void, toast?: string) => void;
 }) {
   const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
   const [logQuery, setLogQuery] = useState("");
@@ -107,110 +101,168 @@ export function Diagnostics({
 
   const enabledCount = rules.filter((rule) => rule.enabled).length;
   const runningConfigured = runningApps.filter((app) => app.configured && app.enabled).length;
+  const live = state.connection.mode === "live";
+  const liveCapable = state.environment.livePublicationAvailable;
 
-  const copySummary = async () => {
+  const discordStatus = live
+    ? state.connection.state === "ready"
+      ? {
+          label: "Live · Connected",
+          dot: "is-live",
+          line: "is-live",
+          detail: "Live Discord is on for this session and connected.",
+        }
+      : state.connection.state === "connecting"
+        ? {
+            label: "Live · Connecting",
+            dot: "is-active",
+            line: "",
+            detail: "Opening a local Discord connection for this session.",
+          }
+        : state.connection.state === "backoff"
+          ? {
+              label: "Live · Waiting to retry",
+              dot: "is-warn",
+              line: "is-warn",
+              detail: `Attempt ${state.connection.reconnectAttempt || 1}${
+                state.connection.nextAttemptAt
+                  ? ` · next ${formatTime(state.connection.nextAttemptAt)}`
+                  : ""
+              }`,
+            }
+          : state.connection.state === "error"
+            ? {
+                label: "Live · Needs attention",
+                dot: "is-danger",
+                line: "is-danger",
+                detail: state.connection.lastError?.trim() || "Live Discord reported an error.",
+              }
+            : {
+                label: "Live · Disconnected",
+                dot: "is-idle",
+                line: "",
+                detail: "Live Discord is on for this session but not connected.",
+              }
+    : liveCapable
+      ? {
+          label: "Live · Off",
+          dot: "is-off",
+          line: "",
+          detail: state.environment.discordDetected
+            ? "Live Discord stays off until you turn it on. Discord Desktop detected."
+            : "Live Discord stays off until you turn it on for a session.",
+        }
+      : {
+          label: "Preview only",
+          dot: "is-off",
+          line: "",
+          detail: "Live Discord is not available in this build.",
+        };
+
+  const summaryNote = live
+    ? "Live Discord is on for this session. No window titles, URLs, or command lines are read."
+    : liveCapable
+      ? "Live Discord stays off until you turn it on for a session. No window titles, URLs, or command lines are read."
+      : "This build previews locally and cannot send to Discord. No window titles, URLs, or command lines are read.";
+
+  const copyReport = async () => {
     const text = [
       `SIGNAL ${state.environment.version}`,
-      `scope: ${state.environment.publicationScope}`,
-      `transport: ${state.connection.mode} / ${settings.discordAppId ? "public id configured" : "no public id"} / ${connectionLabel(state.connection)}`,
-      `live publication available: ${state.environment.livePublicationAvailable}`,
-      `running observed: ${runningApps.length}`,
-      `configured enabled: ${enabledCount}/${rules.length}`,
-      `configured + running: ${runningConfigured}`,
-      `selection policy: ${settings.selectionMode}`,
-      `idle: ${state.selection.idle}`,
-      `AMWin-RP detected: ${amwinDetected}`,
-      `last detection: ${state.timestamps.lastDetectionAt ?? "never"}`,
-      `last update: ${state.timestamps.lastUpdateAt ?? "never"}`,
-      `tray available: ${settings.trayAvailable}`,
-      `startup changes allowed: ${settings.startupChangeAllowed}`,
-      `log entries retained: ${logs.length}`,
+      `Discord: ${discordStatus.label} — ${discordStatus.detail}`,
+      `Connection: ${state.connection.mode} / ${connectionLabel(state.connection)}`,
+      `Public App ID: ${state.connection.appIdConfigured ? "configured" : "not configured"}`,
+      `Live Discord available: ${liveCapable}`,
+      `Active apps: ${runningApps.length} open, ${runningConfigured} shown on Discord, ${enabledCount}/${rules.length} apps enabled`,
+      `Selection mode: ${settings.selectionMode}`,
+      `Idle: ${state.selection.idle}`,
+      `Last detection: ${state.timestamps.lastDetectionAt ?? "never"}`,
+      `Last update: ${state.timestamps.lastUpdateAt ?? "never"}`,
+      `Tray available: ${settings.trayAvailable}`,
+      `Startup changes allowed: ${settings.startupChangeAllowed}`,
+      `Log entries retained: ${logs.length}`,
     ].join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      onNotify("accent", "Redacted diagnostics summary copied");
+      onNotify("accent", "Redacted diagnostics report copied");
     } catch {
       onNotify("warn", "Clipboard unavailable; copy the visible log text instead.");
     }
   };
 
-  const live = state.connection.mode === "live";
-  const liveCapable = state.environment.livePublicationAvailable;
+  const copyFilteredLogs = async () => {
+    if (filteredLogs.length === 0) {
+      onNotify("warn", "No filtered logs to copy");
+      return;
+    }
+    const text = filteredLogs
+      .slice()
+      .reverse()
+      .map(
+        (entry) =>
+          `${formatTime(entry.atMs)} ${entry.level.toUpperCase()} ${entry.scope}: ${entry.message}`,
+      )
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(
+        "accent",
+        `Copied ${filteredLogs.length} filtered log ${filteredLogs.length === 1 ? "entry" : "entries"}`,
+      );
+    } catch {
+      onNotify("warn", "Clipboard unavailable; copy the visible log text instead.");
+    }
+  };
 
   return (
     <div className="diag-layout">
-      <div className="sim-notice" role="note">
-        <Icon name="info" size={14} />
-        <span>
-          {live
-            ? "Live publication is armed for this session. Discord Desktop is a local process; the transport panel below reflects IPC state. No window titles, URLs, or command lines are read."
-            : liveCapable
-              ? "Live-capable build — live publication is inactive until explicitly armed for this session. The safe mock path is active now. No window titles, URLs, or command lines are read."
-              : "Preview / mock build — live Discord publication is compiled out. Detected Discord is a running process, not an IPC acknowledgement. No window titles, URLs, or command lines are read."}
-        </span>
-      </div>
-
-      <section className="health-strip" aria-label="Runtime health summary">
-        <div className="health-item">
-          <span className="health-label">Publication transport</span>
-          <span className="health-value">
-            {live ? (
-              <StatusPill tone={state.connection.state === "ready" ? "accent" : "warn"}>
-                Live · {connectionLabel(state.connection)}
-              </StatusPill>
-            ) : liveCapable ? (
-              <StatusPill tone="warn">Live capable · inactive</StatusPill>
-            ) : (
-              <StatusPill tone="warn">Preview only · Mock</StatusPill>
-            )}
-          </span>
+      <section className="panel diag-summary" aria-label="Runtime summary">
+        <div className="diag-summary-top">
+          <div className="diag-summary-grid">
+            <div className="diag-metric">
+              <span className="diag-metric-label">Discord status</span>
+              <span className={`status-line ${discordStatus.line}`.trim()}>
+                <span className={`status-dot ${discordStatus.dot}`} aria-hidden="true" />
+                <span className="status-text">{discordStatus.label}</span>
+              </span>
+              <span className="diag-metric-meta">{discordStatus.detail}</span>
+            </div>
+            <div className="diag-metric">
+              <span className="diag-metric-label">Active apps</span>
+              <span className="diag-metric-value tabular">
+                {runningApps.length} open
+              </span>
+              <span className="diag-metric-meta">
+                {runningConfigured} shown on Discord · {enabledCount} of {rules.length} apps
+                turned on
+              </span>
+            </div>
+            <div className="diag-metric">
+              <span className="diag-metric-label">Version</span>
+              <span className="diag-metric-value mono tabular">v{state.environment.version}</span>
+              <span className="diag-metric-meta">
+                Last update {formatRelative(state.timestamps.lastUpdateAt)}
+              </span>
+            </div>
+          </div>
+          <div className="diag-summary-actions">
+            <Button variant="ghost" size="sm" icon="copy" onClick={() => void copyReport()}>
+              Copy report
+            </Button>
+            <Button variant="secondary" size="sm" icon="refresh" onClick={onReconnect}>
+              Reconnect
+            </Button>
+          </div>
         </div>
-        <div className="health-item">
-          <span className="health-label">Local discovery</span>
-          <span className="health-value">
-            <StatusPill tone={state.timestamps.lastDetectionAt ? "accent" : "muted"} dot>
-              {state.timestamps.lastDetectionAt ? `Active (${runningApps.length} observed)` : "Waiting"}
-            </StatusPill>
-          </span>
-        </div>
-        <div className="health-item">
-          <span className="health-label">Discord Desktop</span>
-          <span className="health-value">
-            {state.environment.discordDetected
-              ? live
-                ? "Detected"
-                : "Detected (pipe unopened)"
-              : "Not detected"}
-          </span>
-        </div>
-        <div className="health-item">
-          <span className="health-label">Isolation boundary</span>
-          <span className="health-value">SIGNAL {state.environment.version}</span>
-        </div>
-        <div className="health-actions">
-          <Button variant="ghost" size="sm" icon="copy" onClick={() => void copySummary()}>
-            Copy summary
-          </Button>
-          <Button variant="secondary" size="sm" icon="refresh" onClick={onReconnect}>
-            {live ? "Reconnect Discord" : "Reconnect mock"}
-          </Button>
-        </div>
+        <p className="diag-summary-note">{summaryNote}</p>
       </section>
 
-      <div className="diag-body-grid">
-        <div className="diag-disclosures">
-          <Disclosure
-            title="Publication transport"
-            badge={
-              <StatusPill tone={live ? "accent" : "warn"}>
-                {live ? "Live Discord" : liveCapable ? "Live capable · inactive" : "Offline mock"}
-              </StatusPill>
-            }
-            defaultOpen
-          >
+      <div className="diag-technical">
+        <Disclosure title="Technical details">
+          <div className="diag-detail-section">
+            <h3 className="diag-detail-heading">Connection &amp; permissions</h3>
             <dl className="kv-list">
               <div className="kv-item">
-                <dt>Build capability</dt>
+                <dt>Build mode</dt>
                 <dd>{state.environment.publicationScope}</dd>
               </div>
               <div className="kv-item">
@@ -220,6 +272,16 @@ export function Diagnostics({
               <div className="kv-item">
                 <dt>Connection state</dt>
                 <dd>{connectionLabel(state.connection)}</dd>
+              </div>
+              <div className="kv-item">
+                <dt>Discord Desktop</dt>
+                <dd>
+                  {state.environment.discordDetected
+                    ? live
+                      ? "Detected"
+                      : "Detected (pipe unopened)"
+                    : "Not detected"}
+                </dd>
               </div>
               <div className="kv-item">
                 <dt>Public App ID</dt>
@@ -244,7 +306,7 @@ export function Diagnostics({
                 </dd>
               </div>
               <div className="kv-item">
-                <dt>Durable consent</dt>
+                <dt>Auto-connect permission</dt>
                 <dd>{settings.liveConsentGranted ? "Granted" : "Not granted"}</dd>
               </div>
               <div className="kv-item">
@@ -252,10 +314,10 @@ export function Diagnostics({
                 <dd>{automaticIntentLabel(settings.automaticConnectionIntent)}</dd>
               </div>
               <div className="kv-item">
-                <dt>Publisher lease</dt>
+                <dt>Active connection owner</dt>
                 <dd>
                   {settings.competingPublisherDetected
-                    ? "Competing publisher detected"
+                    ? "Another copy"
                     : settings.publisherLeaseHeld
                       ? "Held by this instance"
                       : "Not held"}
@@ -270,17 +332,17 @@ export function Diagnostics({
                   <dt>Reconnect backoff</dt>
                   <dd className="mono tabular">
                     Attempt {state.connection.reconnectAttempt}
-                    {state.connection.nextAttemptAt ? ` · next ${formatTime(state.connection.nextAttemptAt)}` : ""}
+                    {state.connection.nextAttemptAt
+                      ? ` · next ${formatTime(state.connection.nextAttemptAt)}`
+                      : ""}
                   </dd>
                 </div>
               ) : null}
             </dl>
-          </Disclosure>
+          </div>
 
-          <Disclosure
-            title="Discovery"
-            badge={<StatusPill tone="accent">{runningApps.length} observed</StatusPill>}
-          >
+          <div className="diag-detail-section">
+            <h3 className="diag-detail-heading">Discovery</h3>
             <dl className="kv-list">
               <div className="kv-item">
                 <dt>Running window owners</dt>
@@ -307,17 +369,15 @@ export function Diagnostics({
                 <dd>No titles, URLs, or command lines; paths stay local</dd>
               </div>
             </dl>
-          </Disclosure>
+          </div>
 
-          <Disclosure
-            title="Application adapters"
-            badge={<StatusPill tone="neutral">{rules.length} profiles</StatusPill>}
-          >
+          <div className="diag-detail-section">
+            <h3 className="diag-detail-heading">App sources</h3>
             {rules.length === 0 ? (
               <EmptyState
                 icon="apps"
-                title="No configured adapters"
-                body="Add an application to see its adapter and capability state here."
+                title="No apps set up yet"
+                body="Add an app in Applications to see its connection details here."
               />
             ) : (
               <div className="adapter-list">
@@ -335,17 +395,14 @@ export function Diagnostics({
                 ))}
               </div>
             )}
-          </Disclosure>
+          </div>
 
-          <Disclosure title="Runtime health" badge={<StatusPill tone="neutral">{state.environment.version}</StatusPill>}>
+          <div className="diag-detail-section">
+            <h3 className="diag-detail-heading">Runtime</h3>
             <dl className="kv-list">
               <div className="kv-item">
                 <dt>Version</dt>
                 <dd className="mono">{state.environment.version}</dd>
-              </div>
-              <div className="kv-item">
-                <dt>Data directory</dt>
-                <dd className="mono">{state.environment.dataDirectoryDisplay}</dd>
               </div>
               <div className="kv-item">
                 <dt>Tray</dt>
@@ -359,7 +416,9 @@ export function Diagnostics({
                 <dt>Startup registration</dt>
                 <dd>
                   {settings.startupChangeAllowed
-                    ? settings.startupRegistered ? "Registered" : "Not registered"
+                    ? settings.startupRegistered
+                      ? "Registered"
+                      : "Not registered"
                     : "Unavailable in preview"}
                 </dd>
               </div>
@@ -371,54 +430,74 @@ export function Diagnostics({
                 <dt>Selected activity</dt>
                 <dd className="mono">{state.selection.currentProfileId ?? "None"}</dd>
               </div>
-            </dl>
-          </Disclosure>
-
-          <Disclosure
-            title="Compatibility — AMWin-RP"
-            badge={
-              <StatusPill tone={amwinDetected ? "accent" : "muted"}>
-                {amwinDetected ? "Detected" : "Not detected"}
-              </StatusPill>
-            }
-          >
-            <dl className="kv-list">
-              <div className="kv-item">
-                <dt>Detection</dt>
-                <dd>Process name only; SIGNAL never reads its configuration.</dd>
-              </div>
-              <div className="kv-item">
-                <dt>Auto-pause</dt>
-                <dd>{settings.autoPauseWithAmwin ? "Enabled" : "Off"}</dd>
-              </div>
-              <div className="kv-item">
-                <dt>Discord arbitration</dt>
-                <dd>Undocumented; SIGNAL owns only its own activity.</dd>
+              <div className="kv-item kv-item-wide">
+                <dt>Data directory</dt>
+                <dd className="mono">{state.environment.dataDirectoryDisplay}</dd>
               </div>
             </dl>
-            <Button variant="ghost" size="sm" onClick={onOpenAdvancedSettings}>
-              Open Advanced settings
-            </Button>
-          </Disclosure>
-        </div>
-
-        <section className="log-panel" aria-label="Redacted local logs">
-          <div className="panel-head">
-            <div>
-              <h2 className="panel-title">Redacted local logs</h2>
-              <p className="panel-desc">Paths and token-shaped strings are redacted before display.</p>
-            </div>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
-              <Button variant="ghost" size="sm" icon="refresh" onClick={onRefreshLogs}>
-                Refresh
-              </Button>
-              <Button variant="ghost" size="sm" icon="external" onClick={onOpenLogFolder}>
-                Open log folder
-              </Button>
+            <div className="diag-retain-field">
+              <NumberField
+                id="diag-retain-entries"
+                label="Retained log entries"
+                value={settings.retainEntries}
+                min={50}
+                max={1000}
+                step={50}
+                hint="Older entries are dropped past this limit."
+                onChange={(value) =>
+                  onUpdateSettings((draft) => {
+                    draft.retainEntries = value;
+                  })
+                }
+              />
             </div>
           </div>
+        </Disclosure>
+      </div>
 
-          <div className="log-toolbar">
+      <section className="log-panel diag-log-panel" aria-label="Redacted local logs">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Redacted local logs</h2>
+            <p className="panel-desc">Paths and token-shaped strings are redacted before display.</p>
+          </div>
+          <div className="diag-log-actions">
+            <Button variant="ghost" size="sm" icon="refresh" onClick={onRefreshLogs}>
+              Refresh
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="external"
+              onClick={() => onOpenTarget("logs")}
+            >
+              Open log folder
+            </Button>
+          </div>
+        </div>
+
+        <div className="log-toolbar diag-log-toolbar">
+          <div className="diag-inline-field">
+            <label className="diag-inline-label" htmlFor="diag-log-verbosity">
+              Log verbosity
+            </label>
+            <select
+              id="diag-log-verbosity"
+              className="select diag-inline-select"
+              value={settings.logLevel}
+              onChange={(event) =>
+                onUpdateSettings((draft) => {
+                  draft.logLevel = event.target.value as LogLevel;
+                })
+              }
+            >
+              <option value="error">Error</option>
+              <option value="warn">Warn</option>
+              <option value="info">Info</option>
+              <option value="debug">Debug</option>
+            </select>
+          </div>
+          <div className="diag-log-filters">
             <select
               className="select"
               aria-label="Filter by log level"
@@ -440,38 +519,46 @@ export function Diagnostics({
               onChange={(event) => setLogQuery(event.target.value)}
             />
           </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="copy"
+            onClick={() => void copyFilteredLogs()}
+          >
+            Copy filtered logs
+          </Button>
+        </div>
 
-          {logsError ? (
-            <div className="inline-alert is-danger" role="alert">
-              <span>{logsError}</span>
-            </div>
-          ) : null}
+        {logsError ? (
+          <div className="inline-alert is-danger" role="alert">
+            <span>{logsError}</span>
+          </div>
+        ) : null}
 
-          {filteredLogs.length === 0 ? (
-            <EmptyState
-              icon="terminal"
-              title="No log entries"
-              body="Nothing has been recorded at this level yet."
-            />
-          ) : (
-            <div role="log" aria-label="Redacted application logs">
-              <ul className="log-box">
-                {filteredLogs
-                  .slice()
-                  .reverse()
-                  .map((entry, index) => (
-                    <li key={`${entry.atMs}-${index}`} className={`log-line is-${entry.level}`}>
-                      <span className="log-time">{formatTime(entry.atMs)}</span>
-                      <span className="log-level">{entry.level}</span>
-                      <span className="log-scope">{entry.scope}</span>
-                      <span className="log-message">{entry.message}</span>
-                    </li>
-                  ))}
-              </ul>
-            </div>
-          )}
-        </section>
-      </div>
+        {filteredLogs.length === 0 ? (
+          <EmptyState
+            icon="terminal"
+            title="No log entries"
+            body="Nothing has been recorded at this level yet."
+          />
+        ) : (
+          <div role="log" aria-label="Redacted application logs">
+            <ul className="log-box">
+              {filteredLogs
+                .slice()
+                .reverse()
+                .map((entry, index) => (
+                  <li key={`${entry.atMs}-${index}`} className={`log-line is-${entry.level}`}>
+                    <span className="log-time">{formatTime(entry.atMs)}</span>
+                    <span className="log-level">{entry.level}</span>
+                    <span className="log-scope">{entry.scope}</span>
+                    <span className="log-message">{entry.message}</span>
+                  </li>
+                ))}
+            </ul>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

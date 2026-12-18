@@ -104,7 +104,6 @@ export function connectionUserLabel(connection: ConnectionInfo): string {
     case "ready":
       return "Connected to Discord";
     case "connecting":
-    case "handshaking":
       return "Connecting to Discord";
     case "backoff":
       return "Reconnecting to Discord";
@@ -180,7 +179,6 @@ export function connectionLabel(connection: ConnectionInfo): string {
     case "ready":
       return "Connected to Discord";
     case "connecting":
-    case "handshaking":
       return "Connecting to Discord";
     case "backoff":
       return `Reconnecting${connection.reconnectAttempt > 0 ? ` · attempt ${connection.reconnectAttempt}` : ""}`;

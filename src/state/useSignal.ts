@@ -7,8 +7,8 @@ import {
   subscribeState,
   type UniversalAppDraft,
 } from "../lib/bridge";
-import type { BackgroundPreviewPreference, Config, DashboardState, SelectionMode } from "../lib/types";
-import { useToast } from "../components/ui";
+import type { Config, DashboardState, SelectionMode } from "../lib/types";
+import { useToast } from "../v2/ToastProvider";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
@@ -91,13 +91,13 @@ export function useSignal() {
           setState(next);
         }
         markSaved();
-        if (options.success) notify("success", options.success);
+        if (options.success) notify("accent", options.success);
         return next as DashboardState | void;
       } catch (error) {
         const message = errorMessage(error);
         setSaveStatus("error");
         setSaveError(message);
-        if (!options.quiet) notify("error", message);
+        if (!options.quiet) notify("danger", message);
         return null;
       } finally {
         void label;
@@ -118,24 +118,6 @@ export function useSignal() {
     [execute],
   );
 
-  const setApprovedAppAutomation = useCallback(
-    (enabled: boolean) =>
-      execute("automation", () => commands.setApprovedAppAutomation(enabled)),
-    [execute],
-  );
-
-  const setBackgroundPreview = useCallback(
-    (preference: BackgroundPreviewPreference, enabled: boolean) =>
-      execute("background-preview", () => commands.setBackgroundPreview(preference, enabled)),
-    [execute],
-  );
-
-  const setAutomaticExclusion = useCallback(
-    (key: string, excluded: boolean) =>
-      execute("automation-exclusion", () => commands.setAutomaticExclusion(key, excluded)),
-    [execute],
-  );
-
   const pin = useCallback(
     (profileId: string | null) =>
       execute("pin", () => commands.pinProfile(profileId), {
@@ -150,25 +132,15 @@ export function useSignal() {
     [execute],
   );
 
-  const setPriority = useCallback(
-    (profileId: string, priority: number) =>
-      execute("priority", () => commands.setProfilePriority(profileId, priority)),
-    [execute],
-  );
-
   const moveProfilePriority = useCallback(
     (profileId: string, direction: "up" | "down") =>
       execute("priority-move", () => commands.moveProfilePriority(profileId, direction)),
     [execute],
   );
 
-  const muteObservedApp = useCallback(
-    (key: string) => execute("mute-app", () => commands.muteObservedApp(key)),
-    [execute],
-  );
-
-  const unmuteObservedApp = useCallback(
-    (key: string) => execute("unmute-app", () => commands.unmuteObservedApp(key)),
+  const setObservedAppMuted = useCallback(
+    (key: string, muted: boolean) =>
+      execute(muted ? "mute-app" : "unmute-app", () => commands.setObservedAppMuted(key, muted)),
     [execute],
   );
 
@@ -176,14 +148,6 @@ export function useSignal() {
     (profile: Record<string, unknown>, editing: boolean) =>
       execute("custom", () => commands.upsertCustomProfile(profile), {
         success: editing ? "Profile updated" : "Profile created",
-      }),
-    [execute],
-  );
-
-  const deleteCustom = useCallback(
-    (profileId: string) =>
-      execute("delete", () => commands.deleteCustomProfile(profileId), {
-        success: "Profile removed",
       }),
     [execute],
   );
@@ -196,24 +160,26 @@ export function useSignal() {
     [execute],
   );
 
-  const deleteUniversal = useCallback(
-    (key: string) =>
-      execute("universal-delete", () => commands.deleteUniversalApp(key), {
-        success: "Application removed",
-      }),
+  const deleteProfile = useCallback(
+    (profileId: string, success?: string) =>
+      execute("delete", () => commands.deleteProfile(profileId), { success }),
     [execute],
   );
 
-  const completeOnboarding = useCallback(
-    () => execute("onboarding", () => commands.completeOnboarding(), { quiet: true }),
-    [execute],
-  );
-
-  const setBridge = useCallback(
-    (profileId: string, enabled: boolean) =>
-      execute("bridge", () => commands.setBridgeEnabled(profileId, enabled)),
-    [execute],
-  );
+  // Onboarding completion is an ordinary persisted config update; no
+  // dedicated backend command exists.
+  const completeOnboarding = useCallback(() => {
+    if (!state) return Promise.resolve(null);
+    return execute(
+      "onboarding",
+      () =>
+        commands.updateConfig({
+          ...state.config,
+          experience: { ...state.config.experience, onboardingCompleted: true },
+        }),
+      { quiet: true },
+    );
+  }, [execute, state]);
 
   const setStartup = useCallback(
     (enabled: boolean) =>
@@ -253,45 +219,26 @@ export function useSignal() {
     [execute],
   );
 
-  const grantLiveConsent = useCallback(
-    () =>
-      execute("live-consent", () => commands.grantLiveConsent(), {
-        success: "Automatic-connection consent granted",
+  const setLiveConsent = useCallback(
+    (granted: boolean) =>
+      execute("live-consent", () => commands.setLiveConsent(granted), {
+        success: granted
+          ? "Automatic-connection consent granted"
+          : "Automatic-connection consent revoked",
       }),
     [execute],
   );
 
-  const revokeLiveConsent = useCallback(
-    () =>
-      execute("live-consent", () => commands.revokeLiveConsent(), {
-        success: "Automatic-connection consent revoked",
-      }),
-    [execute],
+  const openTarget = useCallback(
+    async (target: "portal" | "bridge" | "logs") => {
+      try {
+        await commands.openTarget(target);
+      } catch (error) {
+        notify("danger", errorMessage(error));
+      }
+    },
+    [notify],
   );
-
-  const openPortal = useCallback(async () => {
-    try {
-      await commands.openDiscordPortal();
-    } catch (error) {
-      notify("error", errorMessage(error));
-    }
-  }, [notify]);
-
-  const openBridgeFolder = useCallback(async () => {
-    try {
-      await commands.openBridgeFolder();
-    } catch (error) {
-      notify("error", errorMessage(error));
-    }
-  }, [notify]);
-
-  const openLogFolder = useCallback(async () => {
-    try {
-      await commands.openLogFolder();
-    } catch (error) {
-      notify("error", errorMessage(error));
-    }
-  }, [notify]);
 
   return {
     state,
@@ -304,33 +251,23 @@ export function useSignal() {
     actions: {
       execute,
       saveConfig,
-      setApprovedAppAutomation,
-      setBackgroundPreview,
-      setAutomaticExclusion,
       setMode,
       pin,
       setEnabled,
-      setPriority,
       moveProfilePriority,
-      muteObservedApp,
-      unmuteObservedApp,
+      setObservedAppMuted,
       saveCustom,
-      deleteCustom,
       saveUniversal,
-      deleteUniversal,
+      deleteProfile,
       completeOnboarding,
-      setBridge,
       setStartup,
       pause,
       resume,
       clearActivity,
       reconnect,
       activateLive,
-      grantLiveConsent,
-      revokeLiveConsent,
-      openPortal,
-      openBridgeFolder,
-      openLogFolder,
+      setLiveConsent,
+      openTarget,
     },
   };
 }

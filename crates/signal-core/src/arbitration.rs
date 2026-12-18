@@ -78,7 +78,7 @@ impl Arbiter {
             return result(
                 None,
                 SelectionSource::Paused,
-                "AMWin-RP was detected and compatibility auto-pause is enabled",
+                "Paused for Rich Presence compatibility",
             );
         }
 
@@ -559,7 +559,7 @@ mod tests {
         base.auto_pause_with_amwin = true;
         let decision = arbiter.evaluate(&base);
         assert!(decision.profile_id.is_none());
-        assert!(decision.reason.contains("AMWin"));
+        assert!(decision.reason.contains("compatibility"));
     }
 
     #[test]
@@ -645,7 +645,7 @@ mod tests {
         pinned.auto_pause_with_amwin = true;
         let decision = arbiter.evaluate(&pinned);
         assert!(decision.profile_id.is_none());
-        assert!(decision.reason.contains("AMWin"));
+        assert!(decision.reason.contains("compatibility"));
     }
 
     #[test]

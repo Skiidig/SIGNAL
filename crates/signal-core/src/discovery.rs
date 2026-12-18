@@ -42,7 +42,6 @@ pub struct DiscoverySnapshot {
     pub foreground_pid: Option<u32>,
     /// Milliseconds since the last keyboard or mouse input.
     pub idle_ms: u64,
-    pub resumed_from_sleep: bool,
 }
 
 impl DiscoverySnapshot {
@@ -62,13 +61,25 @@ impl DiscoverySnapshot {
     /// cannot drag the session start backwards. Profiles with no windowed
     /// anchor (such as legitimate CLI-only agents or tray-minimized apps) keep
     /// all classified processes.
-    pub fn group(&self, registry: &Registry) -> (Vec<ProfileProcesses>, Option<String>, bool) {
-        let by_pid: BTreeMap<u32, &ProcessEntry> = self
-            .processes
+    /// Build the pid index once so a discovery tick can share it across
+    /// grouping and running-application derivation.
+    pub fn process_index(&self) -> BTreeMap<u32, &ProcessEntry> {
+        self.processes
             .iter()
             .map(|process| (process.pid, process))
-            .collect();
+            .collect()
+    }
 
+    pub fn group(&self, registry: &Registry) -> (Vec<ProfileProcesses>, Option<String>, bool) {
+        let by_pid = self.process_index();
+        self.group_with_index(registry, &by_pid)
+    }
+
+    pub fn group_with_index<'a>(
+        &'a self,
+        registry: &Registry,
+        by_pid: &BTreeMap<u32, &'a ProcessEntry>,
+    ) -> (Vec<ProfileProcesses>, Option<String>, bool) {
         let mut all_grouped: BTreeMap<String, Vec<ProcessIdentity>> = BTreeMap::new();
         let mut classified_pids: BTreeMap<u32, String> = BTreeMap::new();
         for process in &self.processes {
@@ -100,7 +111,7 @@ impl DiscoverySnapshot {
             {
                 continue;
             }
-            let Some(root) = crate::universal::resolve_root(process.pid, &by_pid) else {
+            let Some(root) = crate::universal::resolve_root(process.pid, by_pid) else {
                 continue;
             };
             if let Some(profile_id) = classified_pids.get(&root.pid) {
@@ -131,7 +142,7 @@ impl DiscoverySnapshot {
                 if roots.contains(&process.pid) {
                     continue;
                 }
-                if self.descends_from_any(process.pid, roots, &by_pid) {
+                if self.descends_from_any(process.pid, roots, by_pid) {
                     group.push(ProcessIdentity {
                         pid: process.pid,
                         start_ms: process.start_ms,
@@ -158,7 +169,7 @@ impl DiscoverySnapshot {
 
         let foreground_profile = self
             .foreground_pid
-            .and_then(|pid| self.resolve_profile_for_pid(registry, pid));
+            .and_then(|pid| self.resolve_profile_for_pid(registry, pid, by_pid));
 
         (groups, foreground_profile, self.amwin_running())
     }
@@ -197,12 +208,12 @@ impl DiscoverySnapshot {
         false
     }
 
-    fn resolve_profile_for_pid(&self, registry: &Registry, pid: u32) -> Option<String> {
-        let by_pid: BTreeMap<u32, &ProcessEntry> = self
-            .processes
-            .iter()
-            .map(|process| (process.pid, process))
-            .collect();
+    fn resolve_profile_for_pid(
+        &self,
+        registry: &Registry,
+        pid: u32,
+        by_pid: &BTreeMap<u32, &ProcessEntry>,
+    ) -> Option<String> {
         let mut current = pid;
         let mut visited = std::collections::BTreeSet::new();
         for _ in 0..8 {

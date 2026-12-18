@@ -1,0 +1,254 @@
+/* Wave 3 — Applications: calm master list, focused inspector, single preview.
+   Reuses Monochrome Graphite tokens and the shared status-line vocabulary. */
+
+/* ==========================================================================
+   View lead and toolbar
+   ========================================================================== */
+
+.apps-layout .apps-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.apps-layout .apps-filter-select {
+  width: auto;
+  min-width: 130px;
+}
+
+.apps-layout .apps-filter-select.apps-filter-select-wide {
+  min-width: 150px;
+}
+
+/* ==========================================================================
+   Application list
+   ========================================================================== */
+
+.apps-layout .apps-list-pane {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.apps-layout .app-row {
+  align-items: center;
+  padding: 10px 14px;
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
+}
+
+.apps-layout .app-row-trigger {
+  align-items: center;
+}
+
+.apps-layout .app-row-title-line {
+  align-items: center;
+}
+
+.apps-layout .app-row-title-line .status-line {
+  flex-shrink: 0;
+}
+
+.apps-layout .app-row-name {
+  line-height: var(--leading-snug);
+}
+
+.apps-layout .app-row-intent {
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+.apps-layout .app-row-meta {
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.apps-layout .app-clock {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.apps-layout .row-switch:focus-visible {
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.apps-layout .row-switch[aria-busy="true"] .switch-track {
+  opacity: 0.72;
+}
+
+/* Narrow list column: controls drop under the app name instead of squeezing it. */
+@container (max-width: 560px) {
+  .apps-layout .app-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .apps-layout .app-row-meta {
+    justify-content: flex-start;
+    /* Align controls under the app name, past the 32px icon + row gap. */
+    padding-left: calc(32px + var(--space-3));
+  }
+}
+
+.apps-layout .apps-noise-note {
+  margin: var(--space-2) 2px 0;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+/* ==========================================================================
+   Inspector
+   ========================================================================== */
+
+.apps-layout .inspector-head-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.apps-layout .inspector-head-copy {
+  min-width: 0;
+}
+
+.apps-layout .inspector-head-copy .panel-title {
+  overflow-wrap: anywhere;
+}
+
+.apps-layout .inspector-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.apps-layout .inspector-status {
+  display: inline-flex;
+  align-items: center;
+}
+
+.apps-layout .inspector-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.apps-layout .apps-inspector-inline-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.apps-layout .apps-preview-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.apps-layout .apps-preview-placeholder .empty-box {
+  padding: var(--space-4);
+}
+
+@media (min-width: 1680px) {
+  .apps-layout .apps-inspector-inline-preview {
+    display: none;
+  }
+}
+
+.apps-layout .disclosure-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Artwork source
+   ========================================================================== */
+
+.apps-layout .artwork-source-field {
+  max-width: 480px;
+}
+
+.apps-layout .artwork-subfield {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--space-1);
+}
+
+.apps-layout .artwork-subfield .field {
+  max-width: none;
+}
+
+/* ==========================================================================
+   Collapsible empty buttons
+   ========================================================================== */
+
+.apps-layout .buttons-collapse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 480px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-recessed);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.apps-layout .buttons-collapse-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.apps-layout .buttons-collapse-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.apps-layout .buttons-collapse-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.apps-layout .buttons-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* ==========================================================================
+   Compact layouts
+   ========================================================================== */
+
+@media (max-width: 1079px) {
+  .apps-layout .desktop-inspector-pane {
+    display: none;
+  }
+}

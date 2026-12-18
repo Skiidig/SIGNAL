@@ -1,8 +1,6 @@
 //! Switches between the labelled simulated transport and the real Discord pipe
 //! without letting the rest of the app depend on either.
 
-use std::sync::{Arc, Mutex};
-
 use signal_core::activity::Activity;
 use signal_core::config::TransportMode;
 use signal_core::discord::mock::{
@@ -11,29 +9,18 @@ use signal_core::discord::mock::{
 
 use crate::platform::pipe::PipeConnection;
 
-#[derive(Clone, Debug, Default)]
-pub struct TransportTelemetry {
-    pub mock_connects: u64,
-    pub mock_sends: u64,
-    pub live_connects: u64,
-    pub live_sends: u64,
-    pub last_error: Option<String>,
-}
-
 pub struct AppTransport {
     mode: TransportMode,
     mock: MockTransport,
     live: Option<PipeConnection>,
-    telemetry: Arc<Mutex<TransportTelemetry>>,
 }
 
 impl AppTransport {
-    pub fn new(mode: TransportMode, telemetry: Arc<Mutex<TransportTelemetry>>) -> Self {
+    pub fn new(mode: TransportMode) -> Self {
         Self {
             mode: signal_core::capabilities::effective_transport(mode),
             mock: MockTransport::new(),
             live: None,
-            telemetry,
         }
     }
 
@@ -46,38 +33,18 @@ impl AppTransport {
         self.mode = mode;
         true
     }
-
-    fn note_error(&self, error: &TransportError) {
-        if let Ok(mut telemetry) = self.telemetry.lock() {
-            telemetry.last_error = Some(error.message.clone());
-        }
-    }
 }
 
 impl DiscordTransport for AppTransport {
     fn connect(&mut self, app_id: &str, now_ms: i64) -> Result<(), TransportError> {
         match self.mode {
-            TransportMode::Mock => {
-                let result = self.mock.connect(app_id, now_ms);
-                if result.is_ok() {
-                    if let Ok(mut telemetry) = self.telemetry.lock() {
-                        telemetry.mock_connects += 1;
-                    }
-                }
-                result
-            }
+            TransportMode::Mock => self.mock.connect(app_id, now_ms),
             TransportMode::Live => match PipeConnection::connect(app_id, now_ms) {
                 Ok(connection) => {
                     self.live = Some(connection);
-                    if let Ok(mut telemetry) = self.telemetry.lock() {
-                        telemetry.live_connects += 1;
-                    }
                     Ok(())
                 }
-                Err(error) => {
-                    self.note_error(&error);
-                    Err(error)
-                }
+                Err(error) => Err(error),
             },
         }
     }
@@ -89,15 +56,7 @@ impl DiscordTransport for AppTransport {
         now_ms: i64,
     ) -> Result<(), TransportError> {
         match self.mode {
-            TransportMode::Mock => {
-                let result = self.mock.send_activity(pid, activity, now_ms);
-                if result.is_ok() {
-                    if let Ok(mut telemetry) = self.telemetry.lock() {
-                        telemetry.mock_sends += 1;
-                    }
-                }
-                result
-            }
+            TransportMode::Mock => self.mock.send_activity(pid, activity, now_ms),
             TransportMode::Live => {
                 let Some(connection) = self.live.as_mut() else {
                     return Err(TransportError::new(
@@ -106,14 +65,8 @@ impl DiscordTransport for AppTransport {
                     ));
                 };
                 match connection.set_activity(pid, activity, now_ms) {
-                    Ok(()) => {
-                        if let Ok(mut telemetry) = self.telemetry.lock() {
-                            telemetry.live_sends += 1;
-                        }
-                        Ok(())
-                    }
+                    Ok(()) => Ok(()),
                     Err(error) => {
-                        self.note_error(&error);
                         self.live = None;
                         Err(error)
                     }
@@ -148,7 +101,6 @@ impl DiscordTransport for AppTransport {
                         Ok(health)
                     }
                     Err(error) => {
-                        self.note_error(&error);
                         self.live = None;
                         Err(error)
                     }
@@ -172,8 +124,7 @@ mod tests {
         use crate::platform::pipe::SPY_PIPE_OPENS;
 
         SPY_PIPE_OPENS.set(Some(0));
-        let telemetry = Arc::new(Mutex::new(TransportTelemetry::default()));
-        let mut transport = AppTransport::new(TransportMode::Live, telemetry.clone());
+        let mut transport = AppTransport::new(TransportMode::Live);
         assert!(transport.is_simulated());
         assert!(!transport.set_mode(TransportMode::Live, 1));
         assert!(transport.is_simulated());
@@ -184,21 +135,19 @@ mod tests {
         assert!(transport.poll(5).is_ok());
         transport.shutdown(6);
         assert_eq!(SPY_PIPE_OPENS.replace(None), Some(0));
-        let telemetry = telemetry.lock().unwrap();
-        assert_eq!(telemetry.mock_connects, 2);
-        assert_eq!(telemetry.mock_sends, 1);
-        assert_eq!(telemetry.live_connects, 0);
     }
 
     #[cfg(feature = "live-discord")]
     #[test]
     fn live_feature_keeps_construction_offline_until_connect() {
-        let telemetry = Arc::new(Mutex::new(TransportTelemetry::default()));
-        let mut transport = AppTransport::new(TransportMode::Live, telemetry.clone());
+        use crate::platform::pipe::SPY_PIPE_OPENS;
+
+        SPY_PIPE_OPENS.set(Some(0));
+        let mut transport = AppTransport::new(TransportMode::Live);
         assert!(!transport.is_simulated());
         // Construction must not open a pipe.
-        assert_eq!(telemetry.lock().unwrap().live_connects, 0);
-        assert_eq!(telemetry.lock().unwrap().mock_connects, 0);
+        assert_eq!(SPY_PIPE_OPENS.with(|attempts| attempts.get()), Some(0));
         transport.shutdown(1);
+        assert_eq!(SPY_PIPE_OPENS.replace(None), Some(0));
     }
 }

@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ActivityRecapView } from "../../lib/types";
 import { commands, errorMessage } from "../../lib/bridge";
 import { Button, Segmented } from "../Primitives";
+import { AppIcon } from "../Icons";
+import type { UiRule, UiRunningApp } from "../types";
+import { groupRecapAppsByLabel, resolveRecapIcon } from "../recapApps";
 
 type Period = "today" | "last7";
 type NotifyTone = "default" | "accent" | "warn" | "danger";
@@ -32,8 +35,12 @@ function weekdayLabel(date: string): string {
 
 export function Recap({
   onNotify,
+  rules = [],
+  runningApps = [],
 }: {
   onNotify: (tone: NotifyTone, message: string) => void;
+  rules?: UiRule[];
+  runningApps?: UiRunningApp[];
 }) {
   const [data, setData] = useState<ActivityRecapView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +66,9 @@ export function Recap({
   }, [load]);
 
   const total = period === "today" ? (data?.todaySeconds ?? 0) : (data?.last7Seconds ?? 0);
-  const apps = period === "today" ? (data?.appsToday ?? []) : (data?.appsLast7 ?? []);
+  const apps = groupRecapAppsByLabel(
+    period === "today" ? (data?.appsToday ?? []) : (data?.appsLast7 ?? []),
+  );
   const maxApp = useMemo(() => apps.reduce((max, app) => Math.max(max, app.seconds), 0), [apps]);
   const maxDay = useMemo(
     () => (data?.days ?? []).reduce((max, day) => Math.max(max, day.seconds), 0),
@@ -88,8 +97,8 @@ export function Recap({
           <div>
             <h2 className="panel-title">Local activity recap</h2>
             <p className="panel-desc">
-              Active time per application, stored only on this device. Last 7 days are retained
-              here; history is pruned after 90 days.
+              Active time per application, stored only on this device. Shows today and the last 7
+              days; history is pruned after 90 days.
             </p>
           </div>
           <Button
@@ -150,27 +159,47 @@ export function Recap({
               <p className="field-hint">No tracked applications for this period.</p>
             ) : (
               <ul className="recap-rows" aria-label="Active time by application">
-                {apps.map((app) => (
-                  <li key={app.appId} className="recap-row">
-                    <span className="recap-row-label">{app.label}</span>
-                    <span className="recap-bar" aria-hidden="true">
-                      <span
-                        className="recap-bar-fill"
-                        style={{ width: `${maxApp > 0 ? (app.seconds / maxApp) * 100 : 0}%` }}
-                      />
-                    </span>
-                    <span className="recap-row-value tabular">{formatDuration(app.seconds)}</span>
-                  </li>
-                ))}
+                {apps.map((app) => {
+                  const icon = resolveRecapIcon(app.appId, app.label, rules, runningApps);
+                  return (
+                    <li
+                      key={app.appId}
+                      className={`recap-row ${app.seconds <= 0 ? "is-zero" : ""}`.trim()}
+                    >
+                      <span className="recap-row-label">
+                        <AppIcon
+                          profileId={icon.profileId}
+                          appKey={icon.appKey}
+                          name={app.label}
+                          category={icon.category}
+                          size={24}
+                        />
+                        <span className="recap-app-name">{app.label}</span>
+                      </span>
+                      <span className="recap-bar" aria-hidden="true">
+                        <span
+                          className="recap-bar-fill"
+                          style={{ width: `${maxApp > 0 ? (app.seconds / maxApp) * 100 : 0}%` }}
+                        />
+                      </span>
+                      <span className="recap-row-value tabular">{formatDuration(app.seconds)}</span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
             <h3 className="recap-section-title">Daily breakdown</h3>
             <ul className="recap-rows" aria-label="Active time by day, last 7 days">
               {(data?.days ?? []).map((day, index, days) => (
-                <li key={day.date} className="recap-row">
+                <li
+                  key={day.date}
+                  className={`recap-row ${day.seconds <= 0 ? "is-zero" : ""}`.trim()}
+                >
                   <span className="recap-row-label">
-                    {index === days.length - 1 ? "Today" : weekdayLabel(day.date)}
+                    <span className="recap-day-name">
+                      {index === days.length - 1 ? "Today" : weekdayLabel(day.date)}
+                    </span>
                     <span className="recap-row-date mono">{day.date}</span>
                   </span>
                   <span className="recap-bar" aria-hidden="true">

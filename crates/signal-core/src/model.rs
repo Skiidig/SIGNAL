@@ -79,16 +79,6 @@ impl AdapterKind {
     pub fn supports_bridge(self) -> bool {
         !matches!(self, AdapterKind::ProcessOnly)
     }
-
-    pub fn bridge_id(self) -> Option<&'static str> {
-        match self {
-            AdapterKind::ProcessOnly => None,
-            AdapterKind::OpenCode => Some("opencode"),
-            AdapterKind::ClaudeCode => Some("claude-code"),
-            AdapterKind::Codex => Some("codex"),
-            AdapterKind::GenericBridge => Some("generic"),
-        }
-    }
 }
 
 /// Arbitration policy. `Paused` is the emergency stop: detection continues,
@@ -179,7 +169,6 @@ pub enum DynamicNameStatus {
 pub enum ConnectionState {
     Disconnected,
     Connecting,
-    Handshaking,
     Ready,
     Backoff,
     MockReady,

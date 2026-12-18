@@ -10,8 +10,14 @@ on:
       - .github/workflows/windows-release.yml
       - packaging/**
       - src-tauri/examples/ci_release_probe.rs
+      - src-tauri/Cargo.toml
+      - src-tauri/src/**
       - src-tauri/tauri.release.conf.json
       - src-tauri/tauri.conf.json
+      - crates/**
+      - src/**
+      - Cargo.toml
+      - package.json
       - LICENSE
       - Cargo.lock
       - package-lock.json

@@ -6,6 +6,7 @@
 //! save.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,12 +77,14 @@ pub struct Config {
     pub version: u32,
     pub discord: DiscordConfig,
     pub selection: SelectionConfig,
-    pub idle: IdleConfig,
-    /// Optional Smart AFK detection. Backward-compatible: files without
-    /// this section load with the default (disabled, 15 minutes), leaving
-    /// existing behavior completely unaffected until explicitly enabled.
+    /// Canonical idle/AFK pause gate. Legacy `idle` sections are migrated
+    /// into this section on load by `sanitize_config`.
     #[serde(default)]
     pub idle_detection: IdleDetectionConfig,
+    /// Read-only capture of the removed legacy `idle` section. Never
+    /// serialized; `sanitize_config` folds it into `idle_detection`.
+    #[serde(default, skip_serializing, rename = "idle")]
+    legacy_idle: Option<LegacyIdleConfig>,
     pub privacy: PrivacyConfig,
     pub reconnect: ReconnectConfig,
     pub tray: TrayConfig,
@@ -100,12 +103,6 @@ pub struct Config {
     /// configured rule. Legacy files without this key load empty.
     #[serde(default)]
     pub muted_apps: Vec<String>,
-    pub automation: AutomationConfig,
-    // Wire key is frozen as `backgroundPreview` (via the struct-level
-    // camelCase rename): existing config.json files must keep loading
-    // with zero settings loss across the 2.1 storage migration.
-    #[serde(deserialize_with = "deserialize_background_preview")]
-    pub background_preview: BackgroundPreviewPreferences,
     pub discovery: DiscoveryConfig,
     pub experience: ExperienceConfig,
     /// Passive GitHub Releases update check preference (enabled by default).
@@ -123,8 +120,8 @@ impl Default for Config {
             version: CONFIG_VERSION,
             discord: DiscordConfig::default(),
             selection: SelectionConfig::default(),
-            idle: IdleConfig::default(),
             idle_detection: IdleDetectionConfig::default(),
+            legacy_idle: None,
             privacy: PrivacyConfig::default(),
             reconnect: ReconnectConfig::default(),
             tray: TrayConfig::default(),
@@ -136,99 +133,10 @@ impl Default for Config {
             custom_profiles: Vec::new(),
             universal_apps: Vec::new(),
             muted_apps: Vec::new(),
-            automation: AutomationConfig::default(),
-            background_preview: BackgroundPreviewPreferences::default(),
             discovery: DiscoveryConfig::default(),
             experience: ExperienceConfig::default(),
             check_for_updates: true,
         }
-    }
-}
-
-/// Preferences for the preview settings UI, independent of OS and IPC permissions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BackgroundPreviewPreferences {
-    version: u32,
-    #[serde(default)]
-    pub background: bool,
-    #[serde(default)]
-    pub startup: bool,
-    #[serde(default)]
-    pub tray: bool,
-}
-
-impl Default for BackgroundPreviewPreferences {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            background: false,
-            startup: false,
-            tray: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BackgroundPreviewPreference {
-    Background,
-    Startup,
-    Tray,
-}
-
-impl BackgroundPreviewPreferences {
-    pub fn set(&mut self, preference: BackgroundPreviewPreference, enabled: bool) {
-        match preference {
-            BackgroundPreviewPreference::Background => self.background = enabled,
-            BackgroundPreviewPreference::Startup => self.startup = enabled,
-            BackgroundPreviewPreference::Tray => self.tray = enabled,
-        }
-    }
-
-    pub fn supported(self) -> bool {
-        self.version == Self::default().version
-    }
-}
-
-fn deserialize_background_preview<'de, D>(
-    source: D,
-) -> Result<BackgroundPreviewPreferences, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Preferences(BackgroundPreviewPreferences),
-        Invalid(serde::de::IgnoredAny),
-    }
-
-    // An invalid section is recoverable on disk and fails normal command/save
-    // validation. It must not discard independently valid approval rules.
-    match Wire::deserialize(source)? {
-        Wire::Preferences(preferences) => Ok(preferences),
-        Wire::Invalid(serde::de::IgnoredAny) => Ok(BackgroundPreviewPreferences {
-            version: 0,
-            ..BackgroundPreviewPreferences::default()
-        }),
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct AutomationConfig {
-    pub enabled: bool,
-    pub excluded_package_keys: BTreeSet<String>,
-}
-
-impl AutomationConfig {
-    fn is_valid(&self) -> bool {
-        self.excluded_package_keys.len() <= MAX_UNIVERSAL_APPS
-            && self
-                .excluded_package_keys
-                .iter()
-                .all(|key| crate::identity::is_automatic_package_key(key))
     }
 }
 
@@ -367,20 +275,18 @@ impl Default for SelectionConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct IdleConfig {
-    pub enabled: bool,
-    pub timeout_secs: u64,
+/// Removed legacy `idle` section, accepted only so existing config files can
+/// be migrated into the canonical `idle_detection` section on load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct LegacyIdleConfig {
+    enabled: bool,
+    #[serde(rename = "timeoutSecs")]
+    timeout_secs: u64,
 }
 
-impl Default for IdleConfig {
+impl Default for LegacyIdleConfig {
     fn default() -> Self {
-        // Unified with Smart AFK: idle clearing is opt-in. Fresh installs
-        // default to OFF in both sections; files persisted by older
-        // builds keep whatever they explicitly stored (deserialization
-        // is unchanged), and the Settings UI presents one effective
-        // toggle that writes both sections in sync.
         Self {
             enabled: false,
             timeout_secs: 15 * 60,
@@ -388,10 +294,9 @@ impl Default for IdleConfig {
     }
 }
 
-/// Optional Smart AFK idle detection, distinct from the legacy `idle`
-/// selection timeout above. **Defaults to disabled**: when `enabled` is
-/// false the runtime must not query system idle time or alter publication
-/// at all, so existing users and continuous timers are unaffected.
+/// Canonical idle/AFK pause gate. **Defaults to disabled**: when `enabled` is
+/// false the runtime never pauses for idle time. When enabled, the engine
+/// evaluates the measured `snapshot.idle_ms` against the minute threshold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IdleDetectionConfig {
@@ -409,14 +314,18 @@ impl Default for IdleDetectionConfig {
 }
 
 impl IdleDetectionConfig {
-    /// Pure Smart AFK gate: active only when enabled *and* a measured
-    /// system idle duration meets or exceeds the timeout. A missing
-    /// measurement (probe failure) never pauses. When the user returns,
-    /// the next measurement drops below the threshold and this clears,
-    /// so publication resumes automatically on the next tick.
+    /// Pure idle gate: active only when enabled *and* a measured system
+    /// idle duration meets or exceeds the timeout. A missing measurement
+    /// never pauses. When the user returns, the next measurement drops below
+    /// the threshold and this clears.
     pub fn is_active(&self, idle_seconds: Option<u64>) -> bool {
         self.enabled
             && idle_seconds.is_some_and(|secs| secs >= u64::from(self.timeout_minutes) * 60)
+    }
+
+    /// Milliseconds variant used by the engine with `snapshot.idle_ms`.
+    pub fn is_active_ms(&self, idle_ms: u64) -> bool {
+        self.enabled && idle_ms >= u64::from(self.timeout_minutes) * 60_000
     }
 }
 
@@ -483,23 +392,12 @@ pub struct StartupConfig {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompatibilityConfig {
-    /// Detect AMWin-RP using process-name discovery only.
-    pub detect_amwin: bool,
-    /// Optional: pause SIGNAL while AMWin-RP is running. Off by default; the
-    /// relationship between two RPC clients is not deterministic.
+    /// Optional: pause SIGNAL while AMWin-RP is running. Kept as a silent
+    /// backend-only coexistence control; the UI no longer exposes it.
     pub auto_pause_with_amwin: bool,
-}
-
-impl Default for CompatibilityConfig {
-    fn default() -> Self {
-        Self {
-            detect_amwin: true,
-            auto_pause_with_amwin: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,17 +448,19 @@ pub struct PresenceButton {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Shared presence presentation fields for built-in overrides, custom
+/// profiles, and universal apps. Flattened on the wire so the JSON shape is
+/// identical to the previous per-struct fields; `T` is `Option<bool>` for
+/// overrides (inherit default) and `bool` for explicit rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ProfileOverride {
-    pub enabled: Option<bool>,
-    pub priority: Option<i32>,
+pub struct PresenceCustomization<T = bool> {
     pub discord_app_id: Option<String>,
     /// Supports `{app}` and `{activity}` tokens plus literal text.
     pub details: Option<String>,
     /// Supports `{app}`, `{activity}`, `{model}`, and `{reasoning}` tokens.
     pub state: Option<String>,
-    pub show_session_timer: Option<bool>,
+    pub show_session_timer: T,
     pub artwork: ArtworkConfig,
     /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
     #[serde(default)]
@@ -568,12 +468,126 @@ pub struct ProfileOverride {
     /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
     #[serde(default)]
     pub buttons: Vec<PresenceButton>,
+}
+
+impl Default for PresenceCustomization<bool> {
+    fn default() -> Self {
+        Self {
+            discord_app_id: None,
+            details: None,
+            state: None,
+            show_session_timer: true,
+            artwork: ArtworkConfig::default(),
+            icon_url: None,
+            buttons: Vec::new(),
+        }
+    }
+}
+
+impl Default for PresenceCustomization<Option<bool>> {
+    fn default() -> Self {
+        Self {
+            discord_app_id: None,
+            details: None,
+            state: None,
+            show_session_timer: None,
+            artwork: ArtworkConfig::default(),
+            icon_url: None,
+            buttons: Vec::new(),
+        }
+    }
+}
+
+impl<T> PresenceCustomization<T> {
+    fn validate(&self, issues: &mut Vec<ConfigIssue>, field: &str) {
+        if let Some(app_id) = &self.discord_app_id {
+            if !is_valid_app_id(app_id) {
+                issues.push(ConfigIssue::error(
+                    format!("{field}.discordAppId"),
+                    "application ID must be 17-20 digits",
+                ));
+            }
+        }
+        for (name, value) in [("details", &self.details), ("state", &self.state)] {
+            if let Some(text) = value {
+                if text.chars().count() > MAX_ACTIVITY_TEXT_CHARS
+                    || text.contains('\r')
+                    || text.contains('\n')
+                {
+                    issues.push(ConfigIssue::error(
+                        format!("{field}.{name}"),
+                        "must be a single line of at most 128 characters",
+                    ));
+                }
+            }
+        }
+        validate_artwork(issues, &format!("{field}.artwork"), &self.artwork);
+        validate_icon_url(issues, &format!("{field}.iconUrl"), self.icon_url.as_deref());
+        validate_buttons(issues, &format!("{field}.buttons"), &self.buttons);
+    }
+
+    fn sanitize(&mut self, issues: &mut Vec<ConfigIssue>, field: &str) {
+        if self
+            .discord_app_id
+            .as_ref()
+            .map(|id| !is_valid_app_id(id))
+            .unwrap_or(false)
+        {
+            self.discord_app_id = None;
+            issues.push(ConfigIssue::warning(
+                format!("{field}.discordAppId"),
+                "invalid application ID was cleared",
+            ));
+        }
+        for slot in [&mut self.details, &mut self.state] {
+            if let Some(text) = slot.take() {
+                *slot = crate::privacy::sanitize_single_line(&text, MAX_ACTIVITY_TEXT_CHARS);
+            }
+        }
+        self.artwork = sanitize_artwork(
+            std::mem::take(&mut self.artwork),
+            issues,
+            &format!("{field}.artwork"),
+        );
+        sanitize_icon_url(
+            &mut self.icon_url,
+            issues,
+            &format!("{field}.iconUrl"),
+        );
+        self.buttons = sanitize_buttons(
+            std::mem::take(&mut self.buttons),
+            issues,
+            &format!("{field}.buttons"),
+        );
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProfileOverride {
+    pub enabled: Option<bool>,
+    pub priority: Option<i32>,
+    #[serde(flatten)]
+    pub customization: PresenceCustomization<Option<bool>>,
     /// Explicit opt-in; bridge files are never read merely because they exist.
     pub bridge_enabled: bool,
     /// Set when the owner has saved artwork fields, including clearing them.
     /// Absent means no artwork decision has been made, so a built-in default
     /// key may be applied.
     pub artwork_configured: bool,
+}
+
+impl Deref for ProfileOverride {
+    type Target = PresenceCustomization<Option<bool>>;
+    fn deref(&self) -> &Self::Target {
+        &self.customization
+    }
+}
+
+impl DerefMut for ProfileOverride {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.customization
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,17 +603,8 @@ pub struct CustomProfile {
     pub activity_label: String,
     pub enabled: bool,
     pub priority: i32,
-    pub discord_app_id: Option<String>,
-    pub details: Option<String>,
-    pub state: Option<String>,
-    pub show_session_timer: bool,
-    pub artwork: ArtworkConfig,
-    /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
-    #[serde(default)]
-    pub icon_url: Option<String>,
-    /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
-    #[serde(default)]
-    pub buttons: Vec<PresenceButton>,
+    #[serde(flatten)]
+    pub customization: PresenceCustomization<bool>,
 }
 
 impl Default for CustomProfile {
@@ -614,14 +619,21 @@ impl Default for CustomProfile {
             activity_label: "In use".to_string(),
             enabled: true,
             priority: 10,
-            discord_app_id: None,
-            details: None,
-            state: None,
-            show_session_timer: true,
-            artwork: ArtworkConfig::default(),
-            icon_url: None,
-            buttons: Vec::new(),
+            customization: PresenceCustomization::default(),
         }
+    }
+}
+
+impl Deref for CustomProfile {
+    type Target = PresenceCustomization<bool>;
+    fn deref(&self) -> &Self::Target {
+        &self.customization
+    }
+}
+
+impl DerefMut for CustomProfile {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.customization
     }
 }
 
@@ -643,17 +655,8 @@ pub struct UniversalApp {
     pub activity_label: String,
     pub enabled: bool,
     pub priority: i32,
-    pub discord_app_id: Option<String>,
-    pub details: Option<String>,
-    pub state: Option<String>,
-    pub show_session_timer: bool,
-    pub artwork: ArtworkConfig,
-    /// Optional custom HTTPS icon URL used as Discord Rich Presence `large_image`.
-    #[serde(default)]
-    pub icon_url: Option<String>,
-    /// Optional clickable link buttons (max 2) attached to Discord Rich Presence.
-    #[serde(default)]
-    pub buttons: Vec<PresenceButton>,
+    #[serde(flatten)]
+    pub customization: PresenceCustomization<bool>,
     /// Unix milliseconds when the owner added the app.
     pub added_at_ms: i64,
 }
@@ -671,15 +674,22 @@ impl Default for UniversalApp {
             activity_label: "In use".to_string(),
             enabled: false,
             priority: 10,
-            discord_app_id: None,
-            details: None,
-            state: None,
-            show_session_timer: true,
-            artwork: ArtworkConfig::default(),
-            icon_url: None,
-            buttons: Vec::new(),
+            customization: PresenceCustomization::default(),
             added_at_ms: 0,
         }
+    }
+}
+
+impl Deref for UniversalApp {
+    type Target = PresenceCustomization<bool>;
+    fn deref(&self) -> &Self::Target {
+        &self.customization
+    }
+}
+
+impl DerefMut for UniversalApp {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.customization
     }
 }
 
@@ -757,13 +767,6 @@ impl ConfigIssue {
 pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
     let mut issues = Vec::new();
 
-    if !config.background_preview.supported() {
-        issues.push(ConfigIssue::error(
-            "backgroundPreview",
-            "malformed or unsupported background preview preferences",
-        ));
-    }
-
     if config.version != CONFIG_VERSION {
         issues.push(ConfigIssue::error(
             "version",
@@ -814,13 +817,6 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
         ));
     }
 
-    if config.idle.timeout_secs < 60 || config.idle.timeout_secs > 86_400 {
-        issues.push(ConfigIssue::error(
-            "idle.timeoutSecs",
-            "must be between 60 and 86400 seconds",
-        ));
-    }
-
     if !(1..=240).contains(&config.idle_detection.timeout_minutes) {
         issues.push(ConfigIssue::error(
             "idleDetection.timeoutMinutes",
@@ -867,51 +863,8 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
                 "unknown built-in profile",
             ));
         }
-        if let Some(app_id) = &over.discord_app_id {
-            if !is_valid_app_id(app_id) {
-                issues.push(ConfigIssue::error(
-                    format!("profileOverrides.{id}.discordAppId"),
-                    "application ID must be 17-20 digits",
-                ));
-            }
-        }
-        if let Some(details) = &over.details {
-            if details.chars().count() > MAX_ACTIVITY_TEXT_CHARS
-                || details.contains('\r')
-                || details.contains('\n')
-            {
-                issues.push(ConfigIssue::error(
-                    format!("profileOverrides.{id}.details"),
-                    "must be a single line of at most 128 characters",
-                ));
-            }
-        }
-        if let Some(state) = &over.state {
-            if state.chars().count() > MAX_ACTIVITY_TEXT_CHARS
-                || state.contains('\r')
-                || state.contains('\n')
-            {
-                issues.push(ConfigIssue::error(
-                    format!("profileOverrides.{id}.state"),
-                    "must be a single line of at most 128 characters",
-                ));
-            }
-        }
-        validate_artwork(
-            &mut issues,
-            &format!("profileOverrides.{id}.artwork"),
-            &over.artwork,
-        );
-        validate_icon_url(
-            &mut issues,
-            &format!("profileOverrides.{id}.iconUrl"),
-            over.icon_url.as_deref(),
-        );
-        validate_buttons(
-            &mut issues,
-            &format!("profileOverrides.{id}.buttons"),
-            &over.buttons,
-        );
+        over.customization
+            .validate(&mut issues, &format!("profileOverrides.{id}"));
     }
 
     let mut seen = BTreeSet::new();
@@ -947,12 +900,6 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
     }
 
     validate_discovery(&mut issues, &config.discovery);
-    if !config.automation.is_valid() {
-        issues.push(ConfigIssue::error(
-            "automation.excludedPackageKeys",
-            "provide at most 200 canonical package keys",
-        ));
-    }
 
     if config.universal_apps.len() > MAX_UNIVERSAL_APPS {
         issues.push(ConfigIssue::error(
@@ -1098,30 +1045,7 @@ fn validate_universal_app(issues: &mut Vec<ConfigIssue>, field: &str, app: &Univ
             "activity label must be a single line of 1-64 characters",
         ));
     }
-    for (name, value) in [("details", &app.details), ("state", &app.state)] {
-        if let Some(text) = value {
-            if text.chars().count() > MAX_ACTIVITY_TEXT_CHARS
-                || text.contains('\r')
-                || text.contains('\n')
-            {
-                issues.push(ConfigIssue::error(
-                    format!("{field}.{name}"),
-                    "must be a single line of at most 128 characters",
-                ));
-            }
-        }
-    }
-    if let Some(app_id) = &app.discord_app_id {
-        if !is_valid_app_id(app_id) {
-            issues.push(ConfigIssue::error(
-                format!("{field}.discordAppId"),
-                "application ID must be 17-20 digits",
-            ));
-        }
-    }
-    validate_artwork(issues, &format!("{field}.artwork"), &app.artwork);
-    validate_icon_url(issues, &format!("{field}.iconUrl"), app.icon_url.as_deref());
-    validate_buttons(issues, &format!("{field}.buttons"), &app.buttons);
+    app.customization.validate(issues, field);
 }
 
 fn validate_custom_profile(issues: &mut Vec<ConfigIssue>, field: &str, profile: &CustomProfile) {
@@ -1187,17 +1111,7 @@ fn validate_custom_profile(issues: &mut Vec<ConfigIssue>, field: &str, profile: 
             "activity label must be a single line of 1-64 characters",
         ));
     }
-    if let Some(app_id) = &profile.discord_app_id {
-        if !is_valid_app_id(app_id) {
-            issues.push(ConfigIssue::error(
-                format!("{field}.discordAppId"),
-                "application ID must be 17-20 digits",
-            ));
-        }
-    }
-    validate_artwork(issues, &format!("{field}.artwork"), &profile.artwork);
-    validate_icon_url(issues, &format!("{field}.iconUrl"), profile.icon_url.as_deref());
-    validate_buttons(issues, &format!("{field}.buttons"), &profile.buttons);
+    profile.customization.validate(issues, field);
 }
 
 pub fn is_valid_button_label(label: &str) -> bool {
@@ -1281,20 +1195,25 @@ fn validate_artwork(issues: &mut Vec<ConfigIssue>, field: &str, artwork: &Artwor
 pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
     let mut issues = Vec::new();
 
-    if !config.background_preview.supported()
-        || (config.version != CONFIG_VERSION
-            && config.background_preview != BackgroundPreviewPreferences::default())
-    {
-        config.background_preview = BackgroundPreviewPreferences::default();
+    if let Some(legacy) = config.legacy_idle.take() {
+        let legacy_timeout = (legacy.timeout_secs.saturating_add(30) / 60).clamp(1, 240) as u32;
+        if config.idle_detection == IdleDetectionConfig::default() {
+            config.idle_detection.enabled = legacy.enabled;
+            config.idle_detection.timeout_minutes = legacy_timeout;
+        } else if legacy.enabled && !config.idle_detection.enabled {
+            // Older mixed files treated either enabled section as the active
+            // idle gate; preserve that effective behavior.
+            config.idle_detection.enabled = true;
+            config.idle_detection.timeout_minutes = legacy_timeout;
+        }
         issues.push(ConfigIssue::warning(
-            "backgroundPreview",
-            "background preview preferences were reset to off",
+            "idleDetection",
+            "legacy idle settings were migrated to idleDetection",
         ));
     }
 
-    // Muted apps are a display-only filter. Repair them first so a bad
-    // hand-edited list can never trip the strict validation below (or
-    // the automation policy check that consults it).
+    // Muted apps are a display-only filter. Repair them here so a bad
+    // hand-edited list can never trip the strict validation below.
     let sanitized_muted = sanitize_muted_app_keys(&config.muted_apps);
     if sanitized_muted != config.muted_apps {
         issues.push(ConfigIssue::warning(
@@ -1302,36 +1221,6 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             "invalid or duplicate muted application keys were removed",
         ));
         config.muted_apps = sanitized_muted;
-    }
-
-    if !config.automation.is_valid()
-        || (config.version != CONFIG_VERSION && config.automation != AutomationConfig::default())
-        || (config.automation.enabled
-            && validate_config(&config)
-                .iter()
-                .any(|issue| issue.severity == IssueSeverity::Error))
-    {
-        config.automation.enabled = false;
-        let exclusions = &mut config.automation.excluded_package_keys;
-        exclusions.retain(|key| crate::identity::is_automatic_package_key(key));
-        if exclusions.len() > MAX_UNIVERSAL_APPS {
-            let retained: BTreeSet<_> = exclusions
-                .iter()
-                .take(MAX_UNIVERSAL_APPS)
-                .cloned()
-                .collect();
-            for rule in &mut config.universal_apps {
-                if exclusions.contains(&rule.key) && !retained.contains(&rule.key) {
-                    rule.enabled = false;
-                }
-            }
-            *exclusions = retained;
-        }
-        config.selection.mode = SelectionMode::Paused;
-        issues.push(ConfigIssue::warning(
-            "automation",
-            "invalid approved-app policy was disabled and preview was paused",
-        ));
     }
 
     if config.version != CONFIG_VERSION {
@@ -1380,21 +1269,13 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         ));
         config.selection.switch_debounce_ms = debounce;
     }
-    let idle_timeout = config.idle.timeout_secs.clamp(60, 86_400);
-    if idle_timeout != config.idle.timeout_secs {
-        issues.push(ConfigIssue::warning(
-            "idle.timeoutSecs",
-            "idle timeout was clamped to 60-86400 seconds",
-        ));
-        config.idle.timeout_secs = idle_timeout;
-    }
-    let smart_afk_timeout = config.idle_detection.timeout_minutes.clamp(1, 240);
-    if smart_afk_timeout != config.idle_detection.timeout_minutes {
+    let idle_timeout = config.idle_detection.timeout_minutes.clamp(1, 240);
+    if idle_timeout != config.idle_detection.timeout_minutes {
         issues.push(ConfigIssue::warning(
             "idleDetection.timeoutMinutes",
-            "smart AFK timeout was clamped to 1-240 minutes",
+            "idle pause timeout was clamped to 1-240 minutes",
         ));
-        config.idle_detection.timeout_minutes = smart_afk_timeout;
+        config.idle_detection.timeout_minutes = idle_timeout;
     }
     let initial = config.reconnect.initial_delay_ms.clamp(250, 120_000);
     if initial != config.reconnect.initial_delay_ms {
@@ -1447,21 +1328,8 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
                     || config.universal_apps.iter().any(|p| p.profile_id() == id)
             })
             .unwrap_or(false);
-        // Approved-app mode keeps a well-formed missing target as a pin.
-        // It must not pick a replacement simply because a rule was removed.
-        let retained_pin = config.automation.enabled
-            && config
-                .selection
-                .pinned_profile_id
-                .as_deref()
-                .is_some_and(is_valid_profile_id);
-        if !valid_pin && !retained_pin {
-            let replacement_mode = if config.automation.enabled {
-                SelectionMode::Paused
-            } else {
-                SelectionMode::Foreground
-            };
-            config.selection.mode = replacement_mode;
+        if !valid_pin {
+            config.selection.mode = SelectionMode::Foreground;
             config.selection.pinned_profile_id = None;
             issues.push(ConfigIssue::warning(
                 "selection",
@@ -1479,42 +1347,11 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             ));
             continue;
         }
-        if over
-            .discord_app_id
-            .as_ref()
-            .map(|id| !is_valid_app_id(id))
-            .unwrap_or(false)
-        {
-            over.discord_app_id = None;
-            issues.push(ConfigIssue::warning(
-                format!("profileOverrides.{id}.discordAppId"),
-                "invalid application ID was cleared",
-            ));
-        }
         if let Some(priority) = over.priority {
             over.priority = Some(priority.clamp(MIN_PRIORITY, MAX_PRIORITY));
         }
-        for slot in [&mut over.details, &mut over.state] {
-            if let Some(text) = slot.take() {
-                let cleaned = crate::privacy::sanitize_single_line(&text, MAX_ACTIVITY_TEXT_CHARS);
-                *slot = cleaned;
-            }
-        }
-        over.artwork = sanitize_artwork(
-            over.artwork,
-            &mut issues,
-            &format!("profileOverrides.{id}.artwork"),
-        );
-        sanitize_icon_url(
-            &mut over.icon_url,
-            &mut issues,
-            &format!("profileOverrides.{id}.iconUrl"),
-        );
-        over.buttons = sanitize_buttons(
-            std::mem::take(&mut over.buttons),
-            &mut issues,
-            &format!("profileOverrides.{id}.buttons"),
-        );
+        over.customization
+            .sanitize(&mut issues, &format!("profileOverrides.{id}"));
         cleaned_overrides.insert(id, over);
     }
     config.profile_overrides = cleaned_overrides;
@@ -1579,29 +1416,9 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         }
         profile.activity_label = crate::privacy::sanitize_single_line(&profile.activity_label, 64)
             .unwrap_or_else(|| "In use".to_string());
-        if profile
-            .discord_app_id
-            .as_ref()
-            .map(|id| !is_valid_app_id(id))
-            .unwrap_or(false)
-        {
-            profile.discord_app_id = None;
-        }
-        profile.artwork = sanitize_artwork(
-            profile.artwork,
-            &mut issues,
-            &format!("customProfiles.{}.artwork", profile.id),
-        );
-        sanitize_icon_url(
-            &mut profile.icon_url,
-            &mut issues,
-            &format!("customProfiles.{}.iconUrl", profile.id),
-        );
-        profile.buttons = sanitize_buttons(
-            std::mem::take(&mut profile.buttons),
-            &mut issues,
-            &format!("customProfiles.{}.buttons", profile.id),
-        );
+        profile
+            .customization
+            .sanitize(&mut issues, &format!("customProfiles.{}", profile.id));
         custom.push(profile);
     }
     custom.truncate(MAX_CUSTOM_PROFILES);
@@ -1676,34 +1493,8 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         app.priority = app.priority.clamp(MIN_PRIORITY, MAX_PRIORITY);
         app.activity_label = crate::privacy::sanitize_single_line(&app.activity_label, 64)
             .unwrap_or_else(|| "In use".to_string());
-        for slot in [&mut app.details, &mut app.state] {
-            if let Some(text) = slot.take() {
-                *slot = crate::privacy::sanitize_single_line(&text, MAX_ACTIVITY_TEXT_CHARS);
-            }
-        }
-        if app
-            .discord_app_id
-            .as_ref()
-            .map(|id| !is_valid_app_id(id))
-            .unwrap_or(false)
-        {
-            app.discord_app_id = None;
-        }
-        app.artwork = sanitize_artwork(
-            app.artwork,
-            &mut issues,
-            &format!("universalApps.{}.artwork", app.key),
-        );
-        sanitize_icon_url(
-            &mut app.icon_url,
-            &mut issues,
-            &format!("universalApps.{}.iconUrl", app.key),
-        );
-        app.buttons = sanitize_buttons(
-            std::mem::take(&mut app.buttons),
-            &mut issues,
-            &format!("universalApps.{}.buttons", app.key),
-        );
+        app.customization
+            .sanitize(&mut issues, &format!("universalApps.{}", app.key));
         universal.push(app);
     }
     universal.truncate(MAX_UNIVERSAL_APPS);
@@ -2064,48 +1855,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn background_preview_wire_key_is_frozen_as_background_preview() {
-        // Existing on-disk configs carry `backgroundPreview`; it must
-        // serialize under exactly that key and load back losslessly.
-        let mut config = Config::default();
-        config
-            .background_preview
-            .set(BackgroundPreviewPreference::Tray, true);
-        let wire = serde_json::to_string(&config).unwrap();
-        assert!(
-            wire.contains("\"backgroundPreview\""),
-            "wire key drifted: {wire}"
-        );
-        assert!(!wire.contains("backgroundPreferences"));
-        let parsed: Config = serde_json::from_str(&wire).unwrap();
-        assert_eq!(parsed, config);
-
-        // A minimal legacy file containing only the frozen key loads its
-        // opt-in instead of resetting it.
-        let legacy = r#"{"version":2,"backgroundPreview":{"version":1,"background":true,"startup":false,"tray":true}}"#;
+    fn legacy_background_preview_and_detect_amwin_keys_are_ignored() {
+        let legacy = r#"{
+            "version": 2,
+            "backgroundPreview": {"version": 1, "background": true, "startup": true, "tray": true},
+            "compatibility": {"detectAmwin": true, "autoPauseWithAmwin": false}
+        }"#;
         let loaded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(loaded.background_preview.background);
-        assert!(loaded.background_preview.tray);
-        assert!(!loaded.background_preview.startup);
+        let wire = serde_json::to_string(&loaded).unwrap();
+        assert!(!wire.contains("backgroundPreview"), "wire: {wire}");
+        assert!(!wire.contains("detectAmwin"), "wire: {wire}");
+        assert!(validate_config(&loaded).is_empty());
+        assert!(!loaded.compatibility.auto_pause_with_amwin);
     }
 
     #[test]
-    fn legacy_config_without_idle_detection_defaults_off() {
-        // A pre-2.1B persisted file has no `idleDetection` section at all;
-        // it must deserialize cleanly with Smart AFK disabled at 15 min.
+    fn legacy_idle_is_migrated_into_canonical_idle_detection() {
         let legacy = r#"{"version":2,"idle":{"enabled":true,"timeoutSecs":900}}"#;
         let loaded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(!loaded.idle_detection.enabled);
-        // Fresh installs default idle clearing OFF in both sections; the
-        // unified toggle is the only way to turn it on.
-        assert!(!Config::default().idle.enabled);
+        let (migrated, issues) = sanitize_config(loaded);
+        assert!(migrated.idle_detection.enabled);
+        assert_eq!(migrated.idle_detection.timeout_minutes, 15);
+        assert!(issues.iter().any(|issue| issue.field == "idleDetection"));
         assert!(!Config::default().idle_detection.enabled);
-        assert_eq!(loaded.idle_detection.timeout_minutes, 15);
-        assert!(loaded.idle.enabled);
-        assert_eq!(loaded.idle.timeout_secs, 900);
+        assert!(validate_config(&migrated).is_empty());
 
-        // Serialized form carries the frozen camelCase wire key and the
-        // section round-trips when explicitly enabled.
+        let timeout_only = r#"{"version":2,"idle":{"enabled":false,"timeoutSecs":1800}}"#;
+        let loaded: Config = serde_json::from_str(timeout_only).unwrap();
+        let (migrated, _) = sanitize_config(loaded);
+        assert!(!migrated.idle_detection.enabled);
+        assert_eq!(migrated.idle_detection.timeout_minutes, 30);
+
+        let both = r#"{"version":2,"idle":{"enabled":true,"timeoutSecs":600},"idleDetection":{"enabled":true,"timeoutMinutes":45}}"#;
+        let loaded: Config = serde_json::from_str(both).unwrap();
+        let (migrated, _) = sanitize_config(loaded);
+        assert!(migrated.idle_detection.enabled);
+        assert_eq!(migrated.idle_detection.timeout_minutes, 45);
+
         let mut config = Config::default();
         config.idle_detection.enabled = true;
         config.idle_detection.timeout_minutes = 30;
@@ -2114,6 +1900,7 @@ mod tests {
             wire.contains("\"idleDetection\""),
             "wire key drifted: {wire}"
         );
+        assert!(!wire.contains("\"idle\":"));
         assert!(wire.contains("\"timeoutMinutes\":30"));
         let parsed: Config = serde_json::from_str(&wire).unwrap();
         assert_eq!(parsed.idle_detection, config.idle_detection);
@@ -2141,6 +1928,11 @@ mod tests {
         // User returns: idle resets, gate clears on the next measurement.
         assert!(!on.is_active(Some(0)));
         assert!(!on.is_active(Some(30)));
+
+        assert!(!off.is_active_ms(60 * 60_000));
+        assert!(!on.is_active_ms(14 * 60_000 + 59_999));
+        assert!(on.is_active_ms(15 * 60_000));
+        assert!(!on.is_active_ms(0));
     }
 
     #[test]
@@ -2527,11 +2319,11 @@ mod tests {
     fn sanitize_clamps_out_of_range() {
         let mut config = Config::default();
         config.selection.switch_debounce_ms = 5;
-        config.idle.timeout_secs = 1;
+        config.idle_detection.timeout_minutes = 0;
         config.reconnect.jitter_percent = 99;
         let (config, _) = sanitize_config(config);
         assert_eq!(config.selection.switch_debounce_ms, 250);
-        assert_eq!(config.idle.timeout_secs, 60);
+        assert_eq!(config.idle_detection.timeout_minutes, 1);
         assert_eq!(config.reconnect.jitter_percent, 50);
         assert!(validate_config(&config).is_empty());
     }
@@ -2562,6 +2354,38 @@ mod tests {
     }
 
     #[test]
+    fn custom_profile_details_and_state_are_validated_and_sanitized() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "long-text".into(),
+            display_name: "Long Text".into(),
+            process_names: vec!["long-text.exe".into()],
+            customization: PresenceCustomization {
+                details: Some("x".repeat(MAX_ACTIVITY_TEXT_CHARS + 1)),
+                state: Some("line\nbreak".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let issues = validate_config(&config);
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "customProfiles[0].details"));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.field == "customProfiles[0].state"));
+
+        let (config, _) = sanitize_config(config);
+        assert!(validate_config(&config).is_empty());
+        let profile = &config.custom_profiles[0];
+        assert_eq!(
+            profile.details.as_deref().map(|text| text.chars().count()),
+            Some(MAX_ACTIVITY_TEXT_CHARS)
+        );
+        assert_eq!(profile.state.as_deref(), Some("line break"));
+    }
+
+    #[test]
     fn custom_identity_must_be_single_line_and_is_repaired_on_load() {
         let mut config = Config::default();
         config.custom_profiles.push(CustomProfile {
@@ -2586,7 +2410,10 @@ mod tests {
         config.profile_overrides.insert(
             "opencode".into(),
             ProfileOverride {
-                discord_app_id: Some("222222222222222222".into()),
+                customization: PresenceCustomization {
+                    discord_app_id: Some("222222222222222222".into()),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
@@ -2653,38 +2480,127 @@ mod tests {
     }
 
     #[test]
+    fn presence_customization_flattens_without_wire_change() {
+        let mut config = Config::default();
+        let mut over = ProfileOverride {
+            customization: PresenceCustomization {
+                details: Some("Override details".into()),
+                show_session_timer: Some(false),
+                icon_url: Some("https://example.com/icon.png".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        over.artwork.large_image = Some("app_opencode".into());
+        over.buttons.push(PresenceButton {
+            label: "Docs".into(),
+            url: "https://example.com/docs".into(),
+        });
+        config.profile_overrides.insert("opencode".into(), over);
+
+        let mut custom = CustomProfile {
+            id: "custom-one".into(),
+            display_name: "Custom One".into(),
+            process_names: vec!["custom.exe".into()],
+            ..Default::default()
+        };
+        custom.details = Some("Custom details".into());
+        custom.show_session_timer = false;
+        custom.artwork.small_image = Some("signal_neutral".into());
+        config.custom_profiles.push(custom);
+
+        let mut app = UniversalApp {
+            key: "exe:app.exe#acme".into(),
+            display_name: "App".into(),
+            exe_names: vec!["app.exe".into()],
+            enabled: true,
+            ..Default::default()
+        };
+        app.details = Some("App details".into());
+        app.state = Some("Idle".into());
+        app.discord_app_id = Some("123456789012345678".into());
+        config.universal_apps.push(app);
+
+        let wire = serde_json::to_value(&config).unwrap();
+        for section in [
+            &wire["profileOverrides"]["opencode"],
+            &wire["customProfiles"][0],
+            &wire["universalApps"][0],
+        ] {
+            assert!(section.get("customization").is_none());
+            assert!(section.get("showSessionTimer").is_some());
+        }
+        assert_eq!(
+            wire["profileOverrides"]["opencode"]["details"],
+            "Override details"
+        );
+        assert_eq!(
+            wire["profileOverrides"]["opencode"]["showSessionTimer"],
+            false
+        );
+        assert_eq!(
+            wire["profileOverrides"]["opencode"]["artwork"]["largeImage"],
+            "app_opencode"
+        );
+        assert_eq!(
+            wire["profileOverrides"]["opencode"]["buttons"][0]["label"],
+            "Docs"
+        );
+        assert_eq!(wire["customProfiles"][0]["details"], "Custom details");
+        assert_eq!(wire["customProfiles"][0]["showSessionTimer"], false);
+        assert_eq!(
+            wire["customProfiles"][0]["artwork"]["smallImage"],
+            "signal_neutral"
+        );
+        assert_eq!(wire["universalApps"][0]["details"], "App details");
+        assert_eq!(wire["universalApps"][0]["state"], "Idle");
+        assert_eq!(wire["universalApps"][0]["showSessionTimer"], true);
+        assert_eq!(
+            wire["universalApps"][0]["discordAppId"],
+            "123456789012345678"
+        );
+
+        let parsed: Config = serde_json::from_value(wire).unwrap();
+        assert_eq!(parsed, config);
+        assert!(validate_config(&parsed).is_empty());
+    }
+
+    #[test]
     fn presence_buttons_validate_constraints_and_sanitize_invalid_entries() {
         let mut config = Config::default();
         config.custom_profiles.push(CustomProfile {
             id: "btn-test".into(),
             display_name: "Button Test".into(),
             process_names: vec!["btn.exe".into()],
-            buttons: vec![
-                PresenceButton {
-                    label: "Valid 1".into(),
-                    url: "https://example.com/1".into(),
-                },
-                PresenceButton {
-                    label: "   ".into(),
-                    url: "https://example.com/empty-label".into(),
-                },
-                PresenceButton {
-                    label: "a".repeat(33),
-                    url: "https://example.com/long-label".into(),
-                },
-                PresenceButton {
-                    label: "Bad URL".into(),
-                    url: "http://insecure.example.com".into(),
-                },
-                PresenceButton {
-                    label: "Valid 2".into(),
-                    url: "https://example.com/2".into(),
-                },
-                PresenceButton {
-                    label: "Valid 3 Overflow".into(),
-                    url: "https://example.com/3".into(),
-                },
-            ],
+            customization: PresenceCustomization {
+                buttons: vec![
+                    PresenceButton {
+                        label: "Valid 1".into(),
+                        url: "https://example.com/1".into(),
+                    },
+                    PresenceButton {
+                        label: "   ".into(),
+                        url: "https://example.com/empty-label".into(),
+                    },
+                    PresenceButton {
+                        label: "a".repeat(33),
+                        url: "https://example.com/long-label".into(),
+                    },
+                    PresenceButton {
+                        label: "Bad URL".into(),
+                        url: "http://insecure.example.com".into(),
+                    },
+                    PresenceButton {
+                        label: "Valid 2".into(),
+                        url: "https://example.com/2".into(),
+                    },
+                    PresenceButton {
+                        label: "Valid 3 Overflow".into(),
+                        url: "https://example.com/3".into(),
+                    },
+                ],
+                ..Default::default()
+            },
             ..Default::default()
         });
 
@@ -2717,7 +2633,10 @@ mod tests {
             id: "bad-icon".into(),
             display_name: "Bad Icon App".into(),
             process_names: vec!["bad.exe".into()],
-            icon_url: Some("http://insecure.example.com/icon.png".into()),
+            customization: PresenceCustomization {
+                icon_url: Some("http://insecure.example.com/icon.png".into()),
+                ..Default::default()
+            },
             ..Default::default()
         });
         assert!(validate_config(&config)

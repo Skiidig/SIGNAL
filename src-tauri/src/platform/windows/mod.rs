@@ -1,7 +1,6 @@
 pub mod catalog;
 pub mod foreground;
 pub mod icons;
-pub mod idle;
 pub mod instance;
 pub mod pipe;
 pub mod power;

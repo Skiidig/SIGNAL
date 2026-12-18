@@ -8,7 +8,6 @@ export type SelectionSource = "foreground" | "activeAgent" | "priority" | "pinne
 export type ConnectionState =
   | "disconnected"
   | "connecting"
-  | "handshaking"
   | "ready"
   | "backoff"
   | "mockReady"
@@ -237,12 +236,7 @@ export interface SelectionConfig {
   fallbackToPriority: boolean;
 }
 
-export interface IdleConfig {
-  enabled: boolean;
-  timeoutSecs: number;
-}
-
-/** Optional Smart AFK detection. Backend default: disabled, 15 minutes. */
+/** Canonical idle/AFK pause gate. Backend default: disabled, 15 minutes. */
 export interface IdleDetectionConfig {
   enabled: boolean;
   timeoutMinutes: number;
@@ -292,7 +286,6 @@ export interface StartupConfig {
 }
 
 export interface CompatibilityConfig {
-  detectAmwin: boolean;
   autoPauseWithAmwin: boolean;
 }
 
@@ -306,15 +299,10 @@ export interface DiagnosticsConfig {
   retainEntries: number;
 }
 
-export type BackgroundPreviewPreference = "background" | "startup" | "tray";
-
-export type BackgroundPreviewPreferences = Record<BackgroundPreviewPreference, boolean> & { version: 1 };
-
 export interface Config {
   version: number;
   discord: DiscordConfig;
   selection: SelectionConfig;
-  idle: IdleConfig;
   idleDetection: IdleDetectionConfig;
   privacy: PrivacyConfig;
   reconnect: ReconnectConfig;
@@ -328,8 +316,6 @@ export interface Config {
   universalApps: UniversalApp[];
   /** Canonical keys hidden from default Running views (display-only). */
   mutedApps: string[];
-  automation: { enabled: boolean; excludedPackageKeys: string[] };
-  backgroundPreview: BackgroundPreviewPreferences;
   discovery: DiscoveryConfig;
   experience: ExperienceConfig;
   checkForUpdates: boolean;

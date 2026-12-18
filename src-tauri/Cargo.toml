@@ -19,8 +19,10 @@ path = "src/main.rs"
 tauri-build = { version = "2.8.0", features = [] }
 
 [features]
-default = []
-# Forwarded to the core capability boundary; never enabled by default.
+default = ["live-discord"]
+# Forwarded to the core capability boundary; enabled by default so the desktop
+# shell can publish live when explicitly armed. Runtime still defaults to mock
+# until an explicit session arming step; keep signal-core's own default empty.
 live-discord = ["signal-core/live-discord"]
 
 [dependencies]

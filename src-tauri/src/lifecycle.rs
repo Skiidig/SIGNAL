@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn competing_v1_detection_excludes_self_and_ignores_preview_images() {
-        let own = r"D:\fixture\build-live\target\release\signal.exe";
+        let own = r"D:\GitHub\SIGNAL\Development\V21-Sandbox\build-live\target\release\signal.exe";
         // Own process never competes with itself.
         assert!(!competing_v1_publisher_present(
             &[entry(42, "signal.exe", own)],
@@ -453,7 +453,7 @@ mod tests {
             &[entry(
                 44,
                 "signal-v21-live-phase1.exe",
-                r"D:\fixture\build-live-phase1\signal-v21-live-phase1.exe"
+                r"D:\GitHub\SIGNAL\Development\V21-Sandbox\build-live-phase1\signal-v21-live-phase1.exe"
             )],
             42,
             Some(own)
@@ -467,10 +467,10 @@ mod tests {
 
     #[test]
     fn competing_v1_detects_other_signal_images_and_unknown_paths() {
-        let own = r"D:\fixture\build-live\target\release\signal.exe";
+        let own = r"D:\GitHub\SIGNAL\Development\V21-Sandbox\build-live\target\release\signal.exe";
         // Frozen V1 at its own install path, case-insensitive exe name.
         assert!(competing_v1_publisher_present(
-            &[entry(46, "SIGNAL.EXE", r"D:\fixture\SIGNAL\signal.exe")],
+            &[entry(46, "SIGNAL.EXE", r"D:\Skidig\SIGNAL\signal.exe")],
             42,
             Some(own)
         ));
@@ -482,7 +482,7 @@ mod tests {
         ));
         // Unknown own path still counts any other signal.exe.
         assert!(competing_v1_publisher_present(
-            &[entry(46, "signal.exe", r"D:\fixture\SIGNAL\signal.exe")],
+            &[entry(46, "signal.exe", r"D:\Skidig\SIGNAL\signal.exe")],
             42,
             None
         ));

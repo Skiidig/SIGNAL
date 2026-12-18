@@ -243,26 +243,6 @@ pub fn is_valid_app_key(key: &str) -> bool {
     key.starts_with("pkg:") || key.starts_with("exe:")
 }
 
-/// The automatic filter accepts only an exact, normalized package identity.
-/// Legacy executable keys and generated package families are observation data.
-pub fn is_automatic_package_key(key: &str) -> bool {
-    let Some(family) = key.strip_prefix("pkg:") else {
-        return false;
-    };
-    let Some((name, publisher)) = family.split_once('_') else {
-        return false;
-    };
-    let lower_alphanumeric = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    key.len() <= MAX_APP_KEY_CHARS
-        && !is_generated_package_family(family)
-        && !name.is_empty()
-        && !publisher.is_empty()
-        && name
-            .bytes()
-            .all(|c| lower_alphanumeric(c) || matches!(c, b'-' | b'.'))
-        && publisher.bytes().all(lower_alphanumeric)
-}
-
 /// Deterministic FNV-1a 64-bit hash. Used only for local stable ids, never for
 /// security decisions.
 pub fn fnv1a64(bytes: &[u8]) -> u64 {

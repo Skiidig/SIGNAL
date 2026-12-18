@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import type { ConnectionInfo, PresenceSnapshot, SelectionMode } from "../lib/types";
 import type { UiRule } from "./types";
 import {
-  DASHBOARD_ICONS_BASE_URL,
+  AUTHORIZED_ARTWORK_LABELS,
   getAuthorizedAssetPreview,
   isValidButtonLabel,
   isValidHttpsButtonUrl,
@@ -18,8 +18,9 @@ import {
   resolveAutoIconUrl,
 } from "../lib/appArtwork";
 import { formatSessionClock } from "./sessionClock";
+import { SessionClock } from "./sessionClockView";
 import { Icon, AppIcon } from "./Icons";
-import { Button, StatusPill } from "./Primitives";
+import { Button } from "./Primitives";
 
 function liveStatePill(connection: ConnectionInfo): string {
   switch (connection.state) {
@@ -28,7 +29,6 @@ function liveStatePill(connection: ConnectionInfo): string {
     case "backoff":
       return "Live · Waiting to retry";
     case "connecting":
-    case "handshaking":
       return "Live · Connecting";
     case "error":
       return "Live · Needs attention";
@@ -37,23 +37,41 @@ function liveStatePill(connection: ConnectionInfo): string {
   }
 }
 
-function liveStateKicker(connection: ConnectionInfo): string {
+function connectionDotClass(connection: ConnectionInfo): string {
   switch (connection.state) {
     case "ready":
-      return "Live · Connected";
+      return "is-live";
     case "backoff":
-      return "Retrying";
+      return "is-warn";
     case "connecting":
-    case "handshaking":
-      return "Connecting";
+      return "is-idle";
     case "error":
-      return "Error";
+      return "is-danger";
     default:
-      return "Disconnected";
+      return "is-off";
   }
 }
 
-function isActivityDelivered(
+function connectionLineClass(connection: ConnectionInfo): string {
+  switch (connection.state) {
+    case "ready":
+      return "is-live";
+    case "backoff":
+      return "is-warn";
+    case "error":
+      return "is-danger";
+    default:
+      return "";
+  }
+}
+
+function authorizedArtworkLabel(key: string): string | null {
+  return Object.prototype.hasOwnProperty.call(AUTHORIZED_ARTWORK_LABELS, key)
+    ? AUTHORIZED_ARTWORK_LABELS[key]
+    : null;
+}
+
+export function isActivityDelivered(
   connection: ConnectionInfo | undefined,
   presence: PresenceSnapshot | null,
   mode: SelectionMode,
@@ -72,46 +90,39 @@ function isActivityDelivered(
   return true;
 }
 
-const artworkLabels: Record<string, string> = {
-  signal_neutral: "SIGNAL neutral",
-  app_opencode: "OpenCode (authorized)",
-  app_codex: "Codex (authorized)",
-  app_antigravity: "Antigravity (authorized)",
-  app_command_code: "Command Code (authorized)",
-  app_hermes: "Hermes Agent (authorized)",
-  app_deepseek: "DeepSeek Harness (authorized)",
-  app_claude: "Claude Code (authorized)",
-  app_orca: "Orca (authorized)",
-  app_vscode: "Visual Studio Code (authorized)",
-  app_blender: "Blender (authorized)",
-  app_figma: "Figma (authorized)",
-  app_github_desktop: "GitHub Desktop (authorized)",
-  app_comet: "Comet (authorized)",
-};
-
 export function DiscordPreviewCard({
   presence = null,
   rule = null,
   connection,
-  elapsedMs,
+  startMs,
   mode,
   neutralKey = "signal_neutral",
   isDraft = false,
+  updatePending = false,
   live = false,
   blockedReason = null,
+  showHeader = true,
+  showTimer = true,
   onResume,
   onConfigure,
 }: {
   presence?: PresenceSnapshot | null;
   rule?: UiRule | null;
   connection?: ConnectionInfo;
-  /** Elapsed milliseconds since the authoritative session start, or null. */
-  elapsedMs: number | null;
+  /** Authoritative Unix-ms session start, or null when no timer exists. */
+  startMs: number | null;
   mode: SelectionMode;
   neutralKey?: string;
   isDraft?: boolean;
+  /** Draft-only: show "Live · Update pending" instead of "Draft preview" when
+   * unsaved edits or a real publication update are outstanding. */
+  updatePending?: boolean;
   live?: boolean;
   blockedReason?: string | null;
+  /** Set false when the host section already supplies its title and delivery status. */
+  showHeader?: boolean;
+  /** Set false when the host surface renders the single session clock itself. */
+  showTimer?: boolean;
   onResume?: () => void;
   onConfigure?: () => void;
 }) {
@@ -153,24 +164,32 @@ export function DiscordPreviewCard({
     : rule?.artwork.smallImage ?? null;
   const largeKey = requestedLarge?.trim() || neutralKey;
   const isHttpsLarge = isValidHttpsIconUrl(largeKey);
-  const isAutoCdn =
-    isHttpsLarge &&
-    (Boolean(autoResolvedRuleUrl && largeKey === autoResolvedRuleUrl) ||
-      largeKey.startsWith(`${DASHBOARD_ICONS_BASE_URL}/`));
   const [httpsLoadFailed, setHttpsLoadFailed] = useState(false);
   useEffect(() => {
     setHttpsLoadFailed(false);
   }, [largeKey]);
 
   if ((!presence && !rule) || (mode === "paused" && !isDraft)) {
+    const emptyStatusLabel =
+      isLiveMode && connection ? liveStatePill(connection) : "Simulated preview";
+    const emptyTone =
+      isLiveMode && connection
+        ? {
+            dot: connectionDotClass(connection),
+            line: connectionLineClass(connection),
+          }
+        : { dot: "is-off", line: "" };
     return (
       <div className="discord-wrap">
-        <div className="discord-section-head">
-          <h3 className="discord-section-title">Discord appearance</h3>
-          <StatusPill tone="muted">
-            {isLiveMode && connection ? liveStatePill(connection) : "Simulated preview"}
-          </StatusPill>
-        </div>
+        {showHeader ? (
+          <div className="discord-section-head">
+            <h3 className="discord-section-title">Discord appearance</h3>
+            <span className={`status-line ${emptyTone.line}`.trim()}>
+              <span className={`status-dot ${emptyTone.dot}`} aria-hidden="true" />
+              <span className="status-text">{emptyStatusLabel}</span>
+            </span>
+          </div>
+        ) : null}
         <div className="discord-empty" aria-label="Discord Rich Presence preview">
           <h3>
             {mode === "paused"
@@ -179,8 +198,8 @@ export function DiscordPreviewCard({
           </h3>
           <p>
             {mode === "paused"
-              ? "Local detection continues. Resume to preview the active application."
-              : "Enable sharing on a running application to preview how it will appear on Discord."}
+              ? "Local activity continues. Resume to preview the active application."
+              : "Turn on an app in Applications to preview how it will appear on Discord."}
           </p>
           {mode === "paused" && onResume ? (
             <div>
@@ -201,26 +220,18 @@ export function DiscordPreviewCard({
   }
 
   const largeSrc = isHttpsLarge
-    ? (httpsLoadFailed ? null : largeKey)
+    ? httpsLoadFailed
+      ? null
+      : largeKey
     : getAuthorizedAssetPreview(largeKey);
-  const usingFallback = largeSrc === null && requestedLarge !== null;
+  const bundledArtworkLabel = isHttpsLarge ? null : authorizedArtworkLabel(largeKey);
+  const smallArtworkLabel = requestedSmall ? authorizedArtworkLabel(requestedSmall) : null;
   const smallSrc = requestedSmall ? getAuthorizedAssetPreview(requestedSmall) : null;
-  const timerVisible = presence
-    ? Boolean(presence.activity.timestamps?.start)
-    : (rule?.showSessionTimer ?? true);
-  const artworkName = isHttpsLarge
-    ? isAutoCdn
-      ? httpsLoadFailed
-        ? "Auto-detected HTTPS icon (preview unavailable)"
-        : "Auto-detected HTTPS icon"
-      : httpsLoadFailed
-        ? "HTTPS icon (preview unavailable)"
-        : "HTTPS icon URL"
-    : largeSrc
-      ? artworkLabels[largeKey] ?? largeKey
-      : requestedLarge
-        ? `${requestedLarge} (not bundled)`
-        : artworkLabels[neutralKey] ?? neutralKey;
+  const timerVisible =
+    showTimer &&
+    (presence
+      ? Boolean(presence.activity.timestamps?.start)
+      : (rule?.showSessionTimer ?? true));
   const largeTooltip = presence
     ? presence.activity.assets?.largeText ?? presence.displayName
     : rule?.artwork.largeText ?? title;
@@ -236,7 +247,9 @@ export function DiscordPreviewCard({
         .slice(0, MAX_PRESENCE_BUTTONS);
 
   const sectionPillLabel = isDraft
-    ? "Draft preview"
+    ? updatePending && isLiveConnected
+      ? "Live · Update pending"
+      : "Draft preview"
     : isLiveMode && connection
       ? delivered
         ? "Live · Delivered"
@@ -244,38 +257,41 @@ export function DiscordPreviewCard({
           ? "Live · Update pending"
           : liveStatePill(connection)
       : "Simulated preview";
-  const kickerLabel = isLiveMode && connection
-    ? isDraft
-      ? isLiveConnected
-        ? "Live draft"
-        : liveStateKicker(connection)
-      : delivered
-        ? "Live · Connected"
+  const sectionTone = isDraft
+    ? updatePending && isLiveConnected
+      ? { dot: "is-live", line: "" }
+      : { dot: "is-idle", line: "" }
+    : isLiveMode && connection
+      ? delivered
+        ? { dot: "is-live", line: "is-live" }
         : isLiveConnected
-          ? "Connected · Pending"
-          : liveStateKicker(connection)
-    : "Offline mock";
+          ? { dot: "is-live", line: "" }
+          : {
+              dot: connectionDotClass(connection),
+              line: connectionLineClass(connection),
+            }
+      : { dot: "is-off", line: "" };
 
   return (
     <div className="discord-wrap">
-      <div className="discord-section-head">
-        <h3 className="discord-section-title">Discord appearance</h3>
-        <StatusPill tone="muted">{sectionPillLabel}</StatusPill>
-      </div>
+      {showHeader ? (
+        <div className="discord-section-head">
+          <h3 className="discord-section-title">Discord appearance</h3>
+          <span className={`status-line ${sectionTone.line}`.trim()}>
+            <span className={`status-dot ${sectionTone.dot}`} aria-hidden="true" />
+            <span className="status-text">{sectionPillLabel}</span>
+          </span>
+        </div>
+      ) : null}
 
       <article className="discord-card" aria-label="Discord Rich Presence preview">
-        <div className="discord-card-top">
-          <span className="discord-card-kicker">Playing</span>
-          <span className="discord-card-kicker">{kickerLabel}</span>
-        </div>
-
         <div className="discord-card-body">
           <div className="discord-art-frame">
             {largeSrc ? (
               <img
                 src={largeSrc}
                 alt=""
-                title={largeTooltip || undefined}
+                title={largeTooltip || bundledArtworkLabel || undefined}
                 className="discord-large-art"
                 width={68}
                 height={68}
@@ -297,7 +313,7 @@ export function DiscordPreviewCard({
               <img
                 src={smallSrc}
                 alt=""
-                title={smallTooltip || undefined}
+                title={smallTooltip || smallArtworkLabel || undefined}
                 className="discord-small-art"
                 width={22}
                 height={22}
@@ -313,11 +329,14 @@ export function DiscordPreviewCard({
             {timerVisible ? (
               <div className="discord-timer">
                 <Icon name="clock" size={12} />
-                <span>
-                  {elapsedMs !== null
-                    ? `${formatSessionClock(elapsedMs)} elapsed`
-                    : "Timer starts when running"}
-                </span>
+                <SessionClock
+                  startMs={startMs}
+                  format={(elapsed) =>
+                    elapsed !== null
+                      ? `${formatSessionClock(elapsed)} elapsed`
+                      : "Timer starts when running"
+                  }
+                />
               </div>
             ) : null}
           </div>
@@ -337,17 +356,6 @@ export function DiscordPreviewCard({
           </div>
         ) : null}
       </article>
-
-      <div className="discord-honesty-bar">
-        <span className="discord-artwork-source">
-          <Icon name="info" size={13} />
-          <span>Local app icon: desktop UI only</span>
-        </span>
-        <span>
-          Discord artwork: {artworkName}
-          {usingFallback ? " (fallback)" : ""}
-        </span>
-      </div>
     </div>
   );
 }

@@ -14,23 +14,11 @@ use crate::state::AppState;
 static PAUSE_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// Tray registration is enabled: `install` registers the tray at startup
-/// and `available()` reports whether registration actually succeeded.
-/// When it has not, lifecycle dispatch never hides the window (Launch
-/// stays visible, Close quits), so a failed registration can never strand
-/// the user in a headless window.
-pub fn enabled() -> bool {
-    true
-}
-
 pub(crate) fn available(app: &AppHandle) -> bool {
-    enabled() && app.tray_by_id(crate::platform::instance::TRAY_ID).is_some()
+    app.tray_by_id(crate::platform::instance::TRAY_ID).is_some()
 }
 
 pub fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    if !enabled() {
-        return Ok(());
-    }
     let open = MenuItem::with_id(app, "open", "Open SIGNAL", true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", "Pause broadcasting", true, None::<&str>)?;
     let clear = MenuItem::with_id(app, "clear", "Clear SIGNAL activity", true, None::<&str>)?;
@@ -151,9 +139,6 @@ pub fn request_quit(app: &AppHandle) {
 /// Posts a tray refresh to the UI thread. Never waits for it, so the engine can
 /// call this without risking a deadlock when the UI thread is joining it.
 pub fn post_sync(app: &AppHandle) {
-    if !enabled() {
-        return;
-    }
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || sync(&app));
 }
@@ -161,9 +146,6 @@ pub fn post_sync(app: &AppHandle) {
 /// Keep the tray tooltip and pause label truthful. Called by the runtime on a
 /// throttled cadence; cheap when nothing changed. Must run on the UI thread.
 pub fn sync(app: &AppHandle) {
-    if !enabled() {
-        return;
-    }
     let Some(state) = app.try_state::<std::sync::Arc<AppState>>() else {
         return;
     };
@@ -181,13 +163,5 @@ pub fn sync(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id(crate::platform::instance::TRAY_ID) {
         let summary = state.tray_summary();
         let _ = tray.set_tooltip(Some(&summary));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tray_capability_is_enabled_registration_still_reports_availability() {
-        assert!(super::enabled());
     }
 }

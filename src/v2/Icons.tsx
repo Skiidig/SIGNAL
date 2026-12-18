@@ -248,11 +248,13 @@ export function BrandMark({ size = 28, className = "" }: { size?: number; classN
   );
 }
 
+// Monochrome graphite tints for monogram fallbacks. Green stays reserved for
+// brand, live presence, and active switches.
 const categoryTint: Record<Category, string> = {
-  agent: "#B6DC95",
-  development: "#93C5FD",
-  creative: "#E2A952",
-  browser: "#C4B5FD",
+  agent: "#D5D8DE",
+  development: "#C9CED6",
+  creative: "#D1CDC8",
+  browser: "#C4C9D2",
   other: "#B1B8AE",
 };
 

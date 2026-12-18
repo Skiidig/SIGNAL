@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSignal, type SaveStatus } from "./state/useSignal";
-import type { DashboardState, UpdateCheckResult } from "./lib/types";
-import { ToastProvider } from "./components/ui";
+import type { ActivityRecapView, DashboardState, UpdateCheckResult } from "./lib/types";
 import { commands, getLogs } from "./lib/bridge";
 import { BrandMark, Icon } from "./v2/Icons";
-import { Button, StatusPill, ToastRegion, type ToastItem } from "./v2/Primitives";
+import { Button, StatusPill } from "./v2/Primitives";
+import { ToastProvider, useToast } from "./v2/ToastProvider";
 import { Overview } from "./v2/views/Overview";
 import { ApplicationsView as Applications } from "./v2/views/Applications";
 import { SettingsView as Settings } from "./v2/views/Settings";
 import { Diagnostics } from "./v2/views/Diagnostics";
 import { Recap } from "./v2/views/Recap";
 import { Onboarding } from "./v2/Onboarding";
+import { isSystemNoiseApp } from "./v2/views/applications/systemApps";
 import { useUiModel } from "./v2/useUiModel";
 import type { LogEntry } from "./lib/types";
 import type { SettingsGroup } from "./v2/types";
@@ -28,35 +29,35 @@ const navigation: Array<{
   {
     id: "overview",
     label: "Overview",
-    subtitle: "Active presence preview and running applications.",
+    subtitle: "What's showing on Discord right now, and which apps are open.",
     icon: "overview",
     shortcut: "1",
   },
   {
     id: "applications",
     label: "Applications",
-    subtitle: "Observed, installed, and explicitly shared applications.",
+    subtitle: "Choose which apps show up on your Discord status.",
     icon: "apps",
     shortcut: "2",
   },
   {
     id: "settings",
     label: "Settings",
-    subtitle: "Selection, Discord boundary, privacy, and compatibility.",
+    subtitle: "Selection, Discord connection, privacy, and updates.",
     icon: "settings",
     shortcut: "3",
   },
   {
     id: "diagnostics",
     label: "Diagnostics",
-    subtitle: "Truthful runtime health, adapters, and redacted logs.",
+    subtitle: "Connection health, technical details, and local logs.",
     icon: "diagnostics",
     shortcut: "4",
   },
   {
     id: "recap",
     label: "Recap",
-    subtitle: "Offline local activity totals by application and day.",
+    subtitle: "Local activity totals by app and day.",
     icon: "recap",
     shortcut: "5",
   },
@@ -80,6 +81,7 @@ function Shell() {
 }
 
 function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
+  const notify = useToast();
   const { actions, saveStatus, saveError, devPreview } = signal;
   const state = signal.state as DashboardState;
   const ui = useUiModel(state, actions);
@@ -89,8 +91,8 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [clearNotice, setClearNotice] = useState<ClearNotice | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [todayRecap, setTodayRecap] = useState<ActivityRecapView | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -104,29 +106,6 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const pendingUserClearAt = useRef<number | null>(null);
   const resumeSupersededClear = useRef(false);
   const catalogRequested = useRef(false);
-  const toastId = useRef(1);
-  const toastTimers = useRef<Set<number>>(new Set());
-
-  const notify = useCallback(
-    (tone: UiToastTone, message: string) => {
-      const id = toastId.current++;
-      setToasts((current) => [...current.slice(-2), { id, tone, message }]);
-      const timer = window.setTimeout(() => {
-        toastTimers.current.delete(timer);
-        setToasts((current) => current.filter((item) => item.id !== id));
-      }, 3000);
-      toastTimers.current.add(timer);
-    },
-    [],
-  );
-
-  useEffect(
-    () => () => {
-      toastTimers.current.forEach((timer) => window.clearTimeout(timer));
-      toastTimers.current.clear();
-    },
-    [],
-  );
 
   const loadLogs = useCallback(async () => {
     try {
@@ -166,6 +145,22 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   }, [view, loadLogs]);
 
   useEffect(() => {
+    if (view !== "overview") return;
+    let cancelled = false;
+    void commands
+      .getActivityRecap()
+      .then((recap) => {
+        if (!cancelled) setTodayRecap(recap);
+      })
+      .catch(() => {
+        if (!cancelled) setTodayRecap(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view]);
+
+  useEffect(() => {
     if (view !== "applications" || catalogRequested.current) return;
     catalogRequested.current = true;
     void ui.rescanCatalog(false);
@@ -186,8 +181,11 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
+    // The first-run modal owns initial focus; only move focus to the view
+    // heading once onboarding is dismissed.
+    if (!state.config.experience.onboardingCompleted) return;
     headingRef.current?.focus({ preventScroll: true });
-  }, [view]);
+  }, [view, state.config.experience.onboardingCompleted]);
 
   useEffect(() => {
     const connection = state.connection;
@@ -252,6 +250,12 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   );
 
   const paused = state.selection.mode === "paused";
+  // Match the Applications Running tab count: system noise stays hidden
+  // unless the user has a rule for that app.
+  const visibleRunningCount = ui.runningApps.filter((app) => {
+    const rule = ui.rules.find((r) => r.key === app.key || r.id === app.profileId);
+    return Boolean(rule) || !isSystemNoiseApp(app);
+  }).length;
   const live = state.connection.mode === "live";
   const clearPending = state.connection.clearPending;
   const clearUnconfirmed = state.connection.clearUnconfirmed;
@@ -280,10 +284,10 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   ) : live ? (
     paused ? (
       <StatusPill tone="warn" dot>
-        Paused · Live armed
+        Paused · Live
       </StatusPill>
     ) : state.connection.state === "ready" ? (
-      <StatusPill tone="accent" dot>
+      <StatusPill tone="accent" dot live>
         Live · Connected
       </StatusPill>
     ) : state.connection.state === "error" || state.connection.state === "backoff" ? (
@@ -305,11 +309,11 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
     </StatusPill>
   ) : state.environment.livePublicationAvailable ? (
     <StatusPill tone="warn" dot>
-      Live capable · inactive
+      Live · Off
     </StatusPill>
   ) : (
     <StatusPill tone="warn" dot>
-      Preview only · Offline
+      Preview only
     </StatusPill>
   );
 
@@ -359,7 +363,6 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
             <BrandMark size={26} className="rail-brand-mark" />
             <div className="rail-brand-copy">
               <span className="rail-brand-name">SIGNAL</span>
-              <span className="rail-brand-sub">v{state.environment.version}</span>
             </div>
           </div>
           <button
@@ -376,14 +379,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
         <nav className="rail-nav" aria-label="Primary">
           {navigation.map((item) => {
             const active = view === item.id;
-            const count =
-              item.id === "overview"
-                ? state.presence
-                  ? 1
-                  : 0
-                : item.id === "applications"
-                  ? ui.runningApps.length
-                  : 0;
+            const count = item.id === "applications" ? visibleRunningCount : 0;
             return (
               <button
                 key={item.id}
@@ -398,10 +394,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 </span>
                 <span className="rail-nav-label">{item.label}</span>
                 {count > 0 ? (
-                  <span
-                    className={`rail-nav-count ${item.id === "applications" ? "is-accent" : ""}`.trim()}
-                    aria-hidden="true"
-                  >
+                  <span className="rail-nav-count" aria-hidden="true">
                     {count}
                   </span>
                 ) : null}
@@ -451,27 +444,30 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 </div>
               ) : null}
               <SaveChip status={saveStatus} error={saveError} />
-              {statusPill}
-              <Button
-                variant={paused ? "primary" : "secondary"}
-                size="sm"
-                icon={paused ? "play" : "pause"}
-                onClick={paused ? resume : () => void actions.pause()}
-                title={paused ? "Resume presence" : "Pause presence"}
-              >
-                {paused ? "Resume" : "Pause"}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="clear"
-                onClick={() => void requestClear()}
-                disabled={clearBusy}
-                ariaBusy={clearBusy}
-                title="Clear SIGNAL's own Discord activity and pause"
-              >
-                {clearLabel}
-              </Button>
+              <div className="topbar-status">{statusPill}</div>
+              <span className="topbar-divider" aria-hidden="true" />
+              <div className="topbar-controls">
+                <Button
+                  variant={paused ? "primary" : "secondary"}
+                  size="sm"
+                  icon={paused ? "play" : "pause"}
+                  onClick={paused ? resume : () => void actions.pause()}
+                  title={paused ? "Resume presence" : "Pause presence"}
+                >
+                  {paused ? "Resume" : "Pause"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="clear"
+                  onClick={() => void requestClear()}
+                  disabled={clearBusy}
+                  ariaBusy={clearBusy}
+                  title="Clear SIGNAL's own Discord activity and pause"
+                >
+                  {clearLabel}
+                </Button>
+              </div>
               <span className="sr-only" role="status">
                 {clearStatus}
               </span>
@@ -516,6 +512,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 rules={ui.rules}
                 runningApps={ui.runningApps}
                 trace={ui.trace}
+                todayRecap={todayRecap}
                 onSetMode={(mode) => void actions.setMode(mode)}
                 onPin={(id) => void actions.pin(id)}
                 onResume={resume}
@@ -527,8 +524,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 }}
                 onOpenApplications={() => openApplications()}
                 onOpenSettings={openSettings}
-                onMuteObservedApp={(key) => void ui.muteObservedApp(key)}
-                onUnmuteObservedApp={(key) => void ui.unmuteObservedApp(key)}
+                onSetObservedAppMuted={(key, muted) => void actions.setObservedAppMuted(key, muted)}
               />
             ) : null}
 
@@ -545,9 +541,8 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 trace={ui.trace}
                 initialRuleId={inspectId}
                 onClearInitialRule={() => setInspectId(null)}
-                onToggleEnabled={ui.toggleRuleEnabled}
-                onSetAutomaticExclusion={async (key, excluded) =>
-                  Boolean(await actions.setAutomaticExclusion(key, excluded))
+                onToggleEnabled={async (ruleId, enabled) =>
+                  Boolean(await actions.setEnabled(ruleId, enabled))
                 }
                 onSaveRule={(rule) => ui.saveRule(rule)}
                 onSaveNewRule={(rule) => ui.saveRule(rule)}
@@ -558,9 +553,8 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onCreateCustomRule={ui.createCustomRule}
                 onDeleteRule={(id) => void ui.deleteRule(id)}
                 onPin={(id) => void actions.pin(id)}
-                onMuteObservedApp={(key) => void ui.muteObservedApp(key)}
-                onUnmuteObservedApp={(key) => void ui.unmuteObservedApp(key)}
-                onMoveProfilePriority={(id, direction) => void ui.moveRulePriority(id, direction)}
+                onSetObservedAppMuted={(key, muted) => void actions.setObservedAppMuted(key, muted)}
+                onMoveProfilePriority={(id, direction) => void actions.moveProfilePriority(id, direction)}
                 onRescanCatalog={() => void ui.rescanCatalog(true)}
               />
             ) : null}
@@ -570,18 +564,11 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 group={settingsGroup}
                 settings={ui.settings}
                 rules={ui.rules}
-                amwinDetected={state.environment.amwinDetected}
                 appVersion={state.environment.version}
                 updateResult={updateResult}
                 checkingUpdates={checkingUpdates}
                 onCheckForUpdates={(force) => void checkForUpdates(force)}
                 onSelectGroup={setSettingsGroup}
-                onSetApprovedAppAutomation={async (enabled) =>
-                  Boolean(await actions.setApprovedAppAutomation(enabled))
-                }
-                onSetBackgroundPreview={async (preference, enabled) =>
-                  Boolean(await actions.setBackgroundPreview(preference, enabled))
-                }
                 onSetStartup={async (enabled) =>
                   Boolean(await actions.setStartup(enabled))
                 }
@@ -589,11 +576,9 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                   void ui.updateSettings(mutate, toast);
                 }}
                 onPin={(id) => void actions.pin(id)}
-                onActivateLive={() => void ui.activateLive()}
-                onGrantLiveConsent={() => void ui.grantConsent()}
-                onRevokeLiveConsent={() => void ui.revokeConsent()}
-                onOpenPortal={() => void actions.openPortal()}
-                onOpenBridgeFolder={() => void actions.openBridgeFolder()}
+                onActivateLive={() => void actions.activateLive()}
+                onSetLiveConsent={(granted) => void actions.setLiveConsent(granted)}
+                onOpenTarget={(target) => void actions.openTarget(target)}
                 onOpenDiagnostics={() => setView("diagnostics")}
                 onQuit={() => {
                   void commands.quit().then(() => {
@@ -612,23 +597,27 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 runningApps={ui.runningApps}
                 logs={logs}
                 logsError={logsError}
-                amwinDetected={state.environment.amwinDetected}
-                onOpenAdvancedSettings={() => openSettings("advanced")}
                 onNotify={(tone, message) => notify(tone, message)}
                 onRefreshLogs={() => void loadLogs()}
-                onOpenLogFolder={() => void actions.openLogFolder()}
+                onOpenTarget={(target) => void actions.openTarget(target)}
                 onReconnect={() => void actions.reconnect()}
+                onUpdateSettings={(mutate, toast) => {
+                  void ui.updateSettings(mutate, toast);
+                }}
               />
             ) : null}
 
             {view === "recap" ? (
-              <Recap onNotify={(tone, message) => notify(tone, message)} />
+              <Recap
+                onNotify={(tone, message) => notify(tone, message)}
+                rules={ui.rules}
+                runningApps={ui.runningApps}
+              />
             ) : null}
           </div>
         </div>
       </main>
 
-      <ToastRegion toasts={toasts} />
       <Onboarding
         open={!state.config.experience.onboardingCompleted}
         liveCapable={state.environment.livePublicationAvailable}
@@ -641,8 +630,6 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
     </div>
   );
 }
-
-type UiToastTone = "default" | "accent" | "warn" | "danger";
 
 function SaveChip({ status, error }: { status: SaveStatus; error: string | null }) {
   if (status === "idle") return null;
@@ -664,10 +651,11 @@ function LoadingShell() {
     <div className="app-shell density-compact">
       <aside className="nav-rail" aria-hidden="true">
         <div className="rail-brand">
-          <BrandMark size={26} />
-          <div className="rail-brand-copy">
-            <span className="rail-brand-name">SIGNAL</span>
-            <span className="rail-brand-sub" aria-hidden="true">&nbsp;</span>
+          <div className="rail-brand-id">
+            <BrandMark size={26} className="rail-brand-mark" />
+            <div className="rail-brand-copy">
+              <span className="rail-brand-name">SIGNAL</span>
+            </div>
           </div>
         </div>
       </aside>

@@ -1,0 +1,309 @@
+/* Wave 3 — Overview unified "Now showing on Discord" block and Open apps list.
+   Reuses Monochrome Graphite tokens and the shared status-line vocabulary. */
+
+/* ==========================================================================
+   Now showing on Discord
+   ========================================================================== */
+
+.now-block {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  box-shadow: none;
+  min-width: 0;
+}
+
+.now-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.now-head-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.now-title {
+  margin: 0;
+  font-size: var(--type-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: var(--leading-heading);
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+
+.now-sub {
+  margin: 0;
+  font-size: var(--type-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
+  max-width: 68ch;
+  text-wrap: pretty;
+}
+
+.now-status {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.now-stage {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.now-preview {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* The preview is embedded in the block: no nested card chrome. */
+.now-block .discord-wrap {
+  gap: 0;
+}
+
+.now-block .discord-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  gap: var(--space-3);
+}
+
+.now-block .discord-empty {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+/* One authoritative session clock for the block (the card timer is suppressed). */
+.now-timer-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.now-timer.discord-timer {
+  margin-top: 0;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: var(--type-xs);
+  line-height: var(--leading-tight);
+  color: var(--text-primary);
+}
+
+.now-timer.discord-timer svg {
+  align-self: center;
+  color: var(--text-muted);
+}
+
+.now-timer-label {
+  text-align: right;
+}
+
+/* ==========================================================================
+   Today's activity (real local recap, underneath the presence block)
+   ========================================================================== */
+
+.today-panel {
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.today-total {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.today-total-value {
+  font-size: var(--type-xl);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: var(--leading-tight);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.today-total-label {
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+.today-apps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.today-app-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(64px, 5rem) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.today-app-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-sm);
+  line-height: var(--leading-snug);
+  color: var(--text-primary);
+}
+
+.today-bar {
+  display: block;
+  height: 0.25rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  overflow: hidden;
+}
+
+.today-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-secondary);
+}
+
+.today-app-value {
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 3.25rem;
+}
+
+@media (max-width: 640px) {
+  .today-app-row {
+    grid-template-columns: auto minmax(0, 1fr) minmax(48px, 3.5rem) auto;
+  }
+}
+
+.now-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.now-controls-left,
+.now-controls-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.now-controls-right {
+  margin-left: auto;
+}
+
+.now-policy {
+  min-height: 32px;
+}
+
+/* ==========================================================================
+   Open apps
+   ========================================================================== */
+
+.open-apps-panel {
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.open-apps-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* The panel is the single surface; rows sit directly on it without a nested list box. */
+.open-apps-panel .app-list {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  margin: 0 calc(var(--space-2) * -1);
+}
+
+.open-apps-panel .app-row {
+  align-items: center;
+  padding: 10px var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.open-apps-panel .app-row:last-child {
+  border-bottom: 0;
+}
+
+.open-apps-panel .app-row:hover {
+  background: var(--bg-hover);
+}
+
+.open-apps-panel .app-row.is-selected {
+  background: var(--bg-selected);
+}
+
+.open-apps-panel .app-row-trigger {
+  align-items: center;
+}
+
+.open-apps-panel .app-row-copy {
+  gap: 2px;
+}
+
+.open-apps-panel .app-row-title-line {
+  align-items: center;
+}
+
+.open-apps-panel .app-row-meta {
+  align-items: center;
+}
+
+.app-row-status {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .now-timer-block {
+    align-items: flex-start;
+  }
+
+  .now-timer-label {
+    text-align: left;
+  }
+}

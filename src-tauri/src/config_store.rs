@@ -1,13 +1,12 @@
 //! Atomic local configuration persistence with corruption recovery.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use signal_core::config::{
-    sanitize_config, validate_config, BackgroundPreviewPreference, BackgroundPreviewPreferences,
-    Config, ConfigIssue, DurableConsent, IssueSeverity, CONSENT_VERSION,
+    sanitize_config, validate_config, Config, ConfigIssue, DurableConsent, IssueSeverity,
+    CONSENT_VERSION,
 };
 use signal_core::SelectionMode;
 
@@ -169,20 +168,6 @@ fn parse_config(bytes: &[u8]) -> serde_json::Result<(Config, bool)> {
     Ok((config, needs_pause))
 }
 
-/// Called with the app's config-write lock. The caller only applies a returned
-/// value after the atomic replacement succeeds.
-pub fn save_background_preview(
-    path: &Path,
-    current: &Config,
-    preference: BackgroundPreviewPreference,
-    enabled: bool,
-) -> Result<BackgroundPreviewPreferences, Vec<ConfigIssue>> {
-    let mut next = current.clone();
-    next.background_preview.set(preference, enabled);
-    save(path, &next)?;
-    Ok(next.background_preview)
-}
-
 pub fn save(path: &Path, config: &Config) -> Result<(), Vec<ConfigIssue>> {
     let issues = validate_config(config);
     if issues
@@ -217,37 +202,22 @@ fn atomic_write(
     noun: &str,
     field: &str,
 ) -> Result<(), Vec<ConfigIssue>> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let write_issue = || {
+    crate::persistence::atomic_write(path, bytes).map_err(|error| {
+        let message = match error {
+            crate::persistence::AtomicWriteError::CreateDir
+            | crate::persistence::AtomicWriteError::Write => {
+                format!("could not write the {noun} file")
+            }
+            crate::persistence::AtomicWriteError::Replace => {
+                format!("could not replace the {noun} file")
+            }
+        };
         vec![ConfigIssue {
             field: field.into(),
-            message: format!("could not write the {noun} file"),
+            message,
             severity: IssueSeverity::Error,
         }]
-    };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|_| write_issue())?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_issue());
-    }
-    std::fs::rename(&temp, path).map_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-        vec![ConfigIssue {
-            field: field.into(),
-            message: format!("could not replace the {noun} file"),
-            severity: IssueSeverity::Error,
-        }]
-    })?;
-    Ok(())
+    })
 }
 
 /// The durable-consent file lives beside `config.json` in the profile's
@@ -303,7 +273,7 @@ pub fn load_consent(path: &Path) -> ConsentLoadResult {
 }
 
 fn recover_consent(path: &Path, diagnosis: &str) -> ConsentLoadResult {
-    let backup = backup_corrupt_file(path, "consent");
+    let backup = crate::persistence::backup_corrupt(path, "consent");
     let message = if backup.is_some() {
         format!("{diagnosis}; original preserved and consent reset to off")
     } else {
@@ -352,28 +322,13 @@ pub fn save_consent(path: &Path, consent: &DurableConsent) -> Result<(), Vec<Con
 }
 
 fn backup_corrupt(path: &Path) -> Option<PathBuf> {
-    backup_corrupt_file(path, "config")
-}
-
-fn backup_corrupt_file(path: &Path, stem: &str) -> Option<PathBuf> {
-    if !path.exists() {
-        return None;
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    let backup = path.with_file_name(format!("{stem}.corrupt-{stamp}.json"));
-    if crate::preview_profile::move_to_unused(path, &backup).is_ok() {
-        Some(backup)
-    } else {
-        None
-    }
+    crate::persistence::backup_corrupt(path, "config")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn legacy_config(path: &Path, show_names: bool, selection: &str) {
         let value = serde_json::json!({
@@ -505,36 +460,14 @@ mod tests {
     }
 
     #[test]
-    fn approved_app_preference_is_default_off_and_round_trips_with_no_live_arm() {
-        let dir = temp_dir("automation-roundtrip");
-        let path = dir.join("config.json");
-        legacy_config(&path, true, "foreground");
-        let mut config = load(&path).config;
-        assert!(!config.automation.enabled);
-        config.automation.enabled = true;
-        config
-            .automation
-            .excluded_package_keys
-            .insert("pkg:fixture.editor_fixture123".into());
-        save(&path, &config).unwrap();
-        let restarted = load(&path).config;
-        assert_eq!(restarted.automation, config.automation);
-        assert_eq!(
-            crate::state::session_transport(false, restarted.discord.mode),
-            signal_core::TransportMode::Mock
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn rejected_automation_save_preserves_policy_on_restart() {
-        let dir = temp_dir("automation-write-failure");
+    fn rejected_config_save_preserves_policy_on_restart() {
+        let dir = temp_dir("config-write-failure");
         let path = dir.join("config.json");
         let saved = Config::default();
         save(&path, &saved).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let mut next = saved.clone();
-        next.automation.enabled = true;
+        next.discovery.show_running_apps = false;
         let blocking_temp = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::create_dir(&blocking_temp).unwrap();
         assert!(save(&path, &next).is_err());
@@ -544,143 +477,166 @@ mod tests {
     }
 
     #[test]
-    fn invalid_saved_automation_pauses_instead_of_falling_back_to_legacy_selection() {
-        let dir = temp_dir("automation-invalid");
+    fn v221_config_loads_and_migrates_without_data_loss() {
+        let dir = temp_dir("v221-migration");
         let path = dir.join("config.json");
-        for bytes in [
-            br#"{"automation":{"enabled":"true"}}"#.as_slice(),
-            br#"{"automation":{"enabled":true,"excludedPackageKeys":["exe:unresolved.exe"]}}"#
-                .as_slice(),
-            br#"{"version":99,"automation":{"enabled":true}}"#.as_slice(),
-        ] {
-            std::fs::write(&path, bytes).unwrap();
-            let recovered = load(&path);
-            assert!(!recovered.config.automation.enabled);
-            assert_eq!(recovered.config.selection.mode, SelectionMode::Paused);
-            assert!(!recovered.issues.is_empty());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+        let legacy = r#"{
+            "version": 2,
+            "discord": {
+                "mode": "mock",
+                "appId": "123456789012345678",
+                "clearOnExit": true,
+                "neutralArtwork": {
+                    "largeImage": "signal_neutral",
+                    "largeText": "SIGNAL",
+                    "smallImage": null,
+                    "smallText": null
+                }
+            },
+            "selection": {
+                "mode": "foreground",
+                "pinnedProfileId": null,
+                "switchDebounceMs": 1200,
+                "fallbackToPriority": true
+            },
+            "idle": {"enabled": true, "timeoutSecs": 900},
+            "idleDetection": {"enabled": true, "timeoutMinutes": 15},
+            "privacy": {
+                "showModelNames": true,
+                "showReasoning": false,
+                "showTaskState": false,
+                "allowBridgeMetadata": true
+            },
+            "reconnect": {"initialDelayMs": 1000, "maxDelayMs": 30000, "jitterPercent": 20},
+            "tray": {"closeToTray": true, "startMinimized": false},
+            "startup": {"enabled": false},
+            "compatibility": {"detectAmwin": true, "autoPauseWithAmwin": true},
+            "appearance": {"density": "compact", "motion": "system"},
+            "diagnostics": {"logLevel": "info", "retainEntries": 200},
+            "profileOverrides": {
+                "opencode": {
+                    "enabled": true,
+                    "priority": 42,
+                    "discordAppId": null,
+                    "details": "Pairing locally",
+                    "state": null,
+                    "showSessionTimer": true,
+                    "artwork": {
+                        "largeImage": "app_opencode",
+                        "largeText": "OpenCode",
+                        "smallImage": null,
+                        "smallText": null
+                    },
+                    "iconUrl": null,
+                    "buttons": [{"label": "Docs", "url": "https://example.com/docs"}],
+                    "bridgeEnabled": false,
+                    "artworkConfigured": true
+                }
+            },
+            "customProfiles": [
+                {
+                    "id": "fixture-tool",
+                    "displayName": "Fixture Tool",
+                    "processNames": ["fixture.exe"],
+                    "pathContains": [],
+                    "excludePathContains": [],
+                    "category": "development",
+                    "activityLabel": "In use",
+                    "enabled": true,
+                    "priority": 25,
+                    "discordAppId": null,
+                    "details": "Local tool",
+                    "state": null,
+                    "showSessionTimer": true,
+                    "artwork": {
+                        "largeImage": null,
+                        "largeText": null,
+                        "smallImage": null,
+                        "smallText": null
+                    },
+                    "iconUrl": null,
+                    "buttons": []
+                }
+            ],
+            "universalApps": [],
+            "mutedApps": ["exe:notepad.exe"],
+            "automation": {
+                "enabled": true,
+                "excludedPackageKeys": ["pkg:fixture.editor_fixture123"]
+            },
+            "backgroundPreview": {
+                "version": 1,
+                "background": true,
+                "startup": true,
+                "tray": false
+            },
+            "discovery": {
+                "showRunningApps": true,
+                "maxRunningApps": 60,
+                "maxCatalogEntries": 500
+            },
+            "experience": {"onboardingCompleted": true},
+            "checkForUpdates": true
+        }"#;
+        std::fs::write(&path, legacy).unwrap();
 
-    #[test]
-    fn recoverable_automation_config_keeps_valid_exclusions() {
-        let dir = temp_dir("automation-retains-exclusions");
-        let path = dir.join("config.json");
-        std::fs::write(
-            &path,
-            br#"{"automation":{"enabled":true,"excludedPackageKeys":["pkg:fixture.editor_fixture123","broken"]}}"#,
-        ).unwrap();
-        let repaired = load(&path).config;
-        assert_eq!(repaired.selection.mode, SelectionMode::Paused);
-        assert!(!repaired.automation.enabled);
-        assert_eq!(
-            repaired.automation.excluded_package_keys,
-            ["pkg:fixture.editor_fixture123".into()].into()
-        );
-        assert_eq!(load(&path).config, repaired);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn background_preview_repair_keeps_approved_rules_and_exclusions() {
-        let dir = temp_dir("background-preview-repair");
-        let path = dir.join("config.json");
-        let mut original = Config::default();
-        let key = "pkg:fixture.editor_fixture123".to_owned();
-        original.automation.enabled = true;
-        original
-            .automation
-            .excluded_package_keys
-            .insert(key.clone());
-        original
-            .universal_apps
-            .push(signal_core::config::UniversalApp {
-                key,
-                display_name: "Fixture editor".into(),
-                exe_names: vec!["fixture.exe".into()],
-                package_family: Some("fixture.editor_fixture123".into()),
-                enabled: true,
-                ..Default::default()
-            });
-        let mut base = serde_json::to_value(&original).unwrap();
-        base.as_object_mut().unwrap().remove("backgroundPreview");
-        let base = serde_json::to_string(&base).unwrap();
-        for section in [
-            "null",
-            r#"{"startup":true}"#,
-            r#"{"version":2,"startup":true}"#,
-            r#"{"version":1,"startup":"true"}"#,
-            r#"{"version":1,"startup":true,"startup":false}"#,
-            r#"{"version":1,"liveArmed":true}"#,
-        ] {
-            std::fs::write(
-                &path,
-                format!("{{\"backgroundPreview\":{section},{}", &base[1..]),
-            )
-            .unwrap();
-            let loaded = load(&path);
-            assert!(loaded
-                .issues
-                .iter()
-                .any(|issue| issue.field == "backgroundPreview"));
-            assert_eq!(loaded.config, original);
-            assert_eq!(load(&path).config, original);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn background_preview_round_trips_opt_in_and_opt_out_without_arming() {
-        let dir = temp_dir("background-preview-restart");
-        let path = dir.join("config.json");
-        let fresh = load(&path).config;
-        assert_eq!(
-            fresh.background_preview,
-            BackgroundPreviewPreferences::default()
-        );
-        std::fs::write(&path, br#"{"tray":{"closeToTray":true,"startMinimized":true},"startup":{"enabled":true},"discord":{"mode":"live","appId":"111111111111111111"}}"#).unwrap();
-        let mut legacy = load(&path).config;
-        assert_eq!(legacy.background_preview, fresh.background_preview);
-        legacy.startup.enabled = false; // Preview background writes never grant startup.
-        legacy.background_preview =
-            save_background_preview(&path, &legacy, BackgroundPreviewPreference::Startup, true)
-                .unwrap();
-        let restarted = load(&path).config;
-        assert_eq!(restarted, legacy);
-        assert!(restarted.background_preview.startup);
-        assert!(!restarted.background_preview.tray);
-        assert_eq!(
-            crate::state::session_transport(false, restarted.discord.mode),
-            signal_core::config::TransportMode::Mock
-        );
-        save_background_preview(
-            &path,
-            &restarted,
-            BackgroundPreviewPreference::Startup,
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            load(&path).config.background_preview,
-            fresh.background_preview
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn background_preview_failed_save_keeps_authoritative_preferences() {
-        let dir = temp_dir("background-preview-write-failure");
-        let path = dir.join("config.json");
-        let saved = load(&path).config;
-        let bytes = std::fs::read(&path).unwrap();
-        std::fs::create_dir(path.with_extension(format!("tmp-{}", std::process::id()))).unwrap();
+        let loaded = load(&path);
         assert!(
-            save_background_preview(&path, &saved, BackgroundPreviewPreference::Tray, true)
-                .is_err()
+            loaded.issues.iter().all(|issue| issue.severity != IssueSeverity::Error),
+            "migration produced errors: {:?}",
+            loaded.issues
         );
-        assert!(!saved.background_preview.tray);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(load(&path).config, saved);
+        assert!(
+            loaded.issues.iter().all(|issue| issue.field != "automation"),
+            "legacy automation key must be ignored without issues: {:?}",
+            loaded.issues
+        );
+        assert_eq!(
+            loaded.config.selection.mode,
+            SelectionMode::Foreground,
+            "a legacy automation payload must not force a pause"
+        );
+        let config = loaded.config;
+        assert_eq!(config.version, signal_core::config::CONFIG_VERSION);
+        assert_eq!(config.discord.app_id.as_deref(), Some("123456789012345678"));
+        assert!(config.idle_detection.enabled);
+        assert_eq!(config.idle_detection.timeout_minutes, 15);
+        assert!(config.compatibility.auto_pause_with_amwin);
+        assert_eq!(config.muted_apps, vec!["exe:notepad.exe".to_string()]);
+        assert!(config.experience.onboarding_completed);
+        assert_eq!(config.profile_overrides.len(), 1);
+        let opencode = &config.profile_overrides["opencode"];
+        assert_eq!(opencode.enabled, Some(true));
+        assert_eq!(opencode.priority, Some(42));
+        assert_eq!(opencode.details.as_deref(), Some("Pairing locally"));
+        assert_eq!(opencode.artwork.large_image.as_deref(), Some("app_opencode"));
+        assert_eq!(opencode.artwork.large_text.as_deref(), Some("OpenCode"));
+        assert_eq!(
+            opencode.buttons,
+            vec![signal_core::config::PresenceButton {
+                label: "Docs".into(),
+                url: "https://example.com/docs".into(),
+            }]
+        );
+        assert!(opencode.artwork_configured);
+        assert_eq!(config.custom_profiles.len(), 1);
+        let custom = &config.custom_profiles[0];
+        assert_eq!(custom.id, "fixture-tool");
+        assert_eq!(custom.display_name, "Fixture Tool");
+        assert_eq!(custom.details.as_deref(), Some("Local tool"));
+        assert_eq!(custom.priority, 25);
+        assert!(validate_config(&config).is_empty());
+
+        // The rewritten file drops removed legacy sections and round-trips cleanly.
+        let rewritten = std::fs::read_to_string(&path).unwrap();
+        assert!(!rewritten.contains("backgroundPreview"));
+        assert!(!rewritten.contains("detectAmwin"));
+        assert!(!rewritten.contains("automation"));
+        assert!(!rewritten.contains("\"idle\":"));
+        assert!(rewritten.contains("\"idleDetection\""));
+        assert!(rewritten.contains("Pairing locally"));
+        let reopened = load(&path);
+        assert_eq!(reopened.config, config);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

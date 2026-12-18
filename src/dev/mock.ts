@@ -16,7 +16,6 @@ import type {
   UniversalApp,
 } from "../lib/types";
 import type { UniversalAppDraft } from "../lib/bridge";
-import { hasApprovedPackageRule, isAutomaticPackageKey } from "../lib/approvedApps";
 
 const MINUTE = 60_000;
 const now = () => Date.now();
@@ -35,7 +34,6 @@ const baseConfig: Config = {
     switchDebounceMs: 1200,
     fallbackToPriority: true,
   },
-  idle: { enabled: false, timeoutSecs: 900 },
   idleDetection: { enabled: false, timeoutMinutes: 15 },
   privacy: {
     showModelNames: true,
@@ -46,15 +44,13 @@ const baseConfig: Config = {
   reconnect: { initialDelayMs: 1000, maxDelayMs: 30000, jitterPercent: 20 },
   tray: { closeToTray: true, startMinimized: false },
   startup: { enabled: false },
-  compatibility: { detectAmwin: true, autoPauseWithAmwin: false },
+  compatibility: { autoPauseWithAmwin: false },
   appearance: { density: "compact", motion: "system" },
   diagnostics: { logLevel: "info", retainEntries: 200 },
   profileOverrides: {},
   customProfiles: [],
   universalApps: [],
   mutedApps: [],
-  automation: { enabled: false, excludedPackageKeys: [] },
-  backgroundPreview: { version: 1, background: false, startup: false, tray: false },
   discovery: { showRunningApps: true, maxRunningApps: 60, maxCatalogEntries: 500 },
   experience: { onboardingCompleted: false },
   checkForUpdates: true,
@@ -383,7 +379,7 @@ function makeSample(): DashboardState {
       amwinDetected: true,
       startupRegistered: false,
       bridgeDirectoryDisplay: "%LOCALAPPDATA%\\SIGNAL\\profiles\\profile-daily\\bridge",
-      version: "2.2.1",
+      version: "2.3.0",
       publicationScope: "Preview / mock build — live Discord publication disabled",
       livePublicationAvailable: false,
       liveConsentGranted: false,
@@ -447,16 +443,11 @@ function setState(mutator: (draft: DashboardState) => void) {
   const draft = clone(state);
   draft.running = clone(runningObservations);
   mutator(draft);
-  if (draft.config.automation.enabled && draft.connection.mode === "mock") {
-    selectFixtureActivity(draft, true);
-  }
   const revoked = state.config.universalApps.some((rule) =>
     rule.enabled && !draft.config.universalApps.some((next) => next.key === rule.key && next.enabled),
   );
-  const excluded = draft.config.automation.enabled && draft.config.automation.excludedPackageKeys
-    .some((key) => !state.config.automation.excludedPackageKeys.includes(key));
   if (state.presence && draft.connection.mode === "mock" && !draft.connection.clearPending &&
-    (revoked || excluded || draft.config.automation.enabled !== state.config.automation.enabled)) {
+    revoked) {
     revocationClearPending = true;
     draft.connection.clearRequestedAt = now();
     draft.connection.clearPending = true;
@@ -513,46 +504,6 @@ export function setMockSnapshot(next: DashboardState) {
   notify();
 }
 
-/** Synthetic package observation shared by UI contract fixtures. */
-export async function addApprovedAppFixture(kind: "editor" | "viewer" = "editor") {
-  const packageFamily = `fixture.${kind}_fixture123`;
-  const key = `pkg:${packageFamily}`;
-  const displayName = `Fixture ${kind}`;
-  const exeName = `${kind}.exe`;
-  const sessionStartMs = now() - 90_000;
-  const snapshot = getMockState();
-  snapshot.config.experience.onboardingCompleted = true;
-  snapshot.running.push({
-    key, displayName, packageFamily, sessionStartMs,
-    exeName,
-    category: "creative",
-    configured: false,
-    enabled: false,
-    profileId: null,
-    source: "universal",
-    windowCount: 1,
-    processCount: 1,
-    foreground: false,
-    identity: "verifiedPackage",
-  });
-  setMockSnapshot(snapshot);
-  await mockInvoke("upsert_universal_app", {
-    app: {
-      key, displayName, existingEnabled: null,
-      category: "creative",
-      activityLabel: "Editing",
-      enabled: true,
-      priority: kind === "editor" ? 100 : 50,
-      discordAppId: null,
-      details: "Fixture text excluded from automatic activity",
-      state: "Fixture state",
-      showSessionTimer: true,
-      artwork: { largeImage: null, largeText: null, smallImage: null, smallText: null },
-    } satisfies UniversalAppDraft,
-  });
-  return { key, profileId: universalProfileId(key), displayName, sessionStartMs };
-}
-
 function cancelClearSettle() {
   if (clearSettleTimer !== null) {
     window.clearTimeout(clearSettleTimer);
@@ -571,7 +522,7 @@ function settleClear() {
     draft.connection.clearRequestedAt = null;
     draft.connection.clearAckAt = now();
     draft.connection.publicationPending = false;
-    if (wasRevocation && !draft.config.automation.enabled) selectFixtureActivity(draft, false);
+    if (wasRevocation) selectFixtureActivity(draft);
   });
 }
 
@@ -593,22 +544,14 @@ function rejectFailedSave() {
   throw new Error("Could not save configuration.");
 }
 
-function selectFixtureActivity(draft: DashboardState, approvedOnly: boolean) {
+function selectFixtureActivity(draft: DashboardState) {
   const { config, selection } = draft;
   const mode = config.selection.mode;
   selection.mode = mode;
   selection.amwinAutoPaused = draft.environment.amwinDetected
     && config.compatibility.autoPauseWithAmwin;
   const candidates = draft.detected
-    .filter((app) => {
-      if (!app.enabled || !app.running || (app.sessionStartMs ?? 0) <= 0) return false;
-      if (!approvedOnly) return true;
-      const rule = config.universalApps.find((item) => item.key === app.appKey);
-      const observed = draft.running.find((item) => item.profileId === app.profileId);
-      return rule && hasApprovedPackageRule(config, rule, app.profileId)
-        && observed?.identity === "verifiedPackage" && observed.packageFamily === rule.packageFamily
-        && rule.exeNames.some((name) => name.toLowerCase() === observed.exeName.toLowerCase());
-    })
+    .filter((app) => app.enabled && app.running && (app.sessionStartMs ?? 0) > 0)
     .sort((a, b) =>
       b.priority - a.priority || (b.sessionStartMs ?? 0) - (a.sessionStartMs ?? 0) ||
       a.profileId.localeCompare(b.profileId),
@@ -634,11 +577,15 @@ function selectFixtureActivity(draft: DashboardState, approvedOnly: boolean) {
   selection.currentProfileId = selected?.profileId ?? null;
   selection.source = selected ? source : mode === "paused" ? "paused" : null;
   selection.reason = mode === "paused" ? "Publishing is paused"
-    : selection.amwinAutoPaused ? "AMWin-RP compatibility paused preview"
+    : selection.amwinAutoPaused ? "Compatibility auto-pause preview"
     : selection.idle && mode !== "pinned" ? "System is idle"
-    : selected ? (mode === "pinned" ? "Pinned by you" : approvedOnly ? "Approved application selected" : "Legacy selection")
-    : mode === "pinned" ? (approvedOnly ? "Pinned application is unavailable for approved-app preview" : "Pinned application is not running")
-    : approvedOnly ? "No eligible approved application" : "No eligible application";
+    : selected ? (mode === "pinned" ? "Pinned by you"
+      : mode === "activeAgent" ? "Highest-priority running coding agent"
+      : mode === "priority" ? "Priority order"
+      : source === "priority" ? "Foreground app is not monitored; using priority order"
+      : "Foreground application")
+    : mode === "pinned" ? "Pinned application is not running"
+    : "No eligible application";
 
   draft.presence = selected ? presenceForIn(draft, selected.profileId, source) : null;
   if (mode !== "paused") savedPresence = draft.presence;
@@ -756,25 +703,21 @@ function presenceForIn(
   const validDisplayName = app.displayName.trim().length >= 2 ? app.displayName : null;
   const custom = config.customProfiles.find((item) => item.id === profileId);
   const universal = config.universalApps.find((item) => item.key === app.appKey);
-  const automatic = config.automation.enabled && dashboard.connection.mode === "mock";
-  const displayName = automatic
-    ? (validDisplayName?.replace(/\b[A-Za-z]:[\\/][^\r\n]*/g, "[path hidden]") ?? "In use")
-    : validDisplayName ?? app.activityLabel;
   return {
     profileId,
-    displayName,
+    displayName: validDisplayName ?? app.activityLabel,
     category: app.category,
-    capability: automatic ? "L1" : app.capability,
+    capability: app.capability,
     activity: {
-      name: automatic ? (validDisplayName ? displayName : undefined) : validDisplayName ?? undefined,
-      details: automatic ? "In use" : over.details ?? universal?.details ?? custom?.details ?? app.activityLabel,
-      state: automatic ? undefined : over.state ?? universal?.state ?? custom?.state ?? undefined,
+      name: validDisplayName ?? undefined,
+      details: over.details ?? universal?.details ?? custom?.details ?? app.activityLabel,
+      state: over.state ?? universal?.state ?? custom?.state ?? undefined,
       timestamps: (over.showSessionTimer ?? universal?.showSessionTimer ?? custom?.showSessionTimer ?? true)
         ? { start: Math.floor(start / 1000) }
         : undefined,
-      assets: automatic ? undefined : mockArtworkFor(config, profileId, app.displayName),
+      assets: mockArtworkFor(config, profileId, app.displayName),
     },
-    discordAppId: automatic ? null : over.discordAppId ?? universal?.discordAppId ?? custom?.discordAppId ?? config.discord.appId,
+    discordAppId: over.discordAppId ?? universal?.discordAppId ?? custom?.discordAppId ?? config.discord.appId,
     source: source ?? dashboard.selection.source ?? "foreground",
     sessionStartMs: start,
     updatedAtMs: now(),
@@ -828,7 +771,7 @@ export function resetMock() {
  * with a Live preference waits for observation rather than arming). */
 function mockIntent(current: DashboardState): DashboardState["environment"]["automaticConnectionIntent"] {
   if (!current.environment.liveConsentGranted) {
-    return current.config.backgroundPreview.background ? "unavailable" : "off";
+    return "off";
   }
   if (!current.environment.livePublicationAvailable) return "unavailable";
   if (!current.config.discord.appId || current.config.discord.appId !== current.environment.liveConsentAppId) {
@@ -928,20 +871,8 @@ export async function mockInvoke(
       return getMockState();
     case "update_config": {
       const config = args.config as Config;
-      if (JSON.stringify(config.automation) !== JSON.stringify(state.config.automation)
-        || JSON.stringify(config.universalApps) !== JSON.stringify(state.config.universalApps)) {
-        throw new Error("Application rules or preview policy changed. Reload settings before saving.");
-      }
-      const background = config.backgroundPreview === undefined
-        ? baseConfig.backgroundPreview
-        : config.backgroundPreview;
-      const savedBackground = state.config.backgroundPreview;
-      if (background?.version !== savedBackground.version
-        || (background.background === undefined ? false : background.background) !== savedBackground.background
-        || (background.startup === undefined ? false : background.startup) !== savedBackground.startup
-        || (background.tray === undefined ? false : background.tray) !== savedBackground.tray
-        || Object.keys(background).some((key) => !Object.hasOwn(baseConfig.backgroundPreview, key))) {
-        throw new Error("Background preview preferences changed. Reload settings before saving.");
+      if (JSON.stringify(config.universalApps) !== JSON.stringify(state.config.universalApps)) {
+        throw new Error("Application rules changed. Reload settings before saving.");
       }
       if (config.startup.enabled !== state.config.startup.enabled) {
         throw new Error("Startup registration can only be changed with the Start SIGNAL with Windows toggle.");
@@ -950,7 +881,6 @@ export async function mockInvoke(
       setState((draft) => {
         const wasLiveArmed = draft.environment.livePublicationAvailable && draft.connection.mode === "live";
         draft.config = clone(config);
-        draft.config.backgroundPreview = clone(savedBackground);
         draft.config.discord.mode =
           wasLiveArmed && config.discord.mode === "live" ? "live" : "mock";
         if (draft.selection.mode === "paused") {
@@ -1006,48 +936,6 @@ export async function mockInvoke(
       ].slice(-200);
       return getMockState();
     }
-    case "set_background_preview": {
-      const { preference, enabled } = args;
-      if ((preference !== "background" && preference !== "startup" && preference !== "tray")
-        || typeof enabled !== "boolean") {
-        throw new Error("Invalid background preview preference.");
-      }
-      rejectFailedSave();
-      state.config.backgroundPreview[preference] = enabled;
-      state.environment.automaticConnectionIntent = mockIntent(state);
-      notify();
-      return getMockState();
-    }
-    case "set_approved_app_automation": {
-      rejectFailedSave();
-      if (typeof args.enabled !== "boolean" || state.environment.livePublicationAvailable) {
-        throw new Error("Approved-app selection is available in offline preview.");
-      }
-      setState((draft) => {
-        const wasAutomatic = draft.config.automation.enabled;
-        draft.config.automation.enabled = args.enabled as boolean;
-        if (wasAutomatic && !draft.config.automation.enabled && draft.selection.mode !== "paused") {
-          selectFixtureActivity(draft, false);
-        }
-      });
-      return getMockState();
-    }
-    case "set_automatic_exclusion": {
-      rejectFailedSave();
-      const key = args.key;
-      if (typeof key !== "string" || !isAutomaticPackageKey(key) || typeof args.excluded !== "boolean"
-        || (args.excluded && !state.config.universalApps.some((rule) => rule.key === key))) {
-        throw new Error("Choose a saved application package.");
-      }
-      const keys = new Set(state.config.automation.excludedPackageKeys);
-      if (args.excluded) keys.add(key);
-      else keys.delete(key);
-      if (keys.size > 200) throw new Error("Provide at most 200 canonical package keys.");
-      setState((draft) => {
-        draft.config.automation.excludedPackageKeys = [...keys].sort();
-      });
-      return getMockState();
-    }
     case "set_selection_mode": {
       const mode = args.mode as DashboardState["selection"]["mode"];
       if (mode !== "paused") rejectFailedSave();
@@ -1065,12 +953,6 @@ export async function mockInvoke(
       rejectFailedSave();
       if (profileId && !appById(profileId)?.enabled) {
         throw new Error("Enable the application before pinning it.");
-      }
-      if (profileId && state.config.automation.enabled
-        && !state.config.universalApps.some((rule) =>
-          universalProfileId(rule.key) === profileId && hasApprovedPackageRule(state.config, rule, profileId),
-        )) {
-        throw new Error("This profile is unavailable for approved-app preview.");
       }
       setState((draft) => {
         draft.config.selection.pinnedProfileId = profileId;
@@ -1142,7 +1024,7 @@ export async function mockInvoke(
             draft.config.profileOverrides[profileId] = { ...over, enabled };
           }
         }
-        if (!draft.config.automation.enabled && !enabled && draft.config.selection.pinnedProfileId === profileId) {
+        if (!enabled && draft.config.selection.pinnedProfileId === profileId) {
           draft.config.selection.pinnedProfileId = null;
           draft.selection.pinnedProfileId = null;
           if (draft.config.selection.mode === "pinned") {
@@ -1155,26 +1037,6 @@ export async function mockInvoke(
           draft.selection.currentProfileId = null;
           draft.selection.source = null;
         }
-      });
-      return getMockState();
-    }
-    case "set_profile_priority": {
-      rejectFailedSave();
-      const profileId = args.profileId as string;
-      const priority = args.priority as number;
-      setState((draft) => {
-        draft.detected = draft.detected.map((item) =>
-          item.profileId === profileId ? { ...item, priority } : item,
-        );
-        const universal = draft.config.universalApps.find(
-          (item) => universalProfileId(item.key) === profileId,
-        );
-        if (universal) {
-          universal.priority = priority;
-          return;
-        }
-        const over = overrideFor(draft.config, profileId);
-        draft.config.profileOverrides[profileId] = { ...over, priority };
       });
       return getMockState();
     }
@@ -1229,11 +1091,11 @@ export async function mockInvoke(
       });
       return getMockState();
     }
-    case "mute_observed_app":
-    case "unmute_observed_app": {
+    case "set_observed_app_muted": {
       rejectFailedSave();
       const rawKey = args.key;
-      if (typeof rawKey !== "string") {
+      const muted = args.muted;
+      if (typeof muted !== "boolean" || typeof rawKey !== "string") {
         throw new Error("Use a canonical application key to hide an observed app.");
       }
       const key = rawKey.trim().toLowerCase();
@@ -1246,7 +1108,7 @@ export async function mockInvoke(
       }
       setState((draft) => {
         if (!Array.isArray(draft.config.mutedApps)) draft.config.mutedApps = [];
-        if (command === "mute_observed_app") {
+        if (muted) {
           if (!draft.config.mutedApps.includes(key)) {
             if (draft.config.mutedApps.length >= 256) {
               throw new Error("At most 256 muted applications are supported.");
@@ -1284,13 +1146,40 @@ export async function mockInvoke(
       });
       return getMockState();
     }
-    case "delete_custom_profile": {
+    case "delete_profile": {
+      rejectFailedSave();
       const profileId = args.profileId as string;
-      setState((draft) => {
-        draft.config.customProfiles = draft.config.customProfiles.filter(
-          (item) => item.id !== profileId,
+      setState((next) => {
+        const customIndex = next.config.customProfiles.findIndex(
+          (item) => item.id === profileId,
         );
-        draft.detected = draft.detected.filter((item) => item.profileId !== profileId);
+        if (customIndex >= 0) {
+          next.config.customProfiles.splice(customIndex, 1);
+          next.detected = next.detected.filter((item) => item.profileId !== profileId);
+        } else {
+          const universal = next.config.universalApps.find(
+            (item) => universalProfileId(item.key) === profileId,
+          );
+          if (universal) {
+            next.config.universalApps = next.config.universalApps.filter(
+              (item) => item.key !== universal.key,
+            );
+            next.running = next.running.map((item) =>
+              item.key === universal.key
+                ? { ...item, configured: false, enabled: false, profileId: null }
+                : item,
+            );
+            next.detected = next.detected.filter((item) => item.profileId !== profileId);
+          }
+        }
+        if (next.config.selection.pinnedProfileId === profileId) {
+          next.config.selection.pinnedProfileId = null;
+          next.selection.pinnedProfileId = null;
+          if (next.config.selection.mode === "pinned") {
+            next.config.selection.mode = "foreground";
+            next.selection.mode = "foreground";
+          }
+        }
       });
       return getMockState();
     }
@@ -1302,9 +1191,6 @@ export async function mockInvoke(
         runningObservations.find((item) => item.key === draft.key) ??
         mockCatalog().entries.find((item) => item.key === draft.key);
       const existing = state.config.universalApps.find((item) => item.key === draft.key);
-      if (isAutomaticPackageKey(draft.key) && (existing?.enabled ?? null) !== (draft.existingEnabled ?? null)) {
-        throw new Error("Application approval changed. Reload the rule before saving.");
-      }
       const observedExe = observation?.exeName ?? "app.exe";
       const observedPackage = observation?.packageFamily ?? null;
       const observedCompany =
@@ -1357,58 +1243,28 @@ export async function mockInvoke(
       });
       return getMockState();
     }
-    case "delete_universal_app": {
-      rejectFailedSave();
-      const key = args.key as string;
-      const profileId = universalProfileId(key);
-      setState((next) => {
-        next.config.universalApps = next.config.universalApps.filter(
-          (item) => item.key !== key,
-        );
-        next.running = next.running.map((item) =>
-          item.key === key
-            ? { ...item, configured: false, enabled: false, profileId: null }
-            : item,
-        );
-        next.detected = next.detected.filter((item) => item.profileId !== profileId);
-        if (!next.config.automation.enabled && next.config.selection.pinnedProfileId === profileId) {
-          next.config.selection.pinnedProfileId = null;
-          next.selection.pinnedProfileId = null;
-          if (next.config.selection.mode === "pinned") {
-            next.config.selection.mode = "foreground";
-            next.selection.mode = "foreground";
-          }
-        }
-      });
-      return getMockState();
-    }
-    case "complete_onboarding": {
-      setState((next) => {
-        next.config.experience.onboardingCompleted = true;
-      });
-      return getMockState();
-    }
     case "list_installed_apps":
       return mockCatalog();
     case "get_app_icon":
       return { key: args.key as string, dataUrl: null, width: 0, height: 0 };
     case "activate_live_publication":
       throw new Error("Live publication is not available in the sample backend.");
-    case "grant_live_consent": {
-      if (!state.config.discord.appId) {
-        throw new Error("Add a public Discord application ID before granting live consent.");
+    case "set_live_consent": {
+      if (typeof args.granted !== "boolean") {
+        throw new Error("Invalid live consent request.");
       }
-      state.environment.liveConsentGranted = true;
-      state.environment.liveConsentAppId = state.config.discord.appId;
-      state.environment.automaticConnectionIntent = mockIntent(state);
-      notify();
-      return getMockState();
-    }
-    case "revoke_live_consent": {
-      state.environment.liveConsentGranted = false;
-      state.environment.liveConsentAppId = null;
-      state.config.discord.mode = "mock";
-      state.connection.mode = "mock";
+      if (args.granted) {
+        if (!state.config.discord.appId) {
+          throw new Error("Add a public Discord application ID before granting live consent.");
+        }
+        state.environment.liveConsentGranted = true;
+        state.environment.liveConsentAppId = state.config.discord.appId;
+      } else {
+        state.environment.liveConsentGranted = false;
+        state.environment.liveConsentAppId = null;
+        state.config.discord.mode = "mock";
+        state.connection.mode = "mock";
+      }
       state.environment.automaticConnectionIntent = mockIntent(state);
       notify();
       return getMockState();
@@ -1433,20 +1289,6 @@ export async function mockInvoke(
         largeText: redact(args.largeText),
         smallText: redact(args.smallText),
       };
-    }
-    case "set_bridge_enabled": {
-      const profileId = args.profileId as string;
-      const enabled = args.enabled as boolean;
-      setState((draft) => {
-        const over = overrideFor(draft.config, profileId);
-        draft.config.profileOverrides[profileId] = { ...over, bridgeEnabled: enabled };
-        draft.detected = draft.detected.map((item) =>
-          item.profileId === profileId
-            ? { ...item, bridgeEnabled: enabled, bridgeStatus: enabled ? "notConfigured" : "disabled" }
-            : item,
-        );
-      });
-      return getMockState();
     }
     case "pause_broadcasting":
       return mockInvoke("set_selection_mode", { mode: "paused" });
@@ -1556,9 +1398,13 @@ export async function mockInvoke(
         checkedAt: Date.now(),
       };
     }
-    case "open_discord_portal":
-    case "open_bridge_folder":
-    case "open_log_folder":
+    case "open_target": {
+      const target = args.target;
+      if (target !== "portal" && target !== "bridge" && target !== "logs") {
+        throw new Error("Invalid open target.");
+      }
+      return undefined;
+    }
     case "quit_app":
       return undefined;
     default:

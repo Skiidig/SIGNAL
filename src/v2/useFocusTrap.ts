@@ -36,6 +36,15 @@ export function useFocusTrap(
       });
     };
 
+    // Ensure a newly opened modal receives focus even when a background view
+    // effect (for example the heading focus on navigation) ran afterward.
+    const initialActive = document.activeElement;
+    if (!(initialActive instanceof HTMLElement) || !container.contains(initialActive)) {
+      const items = getFocusable();
+      const target = items[0] ?? container;
+      target.focus({ preventScroll: true });
+    }
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && escapeRef.current) {
         event.preventDefault();

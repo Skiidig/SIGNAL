@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use crate::logging::now_ms;
 use crate::monitor::Monitor;
-use crate::presence_transport::{AppTransport, TransportTelemetry};
+use crate::presence_transport::AppTransport;
 use crate::state::{AppState, ConnectionInfo, EngineMsg, SelectionInfo, Timestamps};
 use signal_core::activity::PresenceSnapshot;
 use signal_core::arbitration::{Arbiter, ArbitrationInput, Candidate};
 use signal_core::bridge::{parse_bridge_report, BridgeError, BridgeMetadata, BridgeStatus};
-use signal_core::config::{ArtworkConfig, Config, LogLevel, TransportMode};
+use signal_core::config::{Config, LogLevel, TransportMode};
 use signal_core::discord::publisher::{ClearCause, Publisher, PublisherState, ShutdownClear};
 use signal_core::discovery::DiscoverySnapshot;
 use signal_core::model::{
@@ -177,9 +177,6 @@ struct EngineLoop {
     /// tick does not dispatch, so reconnect retries cannot churn (or race a
     /// half-frozen Discord IPC socket) during the suspend window.
     suspended: bool,
-    /// Smart AFK idle probe. Queried only when `idle_detection.enabled`
-    /// is true; when false it is never called at all.
-    idle_probe: Box<dyn crate::platform::windows::idle::SystemIdleSource>,
     /// Last credited recap instant (ms) and the app selected at that
     /// instant; see `accumulate_recap`.
     recap_last_at_ms: Option<i64>,
@@ -232,8 +229,7 @@ impl EngineLoop {
         registry: Registry,
         watched: Arc<std::sync::RwLock<BTreeSet<String>>>,
     ) -> Self {
-        let telemetry = Arc::new(Mutex::new(TransportTelemetry::default()));
-        let transport = AppTransport::new(config.discord.mode, telemetry.clone());
+        let transport = AppTransport::new(config.discord.mode);
         let publisher = Publisher::new(
             transport,
             std::process::id(),
@@ -258,7 +254,6 @@ impl EngineLoop {
             last_dynamic_name: DynamicNameStatus::Unknown,
             revocation_clear: false,
             suspended: false,
-            idle_probe: Box::new(crate::platform::windows::idle::WindowsSystemIdle),
             recap_last_at_ms: None,
             recap_last_app: None,
             own_exe_path: std::env::current_exe()
@@ -514,14 +509,6 @@ impl EngineLoop {
         {
             return;
         }
-        if self.config.automation.enabled
-            && self.publisher.has_approved_intent()
-            && self.discovery.snapshot.as_ref().is_some_and(|snapshot| {
-                !signal_core::automation::fresh_process_observation(snapshot, now)
-            })
-        {
-            self.rebuild_from_last_snapshot();
-        }
         // The publisher acquires its policy permit after any connection work
         // and immediately before dispatch. Holding a permit across `connect()`
         // is what allowed a revoked payload to be sent after the boundary.
@@ -553,18 +540,6 @@ impl EngineLoop {
     fn publish_clear_at(&mut self, cause: ClearCause, requested_at: i64, now: i64) {
         self.publisher
             .clear_at(cause, requested_at, now, self.revision);
-    }
-
-    /// Smart AFK gate for this tick. When the feature is disabled this
-    /// returns false *without touching the probe*, so default installs
-    /// observe zero behavior change.
-    fn smart_afk_active(&self) -> bool {
-        if !self.config.idle_detection.enabled {
-            return false;
-        }
-        self.config
-            .idle_detection
-            .is_active(self.idle_probe.idle_seconds())
     }
 
     /// Credits whole elapsed seconds to the app that was selected at the
@@ -612,10 +587,10 @@ impl EngineLoop {
     }
 
     fn apply_discovery(&mut self, snapshot: &DiscoverySnapshot, now: i64) {
-        let (groups, foreground_profile, amwin_running) = snapshot.group(&self.registry);
+        let by_pid = snapshot.process_index();
+        let (groups, foreground_profile, amwin_running) =
+            snapshot.group_with_index(&self.registry, &by_pid);
         let observed_at = snapshot.taken_at_ms.max(1);
-        let automatic =
-            self.config.automation.enabled && self.config.discord.mode == TransportMode::Mock;
         let expired = self.tracker.update(&groups, observed_at);
         for profile_id in expired {
             self.state.log(
@@ -655,11 +630,12 @@ impl EngineLoop {
         } else if self.state.is_live_armed() && self.state.competing_publisher_detected() {
             let _ = self.state.disarm_live_session_for_competing_publisher();
         }
-        let mut observed = signal_core::universal::running_apps(
+        let mut observed = signal_core::universal::running_apps_with_index(
             snapshot,
             &self.registry,
             own_pid,
             self.config.discovery.max_running_apps as usize,
+            &by_pid,
         );
         // Align configured running apps to the single authoritative SessionTracker
         // anchor so the running list, detected profiles, and published Discord
@@ -698,10 +674,6 @@ impl EngineLoop {
             let Some(profile) = self.registry.get(&group.profile_id) else {
                 continue;
             };
-            if automatic {
-                bridge_status.insert(profile.id.clone(), BridgeStatus::Disabled);
-                continue;
-            }
             let (status, metadata) = self.read_bridge(profile, now);
             bridge_status.insert(profile.id.clone(), status);
             if let Some(metadata) = metadata {
@@ -709,33 +681,17 @@ impl EngineLoop {
             }
         }
 
-        // Unified idle gate: the Settings UI writes the legacy `idle`
-        // section and Smart AFK `idle_detection` in sync from one toggle,
-        // so either section being enabled is the effective state. The OR
-        // also preserves files persisted before unification that carry
-        // only the legacy section. Toggling OFF in Settings clears both
-        // sections, which guarantees no idle clearing. Smart AFK probes
-        // system idle only when its section is enabled; past the
-        // threshold presence clears cleanly and the first snapshot after
-        // input returns clears the gate.
-        let idle = self.config.idle.enabled
-            && snapshot.idle_ms >= self.config.idle.timeout_secs.saturating_mul(1_000);
-        let smart_afk = self.smart_afk_active();
-        let idle = idle || smart_afk;
+        // Canonical idle gate: driven only by the measured snapshot idle
+        // duration. A missing/failed probe records zero idle ms and never
+        // pauses. Past the threshold presence clears cleanly and the first
+        // snapshot after input returns clears the gate.
+        let idle = self
+            .config
+            .idle_detection
+            .is_active_ms(snapshot.idle_ms);
         let paused = self.state.is_paused();
 
-        let mut candidates = publication_candidates(&groups, &self.tracker, &self.registry);
-        if automatic {
-            let eligible = signal_core::automation::eligible_group_ids(
-                &self.config,
-                snapshot,
-                &groups,
-                own_pid,
-                now,
-            );
-            candidates.retain(|candidate| eligible.contains(candidate.profile_id.as_str()));
-            self.revocation_clear |= self.publisher.approved_activity_lost_eligibility(&eligible);
-        }
+        let candidates = publication_candidates(&groups, &self.tracker, &self.registry);
 
         let decision = self.arbiter.evaluate(&ArbitrationInput {
             now_ms: observed_at,
@@ -769,18 +725,7 @@ impl EngineLoop {
             if let (Some(profile), Some(session)) =
                 (self.registry.get(profile_id), self.tracker.get(profile_id))
             {
-                let minimal_profile;
-                let neutral_artwork = ArtworkConfig::default();
-                let (profile, artwork, real_app_id) = if automatic {
-                    minimal_profile = automatic_presence_profile(profile);
-                    (&minimal_profile, &neutral_artwork, None)
-                } else {
-                    (
-                        profile,
-                        &self.config.discord.neutral_artwork,
-                        self.config.discord_app_id_for(profile_id),
-                    )
-                };
+                let real_app_id = self.config.discord_app_id_for(profile_id);
                 let metadata = bridge_metadata.get(profile_id);
                 let build = build_presence(BuildInput {
                     profile,
@@ -788,7 +733,7 @@ impl EngineLoop {
                     metadata,
                     privacy: &self.config.privacy,
                     discord_app_id: real_app_id.clone(),
-                    neutral_artwork: artwork,
+                    neutral_artwork: &self.config.discord.neutral_artwork,
                     allow_dynamic_name: self.publisher.dynamic_name_status()
                         != DynamicNameStatus::Unsupported,
                     source: decision.source,
@@ -808,10 +753,9 @@ impl EngineLoop {
                             // any connection work. Passing this revision makes
                             // a config change during a handshake abort the
                             // revoked payload instead of sending it once.
-                            self.publisher.set_profile_activity_at_revision(
+                            self.publisher.set_activity_at_revision(
                                 &app_id,
                                 Some(built.snapshot.activity.clone()),
-                                automatic.then_some(profile_id),
                                 now_ms().max(now),
                                 self.revision,
                             );
@@ -880,12 +824,6 @@ impl EngineLoop {
             },
             reason: if paused {
                 "Publishing is paused".to_string()
-            } else if automatic && decision.profile_id.is_none() && !idle && !amwin_running {
-                if self.config.selection.mode == SelectionMode::Pinned {
-                    "Pinned application is unavailable for approved-app preview".to_string()
-                } else {
-                    "No eligible approved application".to_string()
-                }
             } else {
                 decision.reason.clone()
             },
@@ -1115,46 +1053,24 @@ impl EngineLoop {
 fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
     previous.discord != next.discord
         || previous.selection != next.selection
-        || previous.idle != next.idle
         || previous.idle_detection != next.idle_detection
         || previous.privacy != next.privacy
         || previous.compatibility != next.compatibility
         || previous.profile_overrides != next.profile_overrides
         || previous.custom_profiles != next.custom_profiles
         || previous.universal_apps != next.universal_apps
-        || previous.automation != next.automation
 }
 
 fn needs_revocation_clear(previous: &Config, next: &Config) -> bool {
-    previous.automation.enabled != next.automation.enabled
-        || (next.automation.enabled
-            && next
-                .automation
-                .excluded_package_keys
-                .difference(&previous.automation.excluded_package_keys)
-                .next()
-                .is_some())
-        || previous
-            .universal_apps
-            .iter()
-            .filter(|app| app.enabled)
-            .any(|app| {
-                !next
-                    .universal_app(&app.key)
-                    .is_some_and(|rule| rule.enabled)
-            })
-}
-
-fn automatic_presence_profile(profile: &ResolvedProfile) -> ResolvedProfile {
-    let mut profile = profile.clone();
-    profile.activity_label = "In use".to_string();
-    profile.details_template = None;
-    profile.state_template = None;
-    profile.artwork = ArtworkConfig::default();
-    profile.icon_url = None;
-    profile.buttons.clear();
-    profile.suppress_auto_artwork = true;
-    profile
+    previous
+        .universal_apps
+        .iter()
+        .filter(|app| app.enabled)
+        .any(|app| {
+            !next
+                .universal_app(&app.key)
+                .is_some_and(|rule| rule.enabled)
+        })
 }
 
 fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -1231,37 +1147,6 @@ pub(crate) fn integration_label(profile: &ResolvedProfile) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn automatic_presence_omits_rule_templates_and_artwork() {
-        let mut config = Config::default();
-        let override_profile = config.override_entry("opencode");
-        override_profile.details = Some("Fixture private detail".into());
-        override_profile.state = Some("Fixture private state".into());
-        override_profile.artwork.large_image = Some("fixture_asset".into());
-        override_profile.artwork.large_text = Some("Fixture private tooltip".into());
-        let registry = Registry::build(&config);
-        let profile = automatic_presence_profile(registry.get("opencode").unwrap());
-        let start_ms = 1_800_000_000_000;
-        let built = build_presence(BuildInput {
-            profile: &profile,
-            session_start_ms: start_ms,
-            metadata: None,
-            privacy: &config.privacy,
-            discord_app_id: None,
-            neutral_artwork: &ArtworkConfig::default(),
-            allow_dynamic_name: true,
-            source: SelectionSource::Foreground,
-            now_ms: start_ms + 2_000,
-        })
-        .unwrap();
-        assert_eq!(built.available_capability, CapabilityLevel::L1);
-        assert_eq!(built.snapshot.activity.details.as_deref(), Some("In use"));
-        assert!(built.snapshot.activity.state.is_none());
-        assert!(built.snapshot.activity.assets.is_none());
-        assert_eq!(built.snapshot.session_start_ms, start_ms);
-        assert!(built.snapshot.discord_app_id.is_none());
-    }
     use std::time::{Duration, Instant};
 
     #[test]

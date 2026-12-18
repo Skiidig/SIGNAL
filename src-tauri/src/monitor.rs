@@ -89,7 +89,6 @@ impl Monitor {
                             processes: processes.clone(),
                             foreground_pid: foreground,
                             idle_ms: crate::platform::foreground::idle_ms(),
-                            resumed_from_sleep: false,
                         };
                         sequence += 1;
                         if tx

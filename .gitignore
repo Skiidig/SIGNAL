@@ -6,7 +6,6 @@ dist/
 target/
 src-tauri/target/
 src-tauri/gen/
-src-tauri/release-notices/
 
 # Local runtime data (never commit user config, logs, or bridge files)
 *.local.json
@@ -51,6 +50,7 @@ design/discord-assets/upload-package-transparent/app_*.png
 design/discord-assets/local-dashboard/
 
 # Local non-repository artifacts (keep out of Git staging)
+.tmp/
 *.lnk
 /Archive/
 /Builds/

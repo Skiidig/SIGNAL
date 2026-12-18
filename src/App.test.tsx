@@ -5,12 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { PresenceCard } from "./components/PresenceCard";
-import { ConnectionPill } from "./components/ui";
+import { DiscordPreviewCard } from "./v2/DiscordPreviewCard";
 import type { DashboardState } from "./lib/types";
 import * as browserMock from "./dev/mock";
 import {
-  addApprovedAppFixture,
   failNextClear,
   failNextConfigSaveOnce,
   failNextPreviewSanitizeOnce,
@@ -107,7 +105,7 @@ async function openConfiguredOpenCode(user: ReturnType<typeof userEvent.setup>) 
   await user.type(screen.getByLabelText("Search applications"), "opencode");
   const row = screen.getAllByText("OpenCode").map((node) => node.closest("li")).find(Boolean) as HTMLElement;
   await user.click(row.querySelector(".app-row-trigger") as HTMLElement);
-  await screen.findByRole("switch", { name: "Eligible for sharing" });
+  await screen.findByRole("switch", { name: "Show on Discord" });
 }
 
 describe("SIGNAL production UI contract", () => {
@@ -127,16 +125,16 @@ describe("SIGNAL production UI contract", () => {
     expect(screen.getByText("Browser simulation")).toBeInTheDocument();
     const preview = screen.getAllByLabelText("Discord Rich Presence preview")[0];
     expect(within(preview).getAllByText("OpenCode").length).toBeGreaterThan(0);
-    expect(within(preview).getByText("Offline mock")).toBeInTheDocument();
+    expect(screen.getAllByText("Preview session").length).toBeGreaterThan(0);
     const main = document.querySelector(".workspace") as HTMLElement;
     expect(within(main).queryByText(/AMWin/i)).not.toBeInTheDocument();
   });
 
-  it("labels Selection details with the active transport and clamps unarmed live config saves", async () => {
+  it("shows truthful transport status in the unified Now showing block and clamps unarmed live config saves", async () => {
     await renderApp();
-    let details = screen.getByRole("button", { name: /Selection details/ });
-    expect(within(details).getByText("Preview session")).toBeInTheDocument();
-    expect(within(details).queryByText("Offline mock")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Now showing on Discord" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Selection details/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText("Preview session").length).toBeGreaterThan(0);
 
     // Unarmed mock build clamps a config save carrying discord.mode="live" back to mock.
     const config = getMockState().config;
@@ -145,21 +143,17 @@ describe("SIGNAL production UI contract", () => {
     });
     expect(getMockState().config.discord.mode).toBe("mock");
     expect(getMockState().connection.mode).toBe("mock");
-    expect(within(screen.getByRole("button", { name: /Selection details/ })).getByText("Preview session")).toBeInTheDocument();
+    expect(screen.getAllByText("Preview session").length).toBeGreaterThan(0);
 
-    // A live-ready fixture updates Selection details while preserving browser simulation provenance.
+    // A live-ready fixture updates the unified status while preserving browser simulation provenance.
     act(() => {
       setMockSnapshot(liveReadyFixture({ delivered: true }));
     });
-    await waitFor(() => {
-      details = screen.getByRole("button", { name: /Selection details/ });
-      expect(within(details).getByText("Live session")).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Live · Delivered")).toBeInTheDocument();
     expect(screen.getByText("Browser simulation")).toBeInTheDocument();
     expect(
       screen.getByText(/Browser UI simulation — the sample backend is test-only/),
     ).toBeInTheDocument();
-    expect(within(details).queryByText("Offline mock")).not.toBeInTheDocument();
   });
 
   it("preserves simulation banner/pill and never claims Connected or Delivered on live-capable inactive or backoff fixtures", async () => {
@@ -183,11 +177,12 @@ describe("SIGNAL production UI contract", () => {
       screen.getByText(/Browser UI simulation — the sample backend is test-only/),
     ).toBeInTheDocument();
     const preview = screen.getAllByLabelText("Discord Rich Presence preview")[0];
-    expect(within(preview).getByText("Offline mock")).toBeInTheDocument();
     expect(within(preview).queryByText(/Connected|Delivered/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Preview session").length).toBeGreaterThan(0);
 
     await openView(user, "Diagnostics");
-    expect(screen.getAllByText("Live capable · inactive").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Live · Off").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: /Technical details/ }));
     expect(screen.getByText("Detected (pipe unopened)")).toBeInTheDocument();
     expect(screen.queryByText(/^Connected$/)).not.toBeInTheDocument();
 
@@ -222,11 +217,10 @@ describe("SIGNAL production UI contract", () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText("Live · Waiting to retry").length).toBeGreaterThan(0);
     const backoffPreview = screen.getAllByLabelText("Discord Rich Presence preview")[0];
-    expect(within(backoffPreview).getByText("Retrying")).toBeInTheDocument();
     expect(within(backoffPreview).queryByText(/Connected|Delivered/i)).not.toBeInTheDocument();
 
     await openView(user, "Diagnostics");
-    expect(screen.getByText("Live · Waiting to retry")).toBeInTheDocument();
+    expect(screen.getAllByText("Live · Waiting to retry").length).toBeGreaterThan(0);
     expect(screen.getByText(/Attempt 2/)).toBeInTheDocument();
   });
 
@@ -316,10 +310,10 @@ describe("SIGNAL production UI contract", () => {
     await waitFor(() => expect(getMockState().presence?.activity.name).toBe("OpenCode"));
   });
 
-  it("filters configured applications and toggles sharing in the inspector", async () => {
+  it("filters configured applications and toggles Show on Discord in the inspector", async () => {
     const user = await renderApp();
     await openConfiguredOpenCode(user);
-    const toggle = screen.getByRole("switch", { name: "Eligible for sharing" });
+    const toggle = screen.getByRole("switch", { name: "Show on Discord" });
     expect(toggle).toHaveAttribute("aria-checked", "true");
     await user.click(toggle);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
@@ -347,7 +341,6 @@ describe("SIGNAL production UI contract", () => {
     expect(toggle).toHaveAttribute("aria-checked", "false");
     await user.click(toggle);
     await waitFor(() => expect(getMockState().config.idleDetection.enabled).toBe(true));
-    expect(getMockState().config.idle.enabled).toBe(true);
     expect(screen.queryByText(/AMWin/i)).not.toBeInTheDocument();
   });
 
@@ -387,9 +380,9 @@ describe("SIGNAL production UI contract", () => {
     const user = await renderApp();
     await openView(user, "Applications");
     const row = screen.getByText("Zen Browser").closest("li") as HTMLElement;
-    await user.click(within(row).getByRole("button", { name: "Configure" }));
+    await user.click(within(row).getByRole("button", { name: "Customize" }));
 
-    const toggle = await screen.findByRole("switch", { name: "Eligible for sharing" });
+    const toggle = await screen.findByRole("switch", { name: "Show on Discord" });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(screen.getByLabelText("Display name")).toHaveValue("Zen Browser");
     const preview = screen.getAllByLabelText("Discord Rich Presence preview")[0];
@@ -426,6 +419,7 @@ describe("SIGNAL production UI contract", () => {
   });
 
   it("reorders configured priorities with move buttons and bound states", async () => {
+    await mockInvoke("set_selection_mode", { mode: "priority" });
     const user = await renderApp();
     await openView(user, "Applications");
     await user.click(screen.getByRole("radio", { name: "Configured" }));
@@ -499,8 +493,9 @@ describe("SIGNAL production UI contract", () => {
     fireEvent.keyDown(window, { key: "4", altKey: true });
     await screen.findByRole("heading", { level: 1, name: "Diagnostics" });
     expect(await screen.findByRole("log", { name: "Redacted application logs" })).toBeInTheDocument();
-    expect(screen.getAllByText("Publication transport").length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Preview \/ mock build/).length).toBeGreaterThan(0);
+    expect(screen.getByText("Copy report")).toBeInTheDocument();
+    await screen.getByRole("button", { name: /Technical details/ }).click();
+    expect(screen.getByText(/Preview \/ mock build/)).toBeInTheDocument();
   });
 
   it("reports clear as pending until the mock transport acknowledges it", async () => {
@@ -773,7 +768,7 @@ describe("SIGNAL production UI contract", () => {
     await user.keyboard("{Escape}");
 
     await openView(user, "Diagnostics");
-    await user.click(screen.getByRole("button", { name: /Application adapters/ }));
+    await user.click(screen.getByRole("button", { name: /Technical details/ }));
     const openCodeAdapter = screen
       .getAllByText("OpenCode")
       .map((n) => n.closest(".adapter-row"))
@@ -785,7 +780,7 @@ describe("SIGNAL production UI contract", () => {
     const user = await renderApp();
     await openView(user, "Settings");
     await user.click(screen.getByRole("tab", { name: "Discord" }));
-    await user.click(screen.getByText("Connection credentials & fallback artwork"));
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
     failNextConfigSaveOnce();
     await user.type(screen.getByLabelText("Public Application ID"), "123456789012345678");
     await user.click(screen.getByRole("button", { name: "Save App ID" }));
@@ -793,74 +788,40 @@ describe("SIGNAL production UI contract", () => {
     expect(screen.queryByText("Public application ID saved locally")).not.toBeInTheDocument();
   });
 
-  it("keeps approved-app preview off when a keyboard-initiated settings save fails", async () => {
+  it("keeps a keyboard-toggled general setting unchanged when saving fails", async () => {
     const user = await renderApp();
     await openView(user, "Settings");
-    const automatic = screen.getByRole("switch", { name: "Automatic (approved apps)" });
-    expect(automatic).toHaveAccessibleDescription(/offline preview/i);
+    const idle = screen.getByRole("switch", { name: "Pause presence when idle" });
+    idle.focus();
     failNextConfigSaveOnce();
-    automatic.focus();
     await user.keyboard(" ");
     expect(await screen.findByText("Save failed")).toBeInTheDocument();
-    expect(automatic).toHaveFocus();
-    expect(automatic).toHaveAttribute("aria-checked", "false");
-    expect(getMockState().config.automation.enabled).toBe(false);
+    expect(idle).toHaveFocus();
+    expect(idle).toHaveAttribute("aria-checked", "false");
+    expect(getMockState().config.idleDetection.enabled).toBe(false);
     expect(getMockState().presence?.profileId).toBe("opencode");
   });
 
-  it("saves background preview intent by keyboard without claiming startup or tray capability", async () => {
+  it("navigates Settings tabs by keyboard and can quit from General", async () => {
     const user = await renderApp();
     await openView(user, "Settings");
     const general = screen.getByRole("tab", { name: "General" });
     general.focus();
     await user.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Privacy" })).toHaveFocus();
     await user.keyboard("{Home}");
     expect(general).toHaveFocus();
     const panel = screen.getByRole("tabpanel", { name: "General" });
     expect(general.getAttribute("aria-controls")).toBe(panel.id);
-    const background = within(panel).getByRole("button", { name: /Background preferences/ });
-    background.focus();
-    await user.keyboard("{Enter}");
-    expect(screen.getByText(/They never change Windows startup or the system tray\. The system tray could not be registered/)).toBeVisible();
-    expect(screen.getByRole("group", { name: "Preview preferences" })).toHaveAccessibleDescription(/Closing the window quits SIGNAL/);
-    const startup = screen.getByRole("switch", { name: "Prefer launch with Windows" });
-    expect(startup).toHaveAccessibleDescription(/preview preferences only/);
-    expect(startup).not.toBeChecked();
-    startup.focus();
-    failNextConfigSaveOnce();
-    await user.keyboard(" ");
-    expect(await screen.findByText("Save failed")).toBeInTheDocument();
-    expect(startup).toHaveFocus();
-    expect(startup).not.toBeChecked();
-    const before = getMockState();
-    await user.keyboard(" ");
-    await waitFor(() => expect(startup).toBeChecked());
-    const saved = getMockState();
-    expect(saved.config.backgroundPreview.startup).toBe(true);
-    expect(saved.config.startup.enabled).toBe(false);
-    expect(saved.environment.startupChangeAllowed).toBe(false);
-    expect(saved.environment.trayAvailable).toBe(false);
-    expect(saved.connection).toEqual(before.connection);
-    expect(saved.presence).toEqual(before.presence);
-    await user.keyboard(" ");
-    await waitFor(() => expect(startup).not.toBeChecked());
-    for (const [preference, name] of [
-      ["background", "Prefer background operation"],
-      ["tray", "Prefer a system tray icon"],
-    ] as const) {
-      const control = screen.getByRole("switch", { name });
-      expect(control).toHaveAccessibleDescription(/preview preferences only/);
-      expect(control).not.toBeChecked();
-      control.focus();
-      await user.keyboard(" ");
-      await waitFor(() => expect(control).toBeChecked());
-      expect(getMockState().config.backgroundPreview[preference]).toBe(true);
-    }
-    expect(screen.getByText("Automatic connection is unavailable in this preview.")).toBeVisible();
-    expect(getMockState().environment.automaticConnectionIntent).toBe("unavailable");
-    expect(getMockState().connection).toEqual(before.connection);
+    expect(screen.queryByText(/AMWin/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Discord" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Privacy" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Sharing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Advanced" })).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("tab", { name: "Privacy" }));
+    expect(screen.queryByText(/AMWin/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "General" }));
     const quit = screen.getByRole("button", { name: "Quit SIGNAL" });
     quit.focus();
     await user.keyboard("{Enter}");
@@ -871,15 +832,13 @@ describe("SIGNAL production UI contract", () => {
     const user = await renderApp();
     await openView(user, "Settings");
     // Unavailable path (default fixture): switches disabled, fallback copy.
-    await user.click(screen.getByRole("button", { name: /^System tray/ }));
     const closeToTray = screen.getByRole("switch", { name: "Close window to tray" });
     const startMinimised = screen.getByRole("switch", { name: "Start minimised in tray" });
     expect(closeToTray).toBeDisabled();
     expect(startMinimised).toBeDisabled();
     expect(screen.getByText(/dashboard remains visible and closing the window quits/)).toBeVisible();
 
-    // Available path: same switches enable and persist config.tray, while
-    // the preview-only backgroundPreview.tray stays separate.
+    // Available path: same switches enable and persist config.tray.
     setMockSnapshot(
       buildFxSnapshot((draft) => {
         draft.environment.trayAvailable = true;
@@ -892,10 +851,9 @@ describe("SIGNAL production UI contract", () => {
     await waitFor(() => expect(getMockState().config.tray.closeToTray).toBe(false));
     await user.click(startMinimised);
     await waitFor(() => expect(getMockState().config.tray.startMinimized).toBe(true));
-    expect(getMockState().config.backgroundPreview.tray).toBe(false);
   });
 
-  it("grants and revokes durable automatic-connection consent from Settings", async () => {
+  it("toggles Auto-connect on launch in Settings and reflects it in Diagnostics", async () => {
     setMockSnapshot(
       buildFxSnapshot((draft) => {
         draft.config.experience.onboardingCompleted = true;
@@ -906,31 +864,33 @@ describe("SIGNAL production UI contract", () => {
     const user = await renderApp();
     await openView(user, "Settings");
     await user.click(screen.getByRole("tab", { name: "Discord" }));
-    expect(screen.getByText(/No durable automatic-connection consent saved/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Revoke automatic-connection consent" })).toBeDisabled();
-    const grant = screen.getByRole("button", { name: "Grant automatic-connection consent" });
-    expect(grant).not.toBeDisabled();
-    await user.click(grant);
+    const autoConnect = screen.getByRole("switch", { name: "Auto-connect on launch" });
+    expect(autoConnect).not.toBeDisabled();
+    expect(autoConnect).toHaveAttribute("aria-checked", "false");
+    await user.click(autoConnect);
     await waitFor(() => expect(getMockState().environment.liveConsentGranted).toBe(true));
     expect(getMockState().environment.liveConsentAppId).toBe("123456789012345678");
-    expect(screen.getByText(/Durable consent granted for the configured application/)).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Auto-connect on launch" }),
+      ).toHaveAttribute("aria-checked", "true"),
+    );
 
     await openView(user, "Diagnostics");
+    await user.click(screen.getByRole("button", { name: /Technical details/ }));
     expect(screen.getByText("Granted")).toBeVisible();
     expect(screen.getByText("Not held")).toBeVisible();
 
     await openView(user, "Settings");
     await user.click(screen.getByRole("tab", { name: "Discord" }));
-    await user.click(screen.getByRole("button", { name: "Revoke automatic-connection consent" }));
+    await user.click(screen.getByRole("switch", { name: "Auto-connect on launch" }));
     await waitFor(() => expect(getMockState().environment.liveConsentGranted).toBe(false));
     expect(getMockState().environment.liveConsentAppId).toBeNull();
     expect(getMockState().config.discord.mode).toBe("mock");
   });
 
-  it("rejects browser startup registration and stale bulk preview changes at the command boundary", async () => {
+  it("rejects browser startup registration and bulk startup changes at the command boundary", async () => {
     const stale = getMockState().config;
-    await mockInvoke("update_config", { config: { ...stale, backgroundPreview: undefined } });
-    expect(getMockState().config.backgroundPreview).toEqual(stale.backgroundPreview);
     const startupError = "Startup registration requires a reusable LocalAppData profile.";
     const bulkStartupError =
       "Startup registration can only be changed with the Start SIGNAL with Windows toggle.";
@@ -939,10 +899,7 @@ describe("SIGNAL production UI contract", () => {
     const actual = structuredClone(stale);
     actual.startup.enabled = true;
     await expect(mockInvoke("update_config", { config: actual })).rejects.toThrow(bulkStartupError);
-    await expect(mockInvoke("set_background_preview", { preference: "live", enabled: true })).rejects.toThrow();
-    await mockInvoke("set_background_preview", { preference: "tray", enabled: true });
-    await expect(mockInvoke("update_config", { config: stale })).rejects.toThrow("Background preview preferences changed");
-    expect(getMockState().config.backgroundPreview.tray).toBe(true);
+    await mockInvoke("update_config", { config: stale });
     expect(getMockState().environment.startupRegistered).toBe(false);
 
     // Even a startup-capable fixture rejects bulk update_config startup writes.
@@ -957,7 +914,7 @@ describe("SIGNAL production UI contract", () => {
     await expect(mockInvoke("update_config", { config: capableBulk })).rejects.toThrow(bulkStartupError);
   });
 
-  it("binds real Windows startup only when allowed and keeps background preview isolated", async () => {
+  it("binds real Windows startup only when allowed", async () => {
     const user = await renderApp();
     await openView(user, "Settings");
     const osStartup = screen.getByRole("switch", { name: "Start SIGNAL with Windows" });
@@ -973,16 +930,6 @@ describe("SIGNAL production UI contract", () => {
     expect(getMockState().config.startup.enabled).toBe(false);
     expect(getMockState().environment.startupRegistered).toBe(false);
 
-    // The preview-only "Prefer launch with Windows" preference is separate.
-    await user.click(screen.getByRole("button", { name: /Background preferences/ }));
-    const previewStartup = screen.getByRole("switch", { name: "Prefer launch with Windows" });
-    expect(previewStartup).toHaveAccessibleDescription(/preview preferences only/);
-    await user.click(previewStartup);
-    await waitFor(() => expect(getMockState().config.backgroundPreview.startup).toBe(true));
-    expect(getMockState().config.startup.enabled).toBe(false);
-    expect(getMockState().environment.startupRegistered).toBe(false);
-    expect(osStartup).toBeDisabled();
-
     // A reusable live fixture permits the real HKCU Run toggle.
     act(() => {
       setMockSnapshot(
@@ -996,7 +943,7 @@ describe("SIGNAL production UI contract", () => {
     });
     await waitFor(() => expect(osStartup).not.toBeDisabled());
     expect(osStartup).toHaveAttribute("aria-checked", "false");
-    expect(osStartup).toHaveAccessibleDescription(/isolated HKCU Run entry SIGNAL V2\.1 Preview/);
+    expect(osStartup).toHaveAccessibleDescription(/isolated HKCU Run entry for this profile/);
 
     failNextConfigSaveOnce();
     osStartup.focus();
@@ -1005,17 +952,9 @@ describe("SIGNAL production UI contract", () => {
     expect(osStartup).toHaveAttribute("aria-checked", "false");
     expect(getMockState().config.startup.enabled).toBe(false);
     expect(getMockState().environment.startupRegistered).toBe(false);
-    expect(getMockState().config.backgroundPreview.startup).toBe(true);
 
     await user.keyboard(" ");
     await waitFor(() => expect(osStartup).toHaveAttribute("aria-checked", "true"));
-    expect(getMockState().config.startup.enabled).toBe(true);
-    expect(getMockState().environment.startupRegistered).toBe(true);
-    expect(getMockState().config.backgroundPreview.startup).toBe(true);
-
-    // Toggling the preview preference never touches OS startup state.
-    await user.click(previewStartup);
-    await waitFor(() => expect(getMockState().config.backgroundPreview.startup).toBe(false));
     expect(getMockState().config.startup.enabled).toBe(true);
     expect(getMockState().environment.startupRegistered).toBe(true);
 
@@ -1025,120 +964,36 @@ describe("SIGNAL production UI contract", () => {
     expect(getMockState().environment.startupRegistered).toBe(false);
   });
 
-  it("limits automatic preview to the approved package and keeps its anchor when Running is hidden", async () => {
-    const fixture = await addApprovedAppFixture();
+  it("keeps the selected session anchor when Running is hidden", async () => {
+    const initial = getMockState();
+    const anchor = initial.presence?.sessionStartMs;
+    expect(initial.presence?.profileId).toBe("opencode");
+    expect(typeof anchor).toBe("number");
     const user = await renderApp();
     await openView(user, "Settings");
-    await user.click(screen.getByRole("switch", { name: "Automatic (approved apps)" }));
-    await waitFor(() => expect(getMockState().presence?.profileId).toBe(fixture.profileId));
     await user.click(screen.getByRole("tab", { name: "Privacy" }));
     const running = screen.getByRole("switch", { name: "Show running applications" });
+    expect(running).toHaveAttribute("aria-checked", "true");
     await user.click(running);
     await waitFor(() => expect(running).toHaveAttribute("aria-checked", "false"));
     expect(getMockState().running).toEqual([]);
-    expect(getMockState().presence?.sessionStartMs).toBe(fixture.sessionStartMs);
-    expect(getMockState().presence?.activity.details).toBe("In use");
-    expect(getMockState().presence?.activity.state).toBeUndefined();
+    expect(getMockState().presence?.profileId).toBe("opencode");
+    expect(getMockState().presence?.sessionStartMs).toBe(anchor);
     expect(getMockState().connection.mode).toBe("mock");
     await openView(user, "Overview");
     expect(screen.getByText("Running list hidden")).toBeInTheDocument();
-    expect(screen.getByText("Automatic (approved apps)")).toBeInTheDocument();
-  });
-
-  it("saved exclusion vetoes a pinned package without selecting a fallback", async () => {
-    const fixture = await addApprovedAppFixture();
-    await addApprovedAppFixture("viewer");
-    await mockInvoke("set_approved_app_automation", { enabled: true });
-    await mockInvoke("pin_profile", { profileId: fixture.profileId });
-    const user = await renderApp();
-    await waitFor(() => expect(getMockState().presence?.profileId).toBe(fixture.profileId));
-    expect(screen.getByRole("button", { name: "Pin OpenCode" })).toBeDisabled();
-    await openView(user, "Applications");
-    await user.click(screen.getByRole("radio", { name: "Configured" }));
-    const entry = screen.getAllByText(fixture.displayName)
-      .map((element) => element.closest("li"))
-      .find((element): element is HTMLLIElement => element instanceof HTMLLIElement)!;
-    await user.click(within(entry).getAllByRole("button", { name: "Edit" }).at(-1)!);
-    const exclusion = screen.getByRole("switch", { name: "Exclude from approved-app preview" });
-    failNextConfigSaveOnce();
-    exclusion.focus();
-    await user.keyboard(" ");
-    expect(await screen.findByText("Save failed")).toBeInTheDocument();
-    expect(exclusion).toHaveFocus();
-    expect(exclusion).toHaveAttribute("aria-checked", "false");
-    expect(getMockState().presence?.profileId).toBe(fixture.profileId);
-    await user.keyboard(" ");
-    await waitFor(() => expect(exclusion).toHaveAttribute("aria-checked", "true"));
-    expect(getMockState().selection.pinnedProfileId).toBe(fixture.profileId);
-    expect(getMockState().selection.mode).toBe("pinned");
-    expect(getMockState().presence).toBeNull();
-    await expect(mockInvoke("pin_profile", { profileId: fixture.profileId })).rejects.toThrow(/unavailable/);
-    await openView(user, "Settings");
-    const pin = screen.getByRole("combobox", { name: "Pinned application" });
-    expect(pin).toHaveValue(fixture.profileId);
-    expect(screen.getByRole("option", { name: "Fixture editor (unavailable)" })).toBeInTheDocument();
-    await user.selectOptions(pin, "");
-    await waitFor(() => expect(getMockState().selection.pinnedProfileId).toBeNull());
-  });
-
-  it("keeps an ineligible pin visible and removable after disable and deletion", async () => {
-    const fixture = await addApprovedAppFixture();
-    await mockInvoke("set_approved_app_automation", { enabled: true });
-    await mockInvoke("pin_profile", { profileId: fixture.profileId });
-    const user = await renderApp();
-    await act(async () => {
-      await mockInvoke("set_profile_enabled", { profileId: fixture.profileId, enabled: false });
-    });
-    expect(screen.getAllByRole("button", { name: /Unpin/ }).every((control) => !control.hasAttribute("disabled"))).toBe(true);
-    await openView(user, "Settings");
-    const pin = screen.getByRole("combobox", { name: "Pinned application" });
-    expect(pin).toHaveValue(fixture.profileId);
-    expect(screen.getByRole("option", { name: "Fixture editor (unavailable)" })).toBeInTheDocument();
-    await act(async () => {
-      await mockInvoke("delete_universal_app", { key: fixture.key });
-    });
-    expect(pin).toHaveValue(fixture.profileId);
-    expect(screen.getByRole("option", { name: "Pinned application (unavailable)" })).toBeInTheDocument();
-    expect(getMockState().presence).toBeNull();
-    await user.selectOptions(pin, "");
-    await waitFor(() => expect(getMockState().selection.pinnedProfileId).toBeNull());
-  });
-
-  it("holds an eligible replacement behind a failed revocation Clear until simulated acknowledgement", async () => {
-    const first = await addApprovedAppFixture();
-    const second = await addApprovedAppFixture("viewer");
-    await mockInvoke("set_approved_app_automation", { enabled: true });
-    await waitFor(() => expect(getMockState().presence?.profileId).toBe(first.profileId));
-    const oldAck = getMockState().connection.clearAckAt;
-    const updates: DashboardState[] = [];
-    const unsubscribe = browserMock.subscribeMock((state) => updates.push(state));
-    try {
-      failNextClear();
-      await mockInvoke("set_automatic_exclusion", { key: first.key, excluded: true });
-      expect(getMockState().connection).toMatchObject({
-        clearPending: true, clearUnconfirmed: true, clearAckAt: oldAck,
-      });
-      expect(getMockState().presence).toBeNull();
-      await mockInvoke("reconnect_discord", {});
-      await waitFor(() => expect(getMockState().presence?.profileId).toBe(second.profileId));
-      expect(updates[1].connection.clearUnconfirmed).toBe(true);
-      expect(updates.every((update) => update.presence?.profileId !== second.profileId
-        || (!update.connection.clearPending && update.connection.clearAckAt !== oldAck))).toBe(true);
-    } finally {
-      unsubscribe();
-    }
   });
 
   it("honors reduced motion through Settings and the real imported tokens.css rules", async () => {
     // Vitest disables CSS transforms for this suite; read the actual stylesheets.
-    const globalCss = readFileSync(new NodeURL("./styles/global.css", import.meta.url), "utf8");
+    const mainSource = readFileSync(new NodeURL("./main.tsx", import.meta.url), "utf8");
     const tokensCss = readFileSync(new NodeURL("./styles/tokens.css", import.meta.url), "utf8");
     const reducedDuration = /^(?:0\.01ms|0\.00001s)$/;
-    expect(globalCss).toContain("./tokens.css");
-    expect(globalCss).toContain("./layout.css");
-    expect(globalCss).toContain("./components.css");
-    expect(globalCss).toContain("./precision-fixes.css");
-    expect(globalCss).not.toContain("./v2.css");
+    expect(mainSource).toContain("./styles/tokens.css");
+    expect(mainSource).toContain("./styles/layout.css");
+    expect(mainSource).toContain("./styles/components.css");
+    expect(mainSource).not.toContain("./styles/global.css");
+    expect(mainSource).not.toContain("precision-fixes.css");
     expect(tokensCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 
     const styleEl = document.createElement("style");
@@ -1178,7 +1033,7 @@ describe("SIGNAL production UI contract", () => {
       await user.click(screen.getByRole("radio", { name: "Configured" }));
       await user.type(screen.getByLabelText("Search applications"), "opencode");
       const row = screen.getAllByText("OpenCode").map((n) => n.closest("li")).find(Boolean) as HTMLElement;
-      const editBtn = within(row).getByRole("button", { name: "Edit" });
+      const editBtn = within(row).getByRole("button", { name: "Customize" });
       await user.click(editBtn);
 
       const drawer = await screen.findByRole("dialog", { name: "Application inspector" });
@@ -1259,22 +1114,22 @@ describe("SIGNAL production UI contract", () => {
     expect(generalTab).toHaveAttribute("aria-selected", "true");
     expect(document.activeElement).toBe(generalTab);
 
-    const densityGroup = screen.getByRole("radiogroup", { name: "Interface density" });
-    const compactRadio = within(densityGroup).getByRole("radio", { name: "Compact" });
-    compactRadio.focus();
+    const motionGroup = screen.getByRole("radiogroup", { name: "Motion preference" });
+    const followRadio = within(motionGroup).getByRole("radio", { name: "Follow Windows" });
+    followRadio.focus();
     await user.keyboard("{ArrowRight}");
-    const comfortableRadio = within(densityGroup).getByRole("radio", { name: "Comfortable" });
-    await waitFor(() => expect(comfortableRadio).toHaveAttribute("aria-checked", "true"));
-    expect(document.activeElement).toBe(comfortableRadio);
+    const reducedRadio = within(motionGroup).getByRole("radio", { name: "Reduced" });
+    await waitFor(() => expect(reducedRadio).toHaveAttribute("aria-checked", "true"));
+    expect(document.activeElement).toBe(reducedRadio);
   });
 
   it("keeps unsaved Smart Defaults draft local and never mutates profileOverrides when toggled", async () => {
     const user = await renderApp();
     await openView(user, "Applications");
     const row = screen.getByText("Zen Browser").closest("li") as HTMLElement;
-    await user.click(within(row).getByRole("button", { name: "Configure" }));
+    await user.click(within(row).getByRole("button", { name: "Customize" }));
 
-    const toggle = await screen.findByRole("switch", { name: "Eligible for sharing" });
+    const toggle = await screen.findByRole("switch", { name: "Show on Discord" });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(getMockState().config.universalApps).toHaveLength(0);
 
@@ -1305,8 +1160,8 @@ describe("SIGNAL production UI contract", () => {
     await openView(user, "Applications");
     await user.click(screen.getByRole("radio", { name: "Installed" }));
     const row = (await screen.findByText("OBS Studio")).closest("li") as HTMLElement;
-    await user.click(within(row).getByRole("button", { name: "Configure" }));
-    const toggle = await screen.findByRole("switch", { name: "Eligible for sharing" });
+    await user.click(within(row).getByRole("button", { name: "Customize" }));
+    const toggle = await screen.findByRole("switch", { name: "Show on Discord" });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     await user.click(screen.getByRole("button", { name: "Add application" }));
     await waitFor(() => expect(getMockState().config.universalApps).toHaveLength(1));
@@ -1319,8 +1174,10 @@ describe("SIGNAL production UI contract", () => {
     const intro = await screen.findByRole("dialog", {
       name: /Your activity. Your presence./,
     });
-    expect(within(intro).getByText(/This build uses a mock transport/)).toBeInTheDocument();
-    await user.click(within(intro).getByRole("button", { name: "Continue" }));
+    expect(within(intro).getByText(/presence is previewed locally/i)).toBeInTheDocument();
+    const continueButton = within(intro).getByRole("button", { name: "Continue" });
+    expect(continueButton).toHaveFocus();
+    await user.click(continueButton);
     await waitFor(() =>
       expect(
         screen.queryByRole("dialog", { name: /Your activity. Your presence./ }),
@@ -1346,7 +1203,7 @@ describe("SIGNAL production UI contract", () => {
     const user = await renderApp();
     await openView(user, "Settings");
     await user.click(screen.getByRole("tab", { name: "Discord" }));
-    await user.click(screen.getByText("Connection credentials & fallback artwork"));
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
     fireEvent.change(screen.getByLabelText("Fallback large image key"), { target: { value: "signal_neutral" } });
     await waitFor(() =>
       expect(getMockState().config.discord.neutralArtwork.largeImage).toBe("signal_neutral"),
@@ -1369,29 +1226,44 @@ describe("SIGNAL production UI contract", () => {
 
   it("renders simulated, disconnected, connected, paused and error connection states", () => {
     const base = getMockState();
-    const { rerender } = render(
-      <>
-        <ConnectionPill connection={base.connection} />
-        <PresenceCard presence={base.presence} connection={base.connection} />
-      </>,
+    const liveConnection = (
+      state: DashboardState["connection"]["state"],
+    ): DashboardState["connection"] => ({
+      ...base.connection,
+      mode: "live",
+      state,
+      appIdConfigured: true,
+    });
+    const preview = (connection: DashboardState["connection"], presence = base.presence) => (
+      <DiscordPreviewCard
+        presence={presence}
+        connection={connection}
+        mode="foreground"
+        startMs={null}
+      />
     );
-    expect(screen.getAllByText("Preview mode").length).toBeGreaterThan(0);
-    const disconnected = { ...base.connection, mode: "live" as const, state: "disconnected" as const, appIdConfigured: true };
+    const { rerender } = render(preview(base.connection));
+    expect(screen.getByText("Simulated preview")).toBeInTheDocument();
+
+    rerender(preview(liveConnection("disconnected")));
+    expect(screen.getByText("Live · Disconnected")).toBeInTheDocument();
+
+    const delivered = liveReadyFixture({ delivered: true });
+    rerender(preview(delivered.connection, delivered.presence));
+    expect(screen.getByText("Live · Delivered")).toBeInTheDocument();
+
     rerender(
-      <>
-        <ConnectionPill connection={disconnected} />
-        <PresenceCard presence={base.presence} connection={disconnected} />
-      </>,
+      <DiscordPreviewCard
+        presence={null}
+        connection={delivered.connection}
+        mode="paused"
+        startMs={null}
+      />,
     );
-    expect(screen.getAllByText("Discord offline").length).toBeGreaterThan(0);
-    const ready = { ...base.connection, mode: "live" as const, state: "ready" as const, appIdConfigured: true };
-    rerender(
-      <>
-        <ConnectionPill connection={ready} />
-        <PresenceCard presence={base.presence} connection={ready} />
-      </>,
-    );
-    expect(screen.getByText("Connected to Discord")).toBeInTheDocument();
+    expect(screen.getByText("Preview paused")).toBeInTheDocument();
+
+    rerender(preview(liveConnection("error")));
+    expect(screen.getByText("Live · Needs attention")).toBeInTheDocument();
   });
 
   it("advances the Overview session clock from the authoritative start", async () => {

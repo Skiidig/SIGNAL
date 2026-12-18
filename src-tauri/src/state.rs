@@ -8,9 +8,7 @@ use std::sync::{mpsc::Sender, Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use signal_core::activity::PresenceSnapshot;
-use signal_core::config::{
-    BackgroundPreviewPreference, Config, ConfigIssue, DurableConsent, LogLevel, TransportMode,
-};
+use signal_core::config::{Config, ConfigIssue, DurableConsent, LogLevel, TransportMode};
 use signal_core::discord::publisher::ClearCause;
 use signal_core::discovery::DiscoverySnapshot;
 use signal_core::identity::AppSource;
@@ -266,9 +264,9 @@ mod preview_paths {
                 r"C:\Users\Test\AppData\Roaming\SIGNAL",
                 r"C:\Users\Test\AppData\Local\SIGNAL V2.1 Preview\config",
                 r"C:\Users\Test\AppData\Local\SIGNAL\profiles\profile-daily",
-                r"D:\fixture\SIGNAL\Active\target",
-                r"D:\fixture\SIGNAL\V2-BUILD\run-example",
-                r"D:\fixture\SIGNAL\V21-Sandbox\runs\run-example",
+                r"D:\GitHub\SIGNAL\Development\Active\target",
+                r"D:\GitHub\SIGNAL\Development\V2-BUILD\run-example",
+                r"D:\GitHub\SIGNAL\Development\V21-Sandbox\runs\run-example",
                 r"\\server\share\SIGNAL\runs\run-example",
                 r"\\?\C:\Users\Test\AppData\Local\SIGNAL\runs\run-example",
                 r"C:\Users\Test\AppData\Local\SIGNAL\runs",
@@ -676,11 +674,7 @@ fn reconcile_dashboard_derived(dashboard: &mut DashboardState, config: &Config) 
         .current_profile_id
         .as_deref()
         .and_then(|id| registry.get(id))
-        .map(|profile| {
-            profile.enabled
-                && (!config.automation.enabled
-                    || signal_core::automation::approved_rule(config, &profile.id).is_some())
-        })
+        .map(|profile| profile.enabled)
         .unwrap_or(false);
     if dashboard.selection.current_profile_id.is_some() && !selected_is_eligible {
         dashboard.presence = None;
@@ -840,12 +834,9 @@ pub struct AppState {
     /// emergency inhibit is set.
     config_write: Mutex<()>,
     resume_mode: Mutex<SelectionMode>,
-    /// Set after the first config save so the status bar can show a brief
-    /// confirmation without inventing data.
-    pub last_saved_at: Mutex<Option<i64>>,
-    /// Reusable profile ID supplied by `lib.rs` setup. Disposable runs keep
+    /// Reusable profile ID supplied at `bootstrap`. Disposable runs keep
     /// `None`, which permanently withholds Windows startup mutation.
-    profile_id: Mutex<Option<String>>,
+    profile_id: Option<String>,
     /// Offline activity recap store (`data/activity-recap.json`). The
     /// engine records under this lock; flushes are debounced inside it.
     recap: Mutex<crate::recap::RecapStore>,
@@ -874,13 +865,17 @@ impl ClearHandoff {
 }
 
 struct Inner {
-    config: Config,
     dashboard: DashboardState,
     last_emitted: Option<DashboardState>,
 }
 
 impl AppState {
-    pub fn bootstrap(app: AppHandle, paths: AppPaths) -> Result<Arc<Self>, String> {
+    pub fn bootstrap(
+        app: AppHandle,
+        paths: AppPaths,
+        profile_id: Option<String>,
+        publisher_lease_held: bool,
+    ) -> Result<Arc<Self>, String> {
         let loaded = config_store::load(&paths.config_file);
         let mut loaded_config = loaded.config;
         // Durable consent is loaded at bootstrap, but this session still
@@ -971,12 +966,31 @@ impl AppState {
             .map(|parent| parent.display().to_string())
             .unwrap_or_else(|| paths.config_file.display().to_string());
         let paused = loaded_config.selection.mode == SelectionMode::Paused;
+        // Runtime wiring facts are supplied directly at bootstrap instead of
+        // being patched into the dashboard afterward.
+        let startup_change_allowed =
+            profile_id.is_some() && paths.data_root_mode == "localappdata";
+        dashboard.environment.startup_change_allowed = startup_change_allowed;
+        dashboard.environment.startup_registered =
+            crate::platform::startup::is_registered(profile_id.as_deref());
+        dashboard.environment.publisher_lease_held = publisher_lease_held;
+        dashboard.environment.competing_publisher_detected = false;
+        dashboard.environment.owns_runtime =
+            lifecycle::publisher_owns_runtime(publisher_lease_held, false);
+        dashboard.environment.automatic_connection_intent = automatic_connection_intent_for(
+            &loaded_config,
+            &consent_loaded.consent,
+            saved_live_requested,
+            dashboard.environment.owns_runtime,
+            paused,
+            false,
+            signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
+        );
         Ok(Arc::new(Self {
             app,
             paths,
             logs,
             inner: Mutex::new(Inner {
-                config: loaded_config,
                 dashboard,
                 last_emitted: None,
             }),
@@ -989,7 +1003,7 @@ impl AppState {
             icons: Mutex::new(crate::platform::icons::IconCache::default()),
             paused: AtomicBool::new(paused),
             live_armed: AtomicBool::new(false),
-            publisher_lease_held: AtomicBool::new(false),
+            publisher_lease_held: AtomicBool::new(publisher_lease_held),
             competing_publisher: AtomicBool::new(false),
             discovery_observed: AtomicBool::new(false),
             consent: Mutex::new(consent_loaded.consent),
@@ -998,8 +1012,7 @@ impl AppState {
             clear_handoff: Mutex::new(ClearHandoff::default()),
             config_write: Mutex::new(()),
             resume_mode: Mutex::new(SelectionMode::Foreground),
-            last_saved_at: Mutex::new(None),
-            profile_id: Mutex::new(None),
+            profile_id,
             recap: Mutex::new(recap_store),
             update_cache: Mutex::new(None),
         }))
@@ -1009,6 +1022,7 @@ impl AppState {
         self.inner
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .dashboard
             .config
             .check_for_updates
     }
@@ -1037,29 +1051,8 @@ impl AppState {
             .unwrap_or_else(|error| error.into_inner()) = Some(result);
     }
 
-    /// Records the reusable profile ID supplied by runtime setup. Disposable
-    /// runs call this with `None`, keeping startup mutation unavailable.
-    /// Refreshes the read-only registration status without auto-repairing a
-    /// missing, conflicting or drifted registry entry.
-    pub fn note_profile_id(&self, profile_id: Option<String>) {
-        *self
-            .profile_id
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = profile_id;
-        let allowed = self.startup_change_allowed();
-        let registered = crate::platform::startup::is_registered(self.profile_id().as_deref());
-        self.update_dashboard(|dashboard| {
-            dashboard.environment.startup_change_allowed = allowed;
-            dashboard.environment.startup_registered = registered;
-        });
-        self.emit_state();
-    }
-
     fn profile_id(&self) -> Option<String> {
-        self.profile_id
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        self.profile_id.clone()
     }
 
     /// Startup registration may be toggled only for a reusable profile
@@ -1070,7 +1063,7 @@ impl AppState {
     /// to the live-Discord compile feature, which previously blocked
     /// the toggle in normal builds launched with `--profile daily`.
     pub fn startup_change_allowed(&self) -> bool {
-        self.profile_id().is_some() && self.paths.data_root_mode == "localappdata"
+        self.profile_id.is_some() && self.paths.data_root_mode == "localappdata"
     }
 
     fn startup_disabled_message(&self) -> String {
@@ -1400,12 +1393,7 @@ impl AppState {
     /// already authoritative; a failure is visible and documented as run-only.
     fn persist_best_effort(&self, config: &Config) -> Result<(), Vec<ConfigIssue>> {
         match config_store::save(&self.paths.config_file, config) {
-            Ok(()) => {
-                if let Ok(mut saved) = self.last_saved_at.lock() {
-                    *saved = Some(now_ms());
-                }
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(issues) => {
                 let message = format!(
                     "{} item(s) could not be saved; the change is active for this run only",
@@ -1424,6 +1412,7 @@ impl AppState {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .dashboard
             .config
             .clone()
     }
@@ -1431,7 +1420,7 @@ impl AppState {
     /// Config commits bump the gate while holding this same state lock.
     pub fn config_with_revision(&self) -> (Config, u64) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (inner.config.clone(), self.publication.revision())
+        (inner.dashboard.config.clone(), self.publication.revision())
     }
 
     pub fn dashboard(&self) -> DashboardState {
@@ -1518,39 +1507,6 @@ impl AppState {
         Ok(self.dashboard())
     }
 
-    pub fn save_background_preview(
-        &self,
-        preference: BackgroundPreviewPreference,
-        enabled: bool,
-    ) -> Result<DashboardState, String> {
-        let _write = self.lock_config_write();
-        let saved = config_store::save_background_preview(
-            &self.paths.config_file,
-            &self.config(),
-            preference,
-            enabled,
-        )
-        .map_err(|issues| config_store::issue_message(&issues))?;
-        let intent = self.evaluate_automatic_connection_intent();
-        {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            // This setting is informational. Keep the current publication
-            // generation and leave any queued work with its existing owner.
-            inner.config.background_preview = saved;
-            inner.dashboard.config.background_preview = saved;
-            inner.dashboard.environment.automatic_connection_intent = intent;
-            inner
-                .dashboard
-                .config_issues
-                .retain(|issue| issue.field != "backgroundPreview");
-        }
-        if let Ok(mut saved_at) = self.last_saved_at.lock() {
-            *saved_at = Some(now_ms());
-        }
-        self.emit_state();
-        Ok(self.dashboard())
-    }
-
     fn save_config_locked(&self, mut next: Config) -> Result<Config, Vec<ConfigIssue>> {
         // A live-capable build still starts on the safe mock transport
         // until this session is explicitly armed, and a preview build can
@@ -1581,16 +1537,12 @@ impl AppState {
         } else {
             effective
         };
-        confine_mock_only_approval(&mut next, armed);
         next.selection.mode =
             effective_selection_mode(self.paused.load(Ordering::SeqCst), next.selection.mode);
         config_store::save(&self.paths.config_file, &next)?;
         self.saved_live_requested
             .store(saved_live, Ordering::SeqCst);
         self.commit_config(next);
-        if let Ok(mut saved) = self.last_saved_at.lock() {
-            *saved = Some(now_ms());
-        }
         self.log(LogLevel::Info, "config", "configuration saved");
         Ok(self.config())
     }
@@ -1642,13 +1594,6 @@ impl AppState {
             self.publisher_lease_held.load(Ordering::SeqCst),
             self.competing_publisher.load(Ordering::SeqCst),
         )
-    }
-
-    /// Records the publisher-lease outcome acquired by the runtime wiring
-    /// and mirrors it (plus derived ownership) into the dashboard.
-    pub fn note_publisher_lease(&self, held: bool) {
-        self.publisher_lease_held.store(held, Ordering::SeqCst);
-        self.sync_publisher_environment();
     }
 
     /// Records the latest competing-V1 observation from a discovery
@@ -1801,7 +1746,6 @@ impl AppState {
     fn commit_config_with_message(&self, mut next: Config, message: EngineMsg) {
         next.discord.mode =
             session_transport(self.live_armed.load(Ordering::SeqCst), next.discord.mode);
-        confine_mock_only_approval(&mut next, self.live_armed.load(Ordering::SeqCst));
         // Snapshot consent before taking the dashboard lock; effective
         // validity is recomputed against the committed app ID below.
         let consent_snapshot = self.live_consent();
@@ -1829,8 +1773,6 @@ impl AppState {
         } else if next.selection.mode != SelectionMode::Paused {
             *self.resume_mode.lock().unwrap_or_else(|e| e.into_inner()) = next.selection.mode;
         }
-        let automation_changed = next.automation.enabled != inner.config.automation.enabled;
-        inner.config = next.clone();
         inner.dashboard.config = next.clone();
         inner.dashboard.config_issues.clear();
         inner.dashboard.connection.mode = next.discord.mode;
@@ -1844,14 +1786,6 @@ impl AppState {
             lifecycle::publisher_owns_runtime(lease_held_snapshot, competing_snapshot);
         inner.dashboard.environment.automatic_connection_intent = intent_snapshot;
         reconcile_dashboard_derived(&mut inner.dashboard, &next);
-        if automation_changed {
-            inner.dashboard.presence = None;
-            inner.dashboard.selection.current_profile_id = None;
-            if effective != SelectionMode::Paused {
-                inner.dashboard.selection.source = None;
-                inner.dashboard.selection.reason = "Applying preview selection policy".into();
-            }
-        }
         // The save is applied locally now, but the outbound presence may still
         // be the previous policy until the engine reconciles it.
         inner.dashboard.connection.publication_pending = true;
@@ -2013,12 +1947,13 @@ impl AppState {
     }
 
     pub fn tray_summary(&self) -> String {
-        let state = self.dashboard();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &inner.dashboard;
         if state.selection.mode == SelectionMode::Paused {
             return "SIGNAL - paused".to_string();
         }
         if state.selection.amwin_auto_paused {
-            return "SIGNAL - paused for AMWin-RP".to_string();
+            return "SIGNAL - paused for compatibility".to_string();
         }
         match state.presence.as_ref() {
             Some(presence) => format!("SIGNAL - {}", presence.display_name),
@@ -2245,21 +2180,6 @@ pub(crate) fn session_transport(live_armed: bool, requested: TransportMode) -> T
     }
 }
 
-/// Confines the mock-only approved-app preference while Live is the
-/// effective transport (SIG-V21-006 proposal, final guard).
-///
-/// `automation.enabled` was granted for the offline mock preview; the
-/// engine's automatic path already requires Mock. A saved opt-in from that
-/// preview must never silently reinterpret as live publishing approval once
-/// the owner arms this session, so an effective-Live config forces it off.
-/// Exclusion keys are retained harmlessly, and an unarmed/mock session
-/// keeps the preference unchanged.
-fn confine_mock_only_approval(config: &mut Config, live_armed: bool) {
-    if session_transport(live_armed, config.discord.mode) == TransportMode::Live {
-        config.automation.enabled = false;
-    }
-}
-
 fn effective_selection_mode(inhibited: bool, requested: SelectionMode) -> SelectionMode {
     if inhibited || requested == SelectionMode::Paused {
         SelectionMode::Paused
@@ -2357,39 +2277,6 @@ mod tests {
         assert_eq!(
             session_transport(true, TransportMode::Mock),
             TransportMode::Mock
-        );
-    }
-
-    #[cfg(feature = "live-discord")]
-    #[test]
-    fn armed_live_session_confines_mock_only_approval_preference() {
-        let mut config = Config::default();
-        config.discord.mode = TransportMode::Live;
-        config.automation.enabled = true;
-        confine_mock_only_approval(&mut config, true);
-        assert!(
-            !config.automation.enabled,
-            "an armed Live session must confine the mock-only approval preference"
-        );
-        // An unarmed session resolves to Mock, so the preference is kept
-        // for the offline preview it was granted under.
-        let mut config = Config::default();
-        config.discord.mode = TransportMode::Live;
-        config.automation.enabled = true;
-        confine_mock_only_approval(&mut config, false);
-        assert!(config.automation.enabled);
-    }
-
-    #[cfg(not(feature = "live-discord"))]
-    #[test]
-    fn incapable_build_cannot_arm_so_approval_preference_is_unchanged() {
-        let mut config = Config::default();
-        config.discord.mode = TransportMode::Live;
-        config.automation.enabled = true;
-        confine_mock_only_approval(&mut config, true);
-        assert!(
-            config.automation.enabled,
-            "the compile boundary keeps the effective transport Mock"
         );
     }
 
@@ -2564,7 +2451,7 @@ mod tests {
 
         let granted = DurableConsent::granted_for("111111111111111111", 100);
         let (dir, paths) = bootstrap_fixture("bootstrap-live", granted);
-        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone()).unwrap();
+        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone(), None, true).unwrap();
 
         // Starts unarmed on the clamped Mock runtime mode...
         assert!(!state.is_live_armed());
@@ -2572,11 +2459,11 @@ mod tests {
         assert_eq!(dashboard.config.discord.mode, TransportMode::Mock);
         assert!(dashboard.environment.live_consent_granted);
         assert!(state.saved_live_requested.load(Ordering::SeqCst));
-        // ...but the persisted preference survives the clamp: intent is
-        // Withheld until the lease is noted (never Off). Incapable builds
-        // stay Unavailable.
+        // ...but the persisted preference survives the clamp: with the lease
+        // held but the first observation still outstanding, live builds wait.
+        // Incapable builds stay Unavailable.
         let expected_initial = if signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
-            ConnectionIntent::Withheld
+            ConnectionIntent::WaitingForObservation
         } else {
             ConnectionIntent::Unavailable
         };
@@ -2600,15 +2487,6 @@ mod tests {
             TransportMode::Live
         );
 
-        // Lease noted: ownership holds but the first competing-V1
-        // observation is still outstanding, so live builds wait.
-        state.note_publisher_lease(true);
-        if signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
-            assert_eq!(
-                state.dashboard().environment.automatic_connection_intent,
-                ConnectionIntent::WaitingForObservation
-            );
-        }
         // First confirmed observation (no competing V1): eligible.
         state.note_competing_publisher(false);
         let expected = if signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
@@ -2630,8 +2508,7 @@ mod tests {
 
         let granted = DurableConsent::granted_for("111111111111111111", 100);
         let (dir, paths) = bootstrap_fixture("bootstrap-off", granted);
-        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone()).unwrap();
-        state.note_publisher_lease(true);
+        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone(), None, true).unwrap();
         state.note_competing_publisher(false);
 
         // Explicit switch to Mock while armed clears the preference.
@@ -2991,7 +2868,7 @@ mod tests {
         let mut config = Config::default();
         config.experience.onboarding_completed = true;
         config_store::save(&paths.config_file, &config).unwrap();
-        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone()).unwrap();
+        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone(), None, false).unwrap();
         (dir, paths, state)
     }
 
@@ -3070,7 +2947,7 @@ mod tests {
 
     #[test]
     fn startup_mutation_requires_a_reusable_localappdata_profile_in_any_build() {
-        let (dir, _paths, state) = startup_state_fixture("startup-gate");
+        let (dir, paths, state) = startup_state_fixture("startup-gate");
         // Disposable run (no reusable profile): refused in every build.
         assert!(!state.startup_change_allowed());
         assert!(!state.dashboard().environment.startup_change_allowed);
@@ -3084,22 +2961,20 @@ mod tests {
         );
         assert!(!state.config().startup.enabled);
 
-        state.note_profile_id(None);
-        assert!(!state.startup_change_allowed());
-        assert!(!state.dashboard().environment.startup_change_allowed);
-        assert_eq!(
-            state.set_startup_enabled(true).unwrap_err(),
-            STARTUP_DISABLED
-        );
-
         // Reusable LocalAppData profile (the fixture root defaults to the
         // localappdata mode): allowed regardless of the live-discord
         // compile feature. Read-only inspection only here; the fixture
         // entry is absent/conflicting, so registered stays false.
-        state.note_profile_id(Some("fixture-reusable".into()));
-        assert!(state.startup_change_allowed());
-        assert!(state.dashboard().environment.startup_change_allowed);
-        assert!(!state.dashboard().environment.startup_registered);
+        let reusable_state = AppState::bootstrap(
+            bootstrap_test_app(),
+            paths,
+            Some("fixture-reusable".into()),
+            false,
+        )
+        .unwrap();
+        assert!(reusable_state.startup_change_allowed());
+        assert!(reusable_state.dashboard().environment.startup_change_allowed);
+        assert!(!reusable_state.dashboard().environment.startup_registered);
 
         // Portable storage: reusable, but refused with a mode-specific
         // message and never reaches the registry.
@@ -3107,8 +2982,13 @@ mod tests {
         let mut portable_paths = AppPaths::from_root(portable_dir.clone());
         portable_paths.data_root_mode = "portable";
         config_store::save(&portable_paths.config_file, &Config::default()).unwrap();
-        let portable_state = AppState::bootstrap(bootstrap_test_app(), portable_paths).unwrap();
-        portable_state.note_profile_id(Some("fixture-reusable".into()));
+        let portable_state = AppState::bootstrap(
+            bootstrap_test_app(),
+            portable_paths,
+            Some("fixture-reusable".into()),
+            false,
+        )
+        .unwrap();
         assert!(!portable_state.startup_change_allowed());
         assert_eq!(
             portable_state.set_startup_enabled(true).unwrap_err(),
@@ -3126,11 +3006,9 @@ mod tests {
         let mut config = Config::default();
         config.startup.enabled = true;
         config_store::save(&paths.config_file, &config).unwrap();
-        let state = AppState::bootstrap(bootstrap_test_app(), paths).unwrap();
+        let state = AppState::bootstrap(bootstrap_test_app(), paths, None, false).unwrap();
         assert!(state.config().startup.enabled);
         assert!(!state.dashboard().environment.startup_change_allowed);
-        state.note_profile_id(None);
-        assert!(state.config().startup.enabled);
         assert!(!state.dashboard().environment.startup_registered);
         let _ = std::fs::remove_dir_all(&dir);
     }

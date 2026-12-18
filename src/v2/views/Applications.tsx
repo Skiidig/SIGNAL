@@ -1,249 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Category, ConnectionInfo, PresenceButton } from "../../lib/types";
-import type {
-  UiCatalogEntry,
-  UiRule,
-  UiRunningApp,
-  UiSettings,
-  UiTrace,
-} from "../types";
-import { elapsedMsSince, formatSessionClock } from "../sessionClock";
-import {
-  AUTHORIZED_ARTWORK_KEYS,
-  AUTHORIZED_ARTWORK_LABELS,
-  isValidButtonLabel,
-  isValidHttpsButtonUrl,
-  isValidHttpsIconUrl,
-  MAX_BUTTON_LABEL_LENGTH,
-  MAX_BUTTON_URL_LENGTH,
-  MAX_ICON_URL_LENGTH,
-  MAX_PRESENCE_BUTTONS,
-  resolveAutoIconUrl,
-} from "../../lib/appArtwork";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Category, ConnectionInfo } from "../../lib/types";
+import type { UiCatalogEntry, UiRule, UiRunningApp, UiSettings, UiTrace } from "../types";
+import { hasSessionStart } from "../sessionClock";
+import { Icon } from "../Icons";
+import { Button, EmptyState, Segmented } from "../Primitives";
 import { commands } from "../../lib/bridge";
-import { AppIcon, Icon } from "../Icons";
-import { DiscordPreviewCard } from "../DiscordPreviewCard";
 import { useFocusTrap } from "../useFocusTrap";
+import { AppsList } from "./applications/AppsList";
+import { areButtonsEqual } from "./applications/ButtonsEditor";
+import { CustomRuleForm } from "./applications/CustomRuleForm";
+import { DraftPreview, RuleInspector } from "./applications/RuleInspector";
+import { isSystemNoiseApp } from "./applications/systemApps";
+import { useMediaQuery } from "./applications/useMediaQuery";
 import {
-  Button,
-  Disclosure,
-  EmptyState,
-  IconButton,
-  NumberField,
-  Segmented,
-  StatusPill,
-  SwitchRow,
-  TextField,
-} from "../Primitives";
-
-type AppsTab = "running" | "installed" | "configured";
-type EligibilityFilter = "all" | "enabled" | "disabled" | "detected";
-type CategoryFilter = "all" | Category;
-
-type PendingNavigation =
-  | { kind: "rule"; ruleId: string }
-  | { kind: "custom" }
-  | { kind: "closeDrawer" };
-
-type SanitizedDraft = {
-  displayName: string;
-  details: string;
-  state: string;
-  largeText: string;
-  smallText: string;
-  status: "pending" | "ready" | "error";
-};
-
-const emptySanitizedDraft: SanitizedDraft = {
-  displayName: "",
-  details: "",
-  state: "",
-  largeText: "",
-  smallText: "",
-  status: "ready",
-};
-
-function IconUrlField({
-  id,
-  value,
-  appName = "",
-  exeName = "",
-  allowAutoIcon = true,
-  onChange,
-}: {
-  id: string;
-  value: string;
-  appName?: string;
-  exeName?: string;
-  allowAutoIcon?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const trimmed = value.trim();
-  const validUrl = trimmed.length > 0 && isValidHttpsIconUrl(trimmed);
-  const invalidUrl = trimmed.length > 0 && !validUrl;
-  const autoUrl =
-    trimmed.length === 0 && allowAutoIcon ? resolveAutoIconUrl(appName, exeName) : null;
-  const previewSrc = validUrl ? trimmed : autoUrl;
-  const [loadError, setLoadError] = useState(false);
-
-  useEffect(() => {
-    setLoadError(false);
-  }, [previewSrc]);
-
-  return (
-    <div className="field">
-      <label className="field-label" htmlFor={id}>
-        Icon URL (HTTPS)
-      </label>
-      <div className="icon-url-row">
-        <div
-          className={`icon-url-thumb${previewSrc && !loadError ? " is-loaded" : ""}`}
-          aria-hidden="true"
-          title={
-            previewSrc
-              ? loadError
-                ? "Icon preview could not load"
-                : validUrl
-                  ? "Live icon preview"
-                  : "Auto-detected icon preview"
-              : "Automatic icon detection"
-          }
-        >
-          {previewSrc && !loadError ? (
-            <img
-              src={previewSrc}
-              alt=""
-              width={24}
-              height={24}
-              draggable={false}
-              onError={() => setLoadError(true)}
-            />
-          ) : (
-            <Icon name="apps" size={15} />
-          )}
-        </div>
-        <input
-          id={id}
-          type="url"
-          className="input is-mono"
-          value={value}
-          placeholder="https://cdn.example.com/icon.png"
-          maxLength={MAX_ICON_URL_LENGTH}
-          aria-invalid={invalidUrl || undefined}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      </div>
-      {invalidUrl ? (
-        <span className="field-error" role="alert">
-          Must be a valid https:// URL (max {MAX_ICON_URL_LENGTH} characters, no spaces).
-        </span>
-      ) : loadError ? (
-        <span className="field-hint">
-          Preview could not load. Leave blank for automatic icon detection.
-        </span>
-      ) : (
-        <span className="field-hint">Leave blank for automatic icon detection.</span>
-      )}
-    </div>
-  );
-}
-
-function areButtonsEqual(a: PresenceButton[], b: PresenceButton[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((btn, i) => btn.label === b[i].label && btn.url === b[i].url);
-}
-
-function ButtonsEditor({
-  idPrefix,
-  buttons,
-  onChange,
-}: {
-  idPrefix: string;
-  buttons: PresenceButton[];
-  onChange: (next: PresenceButton[]) => void;
-}) {
-  const canAdd = buttons.length < MAX_PRESENCE_BUTTONS;
-
-  const updateRow = (index: number, patch: Partial<PresenceButton>) => {
-    onChange(buttons.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  };
-
-  const removeRow = (index: number) => {
-    onChange(buttons.filter((_, i) => i !== index));
-  };
-
-  const addRow = () => {
-    if (!canAdd) return;
-    onChange([...buttons, { label: "", url: "" }]);
-  };
-
-  return (
-    <div className="field buttons-editor">
-      <div className="buttons-editor-head">
-        <span className="field-label">Buttons (max 2)</span>
-        {canAdd ? (
-          <Button variant="ghost" size="sm" onClick={addRow}>
-            + Add button
-          </Button>
-        ) : null}
-      </div>
-
-      {buttons.map((button, index) => {
-        const touched = button.label.trim().length > 0 || button.url.trim().length > 0;
-        const labelInvalid = touched && !isValidButtonLabel(button.label);
-        const urlInvalid = touched && !isValidHttpsButtonUrl(button.url.trim());
-        return (
-          <div key={`${idPrefix}-${index}`} className="buttons-editor-item">
-            <div className="buttons-editor-row">
-              <input
-                id={`${idPrefix}-label-${index}`}
-                type="text"
-                className="input"
-                value={button.label}
-                placeholder={`Button ${index + 1} label`}
-                aria-label={`Button ${index + 1} label`}
-                maxLength={MAX_BUTTON_LABEL_LENGTH}
-                aria-invalid={labelInvalid || undefined}
-                onChange={(e) => updateRow(index, { label: e.target.value })}
-              />
-              <input
-                id={`${idPrefix}-url-${index}`}
-                type="url"
-                className="input is-mono"
-                value={button.url}
-                placeholder="https://example.com"
-                aria-label={`Button ${index + 1} URL (HTTPS)`}
-                maxLength={MAX_BUTTON_URL_LENGTH}
-                aria-invalid={urlInvalid || undefined}
-                onChange={(e) => updateRow(index, { url: e.target.value })}
-              />
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`Remove button ${index + 1}`}
-                title="Remove button"
-                onClick={() => removeRow(index)}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-            {labelInvalid || urlInvalid ? (
-              <span className="field-error" role="alert">
-                {labelInvalid
-                  ? `Label must be 1–${MAX_BUTTON_LABEL_LENGTH} characters.`
-                  : `URL must be a valid https:// URL (max ${MAX_BUTTON_URL_LENGTH} characters, no spaces).`}
-              </span>
-            ) : null}
-          </div>
-        );
-      })}
-
-      <span className="field-hint">
-        Up to 2 buttons. On Discord, buttons are only clickable by other users.
-      </span>
-    </div>
-  );
-}
+  emptySanitizedDraft,
+  type AppsTab,
+  type CategoryFilter,
+  type EligibilityFilter,
+  type NewRuleSource,
+  type PendingNavigation,
+  type SanitizedDraft,
+} from "./applications/types";
+import "../../styles/applications-wave3.css";
 
 function areRulesEqual(a: UiRule | null, b: UiRule | null): boolean {
   if (!a || !b) return true;
@@ -258,7 +36,9 @@ function areRulesEqual(a: UiRule | null, b: UiRule | null): boolean {
     (a.iconUrl ?? "") === (b.iconUrl ?? "") &&
     areButtonsEqual(a.buttons ?? [], b.buttons ?? []) &&
     a.artwork.largeImage === b.artwork.largeImage &&
-    a.artwork.smallImage === b.artwork.smallImage
+    a.artwork.largeText === b.artwork.largeText &&
+    a.artwork.smallImage === b.artwork.smallImage &&
+    a.artwork.smallText === b.artwork.smallText
   );
 }
 
@@ -270,11 +50,11 @@ export function ApplicationsView({
   catalog,
   catalogScanning,
   catalogPartial,
+  catalogError,
   trace,
   initialRuleId,
   onClearInitialRule,
   onToggleEnabled,
-  onSetAutomaticExclusion,
   onSaveRule,
   onSaveNewRule,
   onResetRule,
@@ -282,8 +62,7 @@ export function ApplicationsView({
   onCreateCustomRule,
   onDeleteRule,
   onPin,
-  onMuteObservedApp,
-  onUnmuteObservedApp,
+  onSetObservedAppMuted,
   onMoveProfilePriority,
   onRescanCatalog,
 }: {
@@ -299,7 +78,6 @@ export function ApplicationsView({
   initialRuleId: string | null;
   onClearInitialRule: () => void;
   onToggleEnabled: (ruleId: string, enabled: boolean) => Promise<boolean>;
-  onSetAutomaticExclusion: (key: string, excluded: boolean) => Promise<boolean>;
   onSaveRule: (rule: UiRule) => Promise<boolean> | void;
   onSaveNewRule: (rule: UiRule) => Promise<boolean>;
   onResetRule: (ruleId: string) => void;
@@ -320,18 +98,17 @@ export function ApplicationsView({
     category: Category;
     priority: number;
     iconUrl?: string;
-    buttons?: PresenceButton[];
+    buttons?: UiRule["buttons"];
   }) => Promise<UiRule | null>;
   onDeleteRule: (ruleId: string) => void;
   onPin: (profileId: string | null) => void;
-  onMuteObservedApp: (key: string) => void;
-  onUnmuteObservedApp: (key: string) => void;
+  onSetObservedAppMuted: (key: string, muted: boolean) => void;
   onMoveProfilePriority: (profileId: string, direction: "up" | "down") => Promise<boolean> | void;
   onRescanCatalog: () => void;
 }) {
   const isLiveTransport = connection?.mode === "live" || settings.discordMode === "live";
+  const isUltrawide = useMediaQuery("(min-width: 1680px)");
   const [tab, setTab] = useState<AppsTab>(initialRuleId ? "configured" : "running");
-  const [savingApproval, setSavingApproval] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [eligibility, setEligibility] = useState<EligibilityFilter>("all");
@@ -437,15 +214,15 @@ export function ApplicationsView({
     }
   });
 
-  const draftElapsedMs = useMemo(() => {
+  const draftStartMs = useMemo(() => {
     if (!draft) return null;
     const run = runningApps.find((r) => r.key === draft.key || r.profileId === draft.id);
-    if (run && run.elapsedMs !== null) return run.elapsedMs;
-    if (trace.selectedRule?.id === draft.id && trace.selectedElapsedMs !== null) {
-      return trace.selectedElapsedMs;
+    if (run && hasSessionStart(run.sessionStartMs)) return run.sessionStartMs;
+    if (trace.selectedRule?.id === draft.id && hasSessionStart(trace.selectedSessionStartMs)) {
+      return trace.selectedSessionStartMs;
     }
-    return elapsedMsSince(draft.sessionStartMs, Date.now());
-  }, [draft, runningApps, trace.selectedRule?.id, trace.selectedElapsedMs]);
+    return draft.sessionStartMs;
+  }, [draft, runningApps, trace.selectedRule?.id, trace.selectedSessionStartMs]);
 
   const previewRule = useMemo<UiRule | null>(() => {
     if (!draft) return null;
@@ -504,6 +281,14 @@ export function ApplicationsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedRuleId, pendingRule]);
 
+  // A freshly-created custom rule is already persisted; drop the synthetic
+  // "pending" wrapper once the real rule appears so it is not treated as new.
+  useEffect(() => {
+    if (pendingRule && rules.some((rule) => rule.id === pendingRule.id)) {
+      setPendingRule(null);
+    }
+  }, [pendingRule, rules]);
+
   useEffect(() => {
     if (!drawerOpen) return;
     if (drawerCloseRef.current) {
@@ -538,6 +323,15 @@ export function ApplicationsView({
     }
   };
 
+  const requestCloseInspector = () => {
+    if (creatingCustom) {
+      setCreatingCustom(false);
+      setDrawerOpen(false);
+      return;
+    }
+    requestNav({ kind: "closeDrawer" });
+  };
+
   const handleSave = async (): Promise<boolean> => {
     if (!draft) return false;
     if (isNewRule) {
@@ -556,6 +350,10 @@ export function ApplicationsView({
     const result = await onSaveRule(draft);
     setSaving(false);
     return result !== false;
+  };
+
+  const updateDraft = (updater: (current: UiRule) => UiRule) => {
+    setDraft((current) => (current ? updater(current) : current));
   };
 
   const needle = query.trim().toLowerCase();
@@ -579,20 +377,47 @@ export function ApplicationsView({
     [category, eligibility, needle, rules, runningApps],
   );
 
+  // System noise (Task Manager, Discord, Windows shell helpers) stays out of
+  // the default Running list but reappears as soon as the user searches.
+  const defaultRunningBase = useMemo(() => {
+    if (needle) return filteredRunningBase;
+    return filteredRunningBase.filter((app) => {
+      const rule = rules.find((r) => r.key === app.key || r.id === app.profileId);
+      return Boolean(rule) || !isSystemNoiseApp(app);
+    });
+  }, [filteredRunningBase, needle, rules]);
+
+  const noiseHiddenCount = useMemo(() => {
+    if (needle) return 0;
+    return filteredRunningBase.reduce((count, app) => {
+      const rule = rules.find((r) => r.key === app.key || r.id === app.profileId);
+      return !rule && isSystemNoiseApp(app) ? count + 1 : count;
+    }, 0);
+  }, [filteredRunningBase, needle, rules]);
+
+  const runningTabCount = useMemo(
+    () =>
+      runningApps.filter((app) => {
+        const rule = rules.find((r) => r.key === app.key || r.id === app.profileId);
+        return Boolean(rule) || !isSystemNoiseApp(app);
+      }).length,
+    [rules, runningApps],
+  );
+
   const mutedAppKeys = useMemo(() => new Set(settings.mutedApps ?? []), [settings.mutedApps]);
   const hiddenRunningApps = useMemo(
     () =>
-      filteredRunningBase.filter((app) => {
+      defaultRunningBase.filter((app) => {
         const rule = rules.find((r) => r.key === app.key || r.id === app.profileId);
         return !rule && mutedAppKeys.has(app.key);
       }),
-    [filteredRunningBase, mutedAppKeys, rules],
+    [defaultRunningBase, mutedAppKeys, rules],
   );
   const filteredRunning = useMemo(() => {
-    if (showHiddenApps) return filteredRunningBase;
+    if (showHiddenApps) return defaultRunningBase;
     const hiddenKeys = new Set(hiddenRunningApps.map((app) => app.key));
-    return filteredRunningBase.filter((app) => !hiddenKeys.has(app.key));
-  }, [filteredRunningBase, hiddenRunningApps, showHiddenApps]);
+    return defaultRunningBase.filter((app) => !hiddenKeys.has(app.key));
+  }, [defaultRunningBase, hiddenRunningApps, showHiddenApps]);
 
   const filteredInstalled = useMemo(
     () =>
@@ -639,6 +464,8 @@ export function ApplicationsView({
     [filteredConfigured],
   );
 
+  const filtersActive = needle.length > 0 || category !== "all" || eligibility !== "all";
+
   const handleMovePriority = async (profileId: string, direction: "up" | "down") => {
     if (movingRuleId) return;
     setMovingRuleId(profileId);
@@ -649,653 +476,121 @@ export function ApplicationsView({
     }
   };
 
-  const handleConfigureNew = (source: {
-    key: string;
-    displayName: string;
-    exeName: string;
-    company: string;
-    category: Category;
-    packageFamily: string | null;
-    identity: UiRule["identity"];
-  }) => {
-    const rule = onAddAppRule(source);
+  const handleConfigureNew = (source: NewRuleSource) => {
+    // Never create a universal duplicate for an app a built-in already owns
+    // (matched by executable name); open the built-in profile instead.
+    const builtin = rules.find(
+      (rule) =>
+        rule.source === "builtin" &&
+        rule.exeNames.some((name) => name.toLowerCase() === source.exeName.toLowerCase()),
+    );
+    if (builtin) {
+      requestNav({ kind: "rule", ruleId: builtin.id });
+      return;
+    }
+    const rule = onAddAppRule({ ...source });
     setPendingRule(rule);
     setSelectedRuleId(rule.id);
     requestNav({ kind: "rule", ruleId: rule.id });
   };
 
-  const [customName, setCustomName] = useState("");
-  const [customExe, setCustomExe] = useState("");
-  const [customPath, setCustomPath] = useState("");
-  const [customExclude, setCustomExclude] = useState("");
-  const [customCategory, setCustomCategory] = useState<Category>("development");
-  const [customPriority, setCustomPriority] = useState(60);
-  const [customIconUrl, setCustomIconUrl] = useState("");
-  const [customButtons, setCustomButtons] = useState<PresenceButton[]>([]);
-  const [customError, setCustomError] = useState<string | null>(null);
+  const handleToggleRule = (rule: UiRule, enabled: boolean): Promise<boolean> =>
+    onToggleEnabled(rule.id, enabled);
 
-  const submitCustomRule = async () => {
-    if (!customName.trim()) {
-      setCustomError("Enter a display name.");
-      return;
+  const handleEnableUnconfigured = (source: NewRuleSource): Promise<boolean> => {
+    const builtin = rules.find(
+      (rule) =>
+        rule.source === "builtin" &&
+        rule.exeNames.some((name) => name.toLowerCase() === source.exeName.toLowerCase()),
+    );
+    if (builtin) {
+      return onToggleEnabled(builtin.id, true);
     }
-    if (!customExe.trim()) {
-      setCustomError("Enter an executable name (for example, app.exe).");
-      return;
-    }
-    if (customIconUrl.trim() && !isValidHttpsIconUrl(customIconUrl.trim())) {
-      setCustomError("Icon URL must be a valid https:// URL.");
-      return;
-    }
-    const nonEmptyButtons = customButtons
-      .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
-      .filter((button) => button.label.length > 0 || button.url.length > 0);
-    if (
-      nonEmptyButtons.some(
-        (button) => !isValidButtonLabel(button.label) || !isValidHttpsButtonUrl(button.url),
-      )
-    ) {
-      setCustomError("Each button needs a 1–32 char label and a valid https:// URL.");
-      return;
-    }
-    setCustomError(null);
-    const created = await onCreateCustomRule({
-      displayName: customName,
-      exeName: customExe,
-      pathContains: customPath,
-      excludePath: customExclude,
-      category: customCategory,
-      priority: customPriority,
-      iconUrl: customIconUrl.trim() || undefined,
-      buttons: nonEmptyButtons,
-    });
-    if (!created) {
-      setCustomError("The rule could not be saved. Review the values and try again.");
-      return;
-    }
-    setPendingRule(created);
-    setCustomName("");
-    setCustomExe("");
-    setCustomPath("");
-    setCustomExclude("");
-    setCustomIconUrl("");
-    setCustomButtons([]);
+    const rule = onAddAppRule({ ...source });
+    return onSaveNewRule({ ...rule, enabled: true });
+  };
+
+  const handleDeleteRule = (ruleId: string) => {
+    onDeleteRule(ruleId);
+    setDrawerOpen(false);
+  };
+
+  const handleCustomCreated = (created: UiRule) => {
     setCreatingCustom(false);
+    setPendingRule(created);
     setSelectedRuleId(created.id);
     setTab("configured");
   };
 
   const inspectorBody = creatingCustom ? (
-    <div className="inspector-shell" aria-label="Create custom rule">
-      <div className="inspector-header">
-        <div className="panel-head">
-          <div>
-            <h2 className="panel-title">New custom rule</h2>
-            <p className="panel-desc">
-              New rules start with sharing disabled until you explicitly turn them on.
-            </p>
-          </div>
-          {drawerOpen ? (
-            <button
-              ref={drawerCloseRef}
-              type="button"
-              className="icon-btn"
-              aria-label="Close inspector"
-              onClick={() => {
-                setCreatingCustom(false);
-                setDrawerOpen(false);
-              }}
-            >
-              <Icon name="close" size={16} />
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="inspector-scroll">
-        <TextField
-          id="custom-name"
-          label="Display name"
-          value={customName}
-          placeholder="e.g. Godot Engine"
-          onChange={setCustomName}
-        />
-        <TextField
-          id="custom-exe"
-          label="Executable name"
-          value={customExe}
-          placeholder="e.g. Godot.exe"
-          mono
-          onChange={setCustomExe}
-        />
-        <TextField
-          id="custom-path"
-          label="Optional folder constraint"
-          value={customPath}
-          placeholder="e.g. Tools\\Godot"
-          hint="Narrows matching without publishing any local path."
-          mono
-          onChange={setCustomPath}
-        />
-        <TextField
-          id="custom-exclude"
-          label="Optional exclusion fragment"
-          value={customExclude}
-          placeholder="e.g. WindowsApps\\Vendor"
-          hint="Rejects a match when the image path contains this fragment."
-          mono
-          onChange={setCustomExclude}
-        />
-        <IconUrlField
-          id="custom-icon-url"
-          value={customIconUrl}
-          appName={customName}
-          exeName={customExe}
-          allowAutoIcon
-          onChange={setCustomIconUrl}
-        />
-        <ButtonsEditor
-          idPrefix="custom-btn"
-          buttons={customButtons}
-          onChange={setCustomButtons}
-        />
-        <div className="form-grid-2">
-          <div className="field">
-            <label className="field-label" htmlFor="custom-category">
-              Category
-            </label>
-            <select
-              id="custom-category"
-              className="select"
-              value={customCategory}
-              onChange={(e) => setCustomCategory(e.target.value as Category)}
-            >
-              <option value="agent">Agent</option>
-              <option value="development">Development</option>
-              <option value="creative">Creative</option>
-              <option value="browser">Browser</option>
-              <option value="other">Other</option>
-            </select>
-          </div>
-          <NumberField
-            id="custom-priority"
-            label="Priority"
-            value={customPriority}
-            min={1}
-            max={100}
-            onChange={setCustomPriority}
-          />
-        </div>
-
-        {customError ? (
-          <p className="field-error" role="alert">
-            {customError}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="inspector-footer">
-        <div style={{ display: "flex", gap: "8px" }}>
-          <Button variant="primary" size="sm" onClick={submitCustomRule}>
-            Create rule
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setCreatingCustom(false);
-              if (drawerOpen) setDrawerOpen(false);
-            }}
-          >
-            Cancel
-          </Button>
-        </div>
-      </div>
-    </div>
+    <CustomRuleForm
+      drawerOpen={drawerOpen}
+      drawerCloseRef={drawerCloseRef}
+      onCreateRule={onCreateCustomRule}
+      onCreated={handleCustomCreated}
+      onCancel={requestCloseInspector}
+    />
   ) : draft && selectedRule ? (
-    <div className="inspector-shell" aria-label={`${draft.displayName} inspector`}>
-      {/* Sticky Header */}
-      <div className="inspector-header">
-        <div className="panel-head">
-          <div style={{ display: "flex", alignItems: "center", gap: "12px", minWidth: 0 }}>
-            <AppIcon
-              profileId={draft.id}
-              appKey={draft.key}
-              name={draft.displayName}
-              category={draft.category}
-              size={38}
-            />
-            <div style={{ minWidth: 0 }}>
-              <h2 className="panel-title">{draft.displayName || "Untitled rule"}</h2>
-              <p className="panel-desc">
-                {draft.company ?? "Local rule"} ·{" "}
-                {draft.source === "builtin"
-                  ? "Built-in"
-                  : draft.source === "custom"
-                    ? "Custom rule"
-                    : "Universal rule"}
-                {isNewRule ? " · Suggested defaults applied" : ""}
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {isDirty ? (
-              <StatusPill tone="warn" dot>
-                Unsaved changes
-              </StatusPill>
-            ) : trace.selectedRule?.id === draft.id ? (
-              <StatusPill tone="accent" dot>
-                {isLiveTransport ? "Active · Live" : "Selected"}
-              </StatusPill>
-            ) : draft.enabled ? (
-              <StatusPill tone="accent">Sharing enabled</StatusPill>
-            ) : (
-              <StatusPill tone="muted">Sharing disabled</StatusPill>
-            )}
-
-            {isNewRule ? <StatusPill tone="accent">Suggested defaults</StatusPill> : null}
-
-            {drawerOpen ? (
-              <button
-                ref={drawerCloseRef}
-                type="button"
-                className="icon-btn"
-                aria-label="Close inspector"
-                onClick={() => requestNav({ kind: "closeDrawer" })}
-              >
-                <Icon name="close" size={16} />
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        {pendingNav ? (
-          <div className="dirty-guard" role="alertdialog" aria-label="Unsaved changes confirmation">
-            <span>
-              You have unsaved edits to <strong>{selectedRule.displayName}</strong>.
-            </span>
-            <div className="dirty-guard-actions">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={async () => {
-                  const ok = await handleSave();
-                  if (ok) executeNav(pendingNav);
-                }}
-                disabled={saving}
-              >
-                Save &amp; continue
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setDraft(structuredClone(selectedRule));
-                  executeNav(pendingNav);
-                }}
-              >
-                Discard changes
-              </Button>
-              <Button variant="ghost" size="sm" autoFocus onClick={() => setPendingNav(null)}>
-                Stay
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      {/* Scrollable Body */}
-      <div className="inspector-scroll">
-        <SwitchRow
-          label="Eligible for sharing"
-          description="When on, SIGNAL can select this app for preview (and live Discord when authorized). New rules default to off."
-          checked={isNewRule ? draft.enabled : selectedRule.enabled}
-          pending={savingApproval}
-          onChange={async (checked) => {
-            if (isNewRule) {
-              setDraft({ ...draft, enabled: checked });
-              return;
-            }
-            setSavingApproval(true);
-            try {
-              if (await onToggleEnabled(draft.id, checked)) {
-                setDraft((current) =>
-                  current?.id === draft.id ? { ...current, enabled: checked } : current,
-                );
-              }
-            } finally {
-              setSavingApproval(false);
-            }
-          }}
-        />
-
-        {!isNewRule && selectedRule.automaticPackageKey ? (
-          <SwitchRow
-            label="Exclude from approved-app preview"
-            description="Keeps this package out of automatic preview, including when pinned."
-            checked={Boolean(selectedRule.excludedFromAutomation)}
-            pending={savingApproval}
-            onChange={async (excluded) => {
-              const key = selectedRule.automaticPackageKey;
-              if (!key) return;
-              setSavingApproval(true);
-              try {
-                await onSetAutomaticExclusion(key, excluded);
-              } finally {
-                setSavingApproval(false);
-              }
-            }}
-          />
-        ) : null}
-
-        {draft.identity === "basenameOnly" ? (
-          <div className="inline-alert">
-            <span>
-              <strong>Review identity:</strong> matched by executable name only without publisher
-              metadata.
-            </span>
-          </div>
-        ) : null}
-
-        <div className="apps-inspector-inline-preview">
-          {sanitized.status === "error" ? (
-            <div className="inline-alert is-danger" role="alert">
-              <span>
-                Draft preview unavailable: the text could not be sanitized. Raw draft text is not
-                shown here.
-              </span>
-            </div>
-          ) : null}
-          {previewRule ? (
-            <DiscordPreviewCard
-              rule={previewRule}
-              connection={connection}
-              elapsedMs={draftElapsedMs}
-              mode={settings.selectionMode}
-              neutralKey={settings.neutralArtwork.largeImage ?? "signal_neutral"}
-              live={settings.discordMode === "live"}
-              isDraft={isDirty || isNewRule}
-            />
-          ) : null}
-        </div>
-
-        <TextField
-          id="inspector-display-name"
-          label="Display name"
-          value={draft.displayName}
-          maxLength={64}
-          onChange={(val) => setDraft({ ...draft, displayName: val })}
-        />
-
-        <TextField
-          id="inspector-details"
-          label="Activity details"
-          value={draft.details}
-          placeholder="e.g. Working in workspace"
-          hint="Local file paths (C:\\...) and tokens are automatically redacted to [path hidden]."
-          maxLength={128}
-          onChange={(val) => setDraft({ ...draft, details: val })}
-        />
-
-        <TextField
-          id="inspector-state"
-          label="Activity state (optional)"
-          value={draft.state}
-          placeholder={
-            draft.bridgeSupported && draft.bridgeEnabled && settings.allowBridgeMetadata
-              ? "Blank uses opted-in bridge metadata"
-              : "e.g. Editing components"
-          }
-          hint={
-            draft.bridgeSupported
-              ? "Manual text overrides bridge metadata; leave blank to use bridge metadata when enabled."
-              : undefined
-          }
-          maxLength={128}
-          onChange={(val) => setDraft({ ...draft, state: val })}
-        />
-
-        <IconUrlField
-          id="inspector-icon-url"
-          value={draft.iconUrl ?? ""}
-          appName={draft.displayName}
-          exeName={draft.exeName}
-          allowAutoIcon={draft.source !== "builtin"}
-          onChange={(val) => setDraft({ ...draft, iconUrl: val || null })}
-        />
-
-        <ButtonsEditor
-          idPrefix="inspector-btn"
-          buttons={draft.buttons ?? []}
-          onChange={(buttons) => setDraft({ ...draft, buttons })}
-        />
-
-        <div className="field">
-          <label className="field-label" htmlFor="inspector-artwork-select">
-            Discord artwork
-          </label>
-          <select
-            id="inspector-artwork-select"
-            className="select"
-            value={draft.artwork.largeImage ?? ""}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                artwork: { ...draft.artwork, largeImage: e.target.value || null },
-              })
-            }
-          >
-            <option value="">Automatic (Auto-icon)</option>
-            <option value="signal_neutral">SIGNAL neutral fallback</option>
-            {AUTHORIZED_ARTWORK_KEYS
-              .filter((key) => key !== "signal_neutral")
-              .map((key) => (
-                <option key={key} value={key}>
-                  {AUTHORIZED_ARTWORK_LABELS[key] ?? key}
-                </option>
-              ))}
-          </select>
-        </div>
-
-        <SwitchRow
-          label="Show session elapsed timer"
-          checked={draft.showSessionTimer}
-          onChange={(checked) => setDraft({ ...draft, showSessionTimer: checked })}
-        />
-
-        <Disclosure
-          title="Advanced & technical details"
-          badge={<span className="pill pill-muted">{draft.capability}</span>}
-        >
-          <div className="form-grid-2">
-            <TextField
-              id="inspector-raw-asset"
-              label="Raw artwork key"
-              value={draft.artwork.largeImage ?? ""}
-              placeholder="signal_neutral"
-              mono
-              onChange={(val) =>
-                setDraft({
-                  ...draft,
-                  artwork: { ...draft.artwork, largeImage: val || null },
-                })
-              }
-            />
-            <NumberField
-              id="inspector-priority"
-              label="Selection priority"
-              value={draft.priority}
-              min={1}
-              max={100}
-              onChange={(val) => setDraft({ ...draft, priority: val })}
-            />
-          </div>
-
-          <div className="form-grid-2">
-            <TextField
-              id="inspector-large-text"
-              label="Large image text"
-              value={draft.artwork.largeText ?? ""}
-              maxLength={128}
-              onChange={(val) =>
-                setDraft({
-                  ...draft,
-                  artwork: { ...draft.artwork, largeText: val || null },
-                })
-              }
-            />
-            <TextField
-              id="inspector-small-asset"
-              label="Small image key"
-              value={draft.artwork.smallImage ?? ""}
-              maxLength={64}
-              mono
-              onChange={(val) =>
-                setDraft({
-                  ...draft,
-                  artwork: { ...draft.artwork, smallImage: val || null },
-                })
-              }
-            />
-          </div>
-          <TextField
-            id="inspector-small-text"
-            label="Small image text"
-            value={draft.artwork.smallText ?? ""}
-            maxLength={128}
-            onChange={(val) =>
-              setDraft({
-                ...draft,
-                artwork: { ...draft.artwork, smallText: val || null },
-              })
-            }
-          />
-
-          <TextField
-            id="inspector-appid-override"
-            label="Per-app Discord Application ID (optional)"
-            value={draft.discordAppId ?? ""}
-            placeholder="Uses global ID if blank"
-            mono
-            maxLength={20}
-            onChange={(val) => setDraft({ ...draft, discordAppId: val || null })}
-          />
-
-          {draft.bridgeSupported ? (
-            <SwitchRow
-              label="Use local bridge metadata"
-              description="Reads opt-in local JSON bridge metadata only when Activity state is blank and privacy allows it."
-              checked={draft.bridgeEnabled}
-              onChange={(checked) => setDraft({ ...draft, bridgeEnabled: checked })}
-            />
-          ) : null}
-
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Executable(s)</dt>
-              <dd className="mono">{draft.exeNames.join(", ")}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Canonical key</dt>
-              <dd className="mono">{draft.key}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Identity confidence</dt>
-              <dd>{draft.identity}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Observed counts</dt>
-              <dd>
-                {(() => {
-                  const run = runningApps.find(
-                    (r) => r.key === draft.key || r.profileId === draft.id,
-                  );
-                  return run
-                    ? `${run.windowCount} window · ${run.processCount} processes`
-                    : draft.running
-                      ? "Running (Running list hidden)"
-                      : "Not running";
-                })()}
-              </dd>
-            </div>
-          </dl>
-        </Disclosure>
-      </div>
-
-      {/* Sticky Action Footer */}
-      <div className="inspector-footer">
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={saving || (!isDirty && !isNewRule)}
-            onClick={() => void handleSave()}
-          >
-            {saving ? "Saving…" : isNewRule ? "Add application" : "Save changes"}
-          </Button>
-          {isDirty ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setDraft(structuredClone(selectedRule))}
-            >
-              Discard
-            </Button>
-          ) : null}
-        </div>
-
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="pin"
-            ariaLabel={`${settings.pinnedProfileId === draft.id ? "Unpin" : "Pin"} ${draft.displayName}`}
-            disabled={settings.pinnedProfileId !== draft.id &&
-              (!selectedRule.enabled || (settings.approvedAppAutomation && !selectedRule.approvedPackageRule))}
-            onClick={() =>
-              onPin(settings.pinnedProfileId === draft.id ? null : draft.id)
-            }
-          >
-            {settings.pinnedProfileId === draft.id ? "Unpin" : "Pin"}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => onResetRule(draft.id)}>
-            Reset defaults
-          </Button>
-          {draft.source !== "builtin" ? (
-            <Button
-              variant="danger"
-              size="sm"
-              icon="trash"
-              onClick={() => {
-                onDeleteRule(draft.id);
-                setDrawerOpen(false);
-              }}
-            >
-              Remove
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </div>
+    <RuleInspector
+      key={selectedRuleId ?? selectedRule.id}
+      draft={draft}
+      selectedRule={selectedRule}
+      isNewRule={isNewRule}
+      isDirty={isDirty}
+      saving={saving}
+      isLiveTransport={isLiveTransport}
+      isSelectedForPreview={trace.selectedRule?.id === draft.id}
+      isUltrawide={isUltrawide}
+      drawerOpen={drawerOpen}
+      drawerCloseRef={drawerCloseRef}
+      pendingNav={pendingNav}
+      previewRule={previewRule}
+      sanitizedStatus={sanitized.status}
+      previewStartMs={draftStartMs}
+      connection={connection}
+      settings={settings}
+      runningApps={runningApps}
+      updateDraft={updateDraft}
+      onCloseRequest={requestCloseInspector}
+      onSave={handleSave}
+      onDiscardDraft={() => {
+        if (selectedRule) setDraft(structuredClone(selectedRule));
+      }}
+      onDirtySave={async () => {
+        if (!pendingNav) return;
+        const nav = pendingNav;
+        const ok = await handleSave();
+        if (ok) executeNav(nav);
+      }}
+      onDirtyDiscard={() => {
+        if (!pendingNav) return;
+        const nav = pendingNav;
+        if (selectedRule) setDraft(structuredClone(selectedRule));
+        executeNav(nav);
+      }}
+      onDirtyStay={() => setPendingNav(null)}
+      onToggleEnabled={onToggleEnabled}
+      onResetRule={onResetRule}
+      onDeleteRule={handleDeleteRule}
+      onPin={onPin}
+    />
   ) : (
     <EmptyState
       icon="apps"
-      title="Select an application"
-      body="Choose an application from the list to inspect its sharing status, customize its Discord preview, or review its technical details."
+      title="Select an app"
+      body="Choose an app from the list to see how it looks on Discord and customize what it shows."
     />
   );
 
   return (
     <div className="apps-layout">
-      {/* Toolbar */}
       <div className="toolbar">
         <div className="toolbar-group">
           <Segmented<AppsTab>
             label="Application list view"
             value={tab}
             options={[
-              { value: "running", label: "Running", count: runningApps.length },
+              { value: "running", label: "Running", count: runningTabCount },
               { value: "installed", label: "Installed", count: catalog.length },
               { value: "configured", label: "Configured", count: rules.length },
             ]}
@@ -1316,8 +611,7 @@ export function ApplicationsView({
 
           <div className="toolbar-filters">
             <select
-              className="select"
-              style={{ width: "auto", minWidth: "130px" }}
+              className="select apps-filter-select"
               aria-label="Filter by category"
               value={category}
               onChange={(e) => setCategory(e.target.value as CategoryFilter)}
@@ -1331,21 +625,20 @@ export function ApplicationsView({
             </select>
 
             <select
-              className="select"
-              style={{ width: "auto", minWidth: "140px" }}
-              aria-label="Filter by sharing status"
+              className="select apps-filter-select apps-filter-select-wide"
+              aria-label="Filter by Discord status"
               value={eligibility}
               onChange={(e) => setEligibility(e.target.value as EligibilityFilter)}
             >
-              <option value="all">All states</option>
-              <option value="enabled">Sharing enabled</option>
-              <option value="disabled">Sharing disabled</option>
-              <option value="detected">Detected only</option>
+              <option value="all">All apps</option>
+              <option value="enabled">Shown on Discord</option>
+              <option value="disabled">Not shown</option>
+              <option value="detected">Not configured</option>
             </select>
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+        <div className="apps-toolbar-actions">
           {tab === "installed" ? (
             <Button
               variant="secondary"
@@ -1371,388 +664,85 @@ export function ApplicationsView({
       {tab === "installed" && catalogPartial ? (
         <div className="inline-alert" role="status">
           <span>
-            Installed catalog scan was partial; some shortcuts or registrations were unreadable.
+            Some installed apps could not be read from Start Menu shortcuts or Windows
+            registrations.
           </span>
         </div>
       ) : null}
 
-      {/* Master-Detail Split */}
+      {tab === "installed" && catalogError ? (
+        <div className="inline-alert is-danger" role="alert">
+          <span>{catalogError}</span>
+        </div>
+      ) : null}
+
       <div className="apps-split">
-        <section aria-label="Applications list">
-          {tab === "running" && settings.showRunningApps && hiddenRunningApps.length > 0 ? (
-            <div className="hidden-filter-row">
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={showHiddenApps ? "eyeOff" : "eye"}
-                ariaPressed={showHiddenApps}
-                ariaLabel={`${showHiddenApps ? "Hide hidden" : "Show hidden"} (${hiddenRunningApps.length})`}
-                onClick={() => setShowHiddenApps((current) => !current)}
-              >
-                {showHiddenApps
-                  ? `Hide hidden (${hiddenRunningApps.length})`
-                  : `Show hidden (${hiddenRunningApps.length})`}
-              </Button>
-            </div>
-          ) : null}
-          {tab === "running" ? (
-            !settings.showRunningApps ? (
-              <EmptyState
-                icon="shield"
-                title="Running discovery is off"
-                body="Turn on Running applications in Settings → Privacy to see observed desktop windows."
-              />
-            ) : filteredRunning.length === 0 ? (
-              <EmptyState
-                icon={hiddenRunningApps.length > 0 && !showHiddenApps ? "eyeOff" : "apps"}
-                title={
-                  hiddenRunningApps.length > 0 && !showHiddenApps
-                    ? "No visible running applications"
-                    : "No matching running applications"
-                }
-                body={
-                  hiddenRunningApps.length > 0 && !showHiddenApps
-                    ? "Hidden observed apps can be restored at any time with Show hidden."
-                    : "Try clearing your search or filters, or switch to Installed to configure an app before opening it."
-                }
-              />
-            ) : (
-              <ul className="app-list">
-                {filteredRunning.map((app) => {
-                  const rule = rules.find((r) => r.key === app.key || r.id === app.profileId) ?? null;
-                  const isMuted = !rule && mutedAppKeys.has(app.key);
-                  const isSelectedForPreview = trace.selectedRunning?.key === app.key;
-                  const isInspected = rule !== null && selectedRuleId === rule.id;
+        <AppsList
+          tab={tab}
+          rules={rules}
+          running={filteredRunning}
+          allRunningApps={runningApps}
+          hiddenRunningCount={hiddenRunningApps.length}
+          showHiddenApps={showHiddenApps}
+          onToggleShowHidden={() => setShowHiddenApps((current) => !current)}
+          noiseHiddenCount={noiseHiddenCount}
+          installed={filteredInstalled}
+          configured={sortedConfigured}
+          hasConfiguredRules={rules.length > 0}
+          selectedRuleId={selectedRuleId}
+          trace={trace}
+          isLiveTransport={isLiveTransport}
+          settings={settings}
+          mutedAppKeys={mutedAppKeys}
+          filtersActive={filtersActive}
+          movingRuleId={movingRuleId}
+          onOpenRule={(ruleId) => requestNav({ kind: "rule", ruleId })}
+          onCustomizeNew={handleConfigureNew}
+          onToggleRule={handleToggleRule}
+          onEnableUnconfigured={handleEnableUnconfigured}
+          onSetObservedAppMuted={onSetObservedAppMuted}
+          onMovePriority={(ruleId, direction) => void handleMovePriority(ruleId, direction)}
+        />
 
-                  return (
-                    <li
-                      key={app.key}
-                      className={`app-row ${isInspected ? "is-selected" : ""}`.trim()}
-                    >
-                      <button
-                        type="button"
-                        className="app-row-trigger"
-                        onClick={() =>
-                          rule
-                            ? requestNav({
-                                kind: "rule",
-                                ruleId: rule.id,
-                              })
-                            : handleConfigureNew({
-                                key: app.key,
-                                displayName: app.displayName,
-                                exeName: app.exeName,
-                                company: app.company ?? "",
-                                category: app.category,
-                                packageFamily: app.packageFamily,
-                                identity: app.identity,
-                              })
-                        }
-                      >
-                        <AppIcon
-                          profileId={rule?.id}
-                          appKey={rule?.key ?? app.key}
-                          name={rule?.displayName ?? app.displayName}
-                          category={rule?.category ?? app.category}
-                          size={32}
-                        />
-                        <div className="app-row-copy">
-                          <div className="app-row-title-line">
-                            <span className="app-row-name">
-                              {rule?.displayName ?? app.displayName}
-                            </span>
-                            {isSelectedForPreview ? (
-                              <StatusPill tone="accent" dot>
-                                {isLiveTransport ? "Active · Live" : "Selected"}
-                              </StatusPill>
-                            ) : rule?.enabled ? (
-                              <StatusPill tone="accent">Sharing enabled</StatusPill>
-                            ) : rule ? (
-                              <StatusPill tone="muted">Sharing disabled</StatusPill>
-                            ) : (
-                              <StatusPill tone="neutral">Detected</StatusPill>
-                            )}
-                          </div>
-                          <span className="app-row-intent">
-                            {app.foreground ? "In focus" : "Running in background"}
-                            {rule ? "" : " · Add local rule to configure"}
-                          </span>
-                        </div>
-                      </button>
-
-                      <div className="app-row-meta">
-                        <span className="app-clock">
-                          {app.elapsedMs !== null ? formatSessionClock(app.elapsedMs) : "—"}
-                        </span>
-                        {rule ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => requestNav({ kind: "rule", ruleId: rule.id })}
-                          >
-                            Inspect
-                          </Button>
-                        ) : (
-                          <>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon="plus"
-                              onClick={() =>
-                                handleConfigureNew({
-                                  key: app.key,
-                                  displayName: app.displayName,
-                                  exeName: app.exeName,
-                                  company: app.company ?? "",
-                                  category: app.category,
-                                  packageFamily: app.packageFamily,
-                                  identity: app.identity,
-                                })
-                              }
-                            >
-                              Configure
-                            </Button>
-                            {isMuted ? (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                icon="eye"
-                                ariaLabel={`Restore ${app.displayName}`}
-                                onClick={() => onUnmuteObservedApp(app.key)}
-                              >
-                                Restore
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                icon="eyeOff"
-                                ariaLabel={`Hide ${app.displayName}`}
-                                onClick={() => onMuteObservedApp(app.key)}
-                              >
-                                Hide
-                              </Button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )
-          ) : null}
-
-          {tab === "installed" ? (
-            filteredInstalled.length === 0 ? (
-              <EmptyState
-                icon="apps"
-                title="No matching installed entries"
-                body="Installed discovery scans Start Menu shortcuts and Windows uninstall registrations on demand."
-              />
-            ) : (
-              <ul className="app-list">
-                {filteredInstalled.map((entry) => {
-                  const rule = rules.find((r) => r.key === entry.key) ?? null;
-                  const isInspected = rule !== null && selectedRuleId === rule.id;
-
-                  return (
-                    <li
-                      key={entry.key}
-                      className={`app-row ${isInspected ? "is-selected" : ""}`.trim()}
-                    >
-                      <button
-                        type="button"
-                        className="app-row-trigger"
-                        onClick={() =>
-                          rule
-                            ? requestNav({
-                                kind: "rule",
-                                ruleId: rule.id,
-                              })
-                            : handleConfigureNew({
-                                key: entry.key,
-                                displayName: entry.displayName,
-                                exeName: entry.exeName,
-                                company: entry.company,
-                                category: entry.category,
-                                packageFamily: entry.packageFamily,
-                                identity: entry.identity,
-                              })
-                        }
-                      >
-                        <AppIcon
-                          profileId={rule?.id}
-                          appKey={rule?.key ?? entry.key}
-                          name={entry.displayName}
-                          category={entry.category}
-                          size={32}
-                        />
-                        <div className="app-row-copy">
-                          <div className="app-row-title-line">
-                            <span className="app-row-name">{entry.displayName}</span>
-                            {rule?.enabled ? (
-                              <StatusPill tone="accent">Sharing enabled</StatusPill>
-                            ) : rule ? (
-                              <StatusPill tone="muted">Sharing disabled</StatusPill>
-                            ) : entry.identity === "basenameOnly" ? (
-                              <StatusPill tone="warn">Review identity</StatusPill>
-                            ) : (
-                              <StatusPill tone="neutral">Detected</StatusPill>
-                            )}
-                          </div>
-                          <span className="app-row-intent">
-                            {entry.company || "Publisher unavailable"} ·{" "}
-                            {entry.sourceLabel}
-                          </span>
-                        </div>
-                      </button>
-
-                      <div className="app-row-meta">
-                        <Button
-                          variant={rule ? "ghost" : "secondary"}
-                          size="sm"
-                          onClick={() =>
-                            rule
-                              ? requestNav({ kind: "rule", ruleId: rule.id })
-                              : handleConfigureNew({
-                                  key: entry.key,
-                                  displayName: entry.displayName,
-                                  exeName: entry.exeName,
-                                  company: entry.company,
-                                  category: entry.category,
-                                  packageFamily: entry.packageFamily,
-                                  identity: entry.identity,
-                                })
-                          }
-                        >
-                          {rule ? "Inspect" : "Configure"}
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )
-          ) : null}
-
-          {tab === "configured" ? (
-            sortedConfigured.length === 0 ? (
-              <EmptyState
-                icon="apps"
-                title="No configured rules match"
-                body="Adjust your search or filters, or create a custom application rule."
-              />
-            ) : (
-              <ul className="app-list">
-                {sortedConfigured.map((rule, index) => {
-                  const isRunning =
-                    rule.running ||
-                    runningApps.some((r) => r.key === rule.key || r.profileId === rule.id);
-                  const isSelectedForPreview = trace.selectedRule?.id === rule.id;
-                  const isInspected = selectedRuleId === rule.id;
-
-                  return (
-                    <li
-                      key={rule.id}
-                      className={`app-row ${isInspected ? "is-selected" : ""}`.trim()}
-                    >
-                      <button
-                        type="button"
-                        className="app-row-trigger"
-                        onClick={() =>
-                          requestNav({
-                            kind: "rule",
-                            ruleId: rule.id,
-                          })
-                        }
-                      >
-                        <AppIcon
-                          profileId={rule.id}
-                          appKey={rule.key}
-                          name={rule.displayName}
-                          category={rule.category}
-                          size={32}
-                        />
-                        <div className="app-row-copy">
-                          <div className="app-row-title-line">
-                            <span className="app-row-name">{rule.displayName}</span>
-                            {isSelectedForPreview ? (
-                              <StatusPill tone="accent" dot>
-                                {isLiveTransport ? "Active · Live" : "Selected"}
-                              </StatusPill>
-                            ) : rule.enabled ? (
-                              <StatusPill tone="accent">Sharing enabled</StatusPill>
-                            ) : (
-                              <StatusPill tone="muted">Sharing disabled</StatusPill>
-                            )}
-                          </div>
-                          <span className="app-row-intent">
-                            {isRunning ? "Running" : "Idle"}
-                          </span>
-                        </div>
-                      </button>
-
-                      <div className="app-row-meta">
-                        <IconButton
-                          icon="chevronUp"
-                          label={`Move ${rule.displayName} up`}
-                          disabled={index === 0 || movingRuleId !== null}
-                          onClick={() => void handleMovePriority(rule.id, "up")}
-                        />
-                        <IconButton
-                          icon="chevronDown"
-                          label={`Move ${rule.displayName} down`}
-                          disabled={index === sortedConfigured.length - 1 || movingRuleId !== null}
-                          onClick={() => void handleMovePriority(rule.id, "down")}
-                        />
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => requestNav({ kind: "rule", ruleId: rule.id })}
-                        >
-                          Edit
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )
-          ) : null}
-        </section>
-
-        {/* Desktop Split-Pane Inspector */}
         {!drawerOpen ? <DesktopInspectorSlot>{inspectorBody}</DesktopInspectorSlot> : null}
 
-        {/* Wide/Ultrawide third column: simulated Discord appearance preview. */}
         <aside className="apps-ultrawide-preview" aria-label="Discord appearance preview rail">
-          {sanitized.status === "error" ? (
-            <div className="inline-alert is-danger" role="alert">
-              <span>Draft preview unavailable. Raw draft text is not shown.</span>
-            </div>
-          ) : null}
-          {previewRule ? (
-            <DiscordPreviewCard
-              rule={previewRule}
-              connection={connection}
-              elapsedMs={draftElapsedMs}
-              mode={settings.selectionMode}
-              neutralKey={settings.neutralArtwork.largeImage ?? "signal_neutral"}
-              live={settings.discordMode === "live"}
-              isDraft={isDirty || isNewRule}
-            />
+          {isUltrawide ? (
+            creatingCustom ? (
+              <div className="apps-preview-placeholder">
+                <div className="discord-section-head">
+                  <h3 className="discord-section-title">Discord appearance</h3>
+                  <span className="status-line">
+                    <span className="status-dot is-idle" aria-hidden="true" />
+                    <span className="status-text">Draft preview</span>
+                  </span>
+                </div>
+                <EmptyState
+                  icon="apps"
+                  title="Preview after you add it"
+                  body="Finish the new custom rule to see how it will appear on Discord."
+                />
+              </div>
+            ) : (
+              <DraftPreview
+                previewRule={previewRule}
+                sanitizedStatus={sanitized.status}
+                previewStartMs={draftStartMs}
+                connection={connection}
+                settings={settings}
+                isDraft={isDirty || isNewRule}
+              />
+            )
           ) : null}
         </aside>
       </div>
 
-      {/* Compact Slide-Over Drawer */}
       {drawerOpen ? (
         <div
           className="drawer-backdrop"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
-              requestNav({ kind: "closeDrawer" });
+              requestCloseInspector();
             }
           }}
         >
@@ -1771,15 +761,6 @@ export function ApplicationsView({
   );
 }
 
-function DesktopInspectorSlot({ children }: { children: React.ReactNode }) {
-  return (
-    <aside className="desktop-inspector-pane">
-      <style>{`
-        @media (max-width: 1079px) {
-          .desktop-inspector-pane { display: none; }
-        }
-      `}</style>
-      {children}
-    </aside>
-  );
+function DesktopInspectorSlot({ children }: { children: ReactNode }) {
+  return <aside className="desktop-inspector-pane">{children}</aside>;
 }

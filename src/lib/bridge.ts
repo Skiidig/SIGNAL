@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ActivityRecapView, BackgroundPreviewPreference, DashboardState, LogsPayload, SelectionMode, UpdateCheckResult } from "./types";
+import type { ActivityRecapView, DashboardState, LogsPayload, SelectionMode, UpdateCheckResult } from "./types";
 import type { UniversalApp, AppIcon, InstalledCatalogView, PreviewText } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -56,35 +56,22 @@ export async function subscribeState(
 export const commands = {
   updateConfig: (config: DashboardState["config"]) =>
     invokeCommand<DashboardState>("update_config", { config }),
-  setApprovedAppAutomation: (enabled: boolean) =>
-    invokeCommand<DashboardState>("set_approved_app_automation", { enabled }),
-  setBackgroundPreview: (preference: BackgroundPreviewPreference, enabled: boolean) =>
-    invokeCommand<DashboardState>("set_background_preview", { preference, enabled }),
-  setAutomaticExclusion: (key: string, excluded: boolean) =>
-    invokeCommand<DashboardState>("set_automatic_exclusion", { key, excluded }),
   setSelectionMode: (mode: SelectionMode) =>
     invokeCommand<DashboardState>("set_selection_mode", { mode }),
   pinProfile: (profileId: string | null) =>
     invokeCommand<DashboardState>("pin_profile", { profileId }),
   setProfileEnabled: (profileId: string, enabled: boolean) =>
     invokeCommand<DashboardState>("set_profile_enabled", { profileId, enabled }),
-  setProfilePriority: (profileId: string, priority: number) =>
-    invokeCommand<DashboardState>("set_profile_priority", { profileId, priority }),
   moveProfilePriority: (profileId: string, direction: "up" | "down") =>
     invokeCommand<DashboardState>("move_profile_priority", { profileId, direction }),
-  muteObservedApp: (key: string) =>
-    invokeCommand<DashboardState>("mute_observed_app", { key }),
-  unmuteObservedApp: (key: string) =>
-    invokeCommand<DashboardState>("unmute_observed_app", { key }),
+  setObservedAppMuted: (key: string, muted: boolean) =>
+    invokeCommand<DashboardState>("set_observed_app_muted", { key, muted }),
   upsertCustomProfile: (profile: Record<string, unknown>) =>
     invokeCommand<DashboardState>("upsert_custom_profile", { profile }),
-  deleteCustomProfile: (profileId: string) =>
-    invokeCommand<DashboardState>("delete_custom_profile", { profileId }),
   upsertUniversalApp: (app: UniversalAppDraft) =>
     invokeCommand<DashboardState>("upsert_universal_app", { app }),
-  deleteUniversalApp: (key: string) =>
-    invokeCommand<DashboardState>("delete_universal_app", { key }),
-  completeOnboarding: () => invokeCommand<DashboardState>("complete_onboarding"),
+  deleteProfile: (profileId: string) =>
+    invokeCommand<DashboardState>("delete_profile", { profileId }),
   listInstalledApps: (force = false) =>
     invokeCommand<InstalledCatalogView>("list_installed_apps", { force }),
   getAppIcon: (key: string) => invokeCommand<AppIcon>("get_app_icon", { key }),
@@ -98,12 +85,8 @@ export const commands = {
   }) => invokeCommand<PreviewText>("sanitize_activity_preview", input),
   activateLivePublication: () =>
     invokeCommand<DashboardState>("activate_live_publication"),
-  grantLiveConsent: () =>
-    invokeCommand<DashboardState>("grant_live_consent"),
-  revokeLiveConsent: () =>
-    invokeCommand<DashboardState>("revoke_live_consent"),
-  setBridgeEnabled: (profileId: string, enabled: boolean) =>
-    invokeCommand<DashboardState>("set_bridge_enabled", { profileId, enabled }),
+  setLiveConsent: (granted: boolean) =>
+    invokeCommand<DashboardState>("set_live_consent", { granted }),
   pause: () => invokeCommand<DashboardState>("pause_broadcasting"),
   resume: () => invokeCommand<DashboardState>("resume_broadcasting"),
   clearActivity: () => invokeCommand<DashboardState>("clear_activity"),
@@ -114,9 +97,8 @@ export const commands = {
   clearActivityRecap: () => invokeCommand<ActivityRecapView>("clear_activity_recap"),
   checkForUpdates: (force = false) =>
     invokeCommand<UpdateCheckResult>("check_for_updates", { force }),
-  openDiscordPortal: () => invokeCommand<void>("open_discord_portal"),
-  openBridgeFolder: () => invokeCommand<void>("open_bridge_folder"),
-  openLogFolder: () => invokeCommand<void>("open_log_folder"),
+  openTarget: (target: "portal" | "bridge" | "logs") =>
+    invokeCommand<void>("open_target", { target }),
   quit: () => invokeCommand<void>("quit_app"),
 };
 
@@ -126,7 +108,7 @@ export function errorMessage(error: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-/** Fields the owner may edit for an approved universal application. Identity,
+/** Fields the owner may edit for a universal application. Identity,
  * executable names and paths are resolved by the native runtime. */
 export type UniversalAppDraft = Pick<
   UniversalApp,
@@ -143,4 +125,4 @@ export type UniversalAppDraft = Pick<
   | "buttons"
   | "enabled"
   | "discordAppId"
-> & { existingEnabled?: boolean | null };
+>;

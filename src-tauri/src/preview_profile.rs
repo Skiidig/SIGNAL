@@ -342,6 +342,26 @@ impl Profile {
         let mut pending: Vec<_> = Vec::new();
         for name in DIRECTORIES {
             let dir = self.root.join(name);
+            if name == "webview" {
+                // Pin the WebView2 data directory itself so a junction or
+                // rename cannot redirect it, but never walk its contents:
+                // Chromium maintains thousands of ephemeral cache files that
+                // are not SIGNAL profile data and would exceed the audit
+                // limit on startup.
+                let exists = if present_only {
+                    match fs::symlink_metadata(&dir) {
+                        Ok(_) => true,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                        Err(_) => return Err("Could not inspect the SIGNAL profile.".into()),
+                    }
+                } else {
+                    true
+                };
+                if exists {
+                    let _directory = pin_directory(&dir)?;
+                }
+                continue;
+            }
             if present_only {
                 match fs::symlink_metadata(&dir) {
                     Ok(_) => pending.push(dir),
@@ -587,7 +607,7 @@ pub(crate) fn move_to_unused(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use signal_core::config::{BackgroundPreviewPreference, TransportMode, UniversalApp};
+    use signal_core::config::{TransportMode, UniversalApp};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixture(PathBuf);
@@ -628,7 +648,7 @@ mod tests {
         let config_path = profile.root().join("config/config.json");
         let lease = profile.acquire().unwrap();
         let mut config = crate::config_store::load(&config_path).config;
-        assert!(!config.background_preview.background);
+        assert!(!config.idle_detection.enabled);
         let key = "pkg:fixture.editor_fixture123";
         config.universal_apps.push(UniversalApp {
             key: key.into(),
@@ -638,13 +658,10 @@ mod tests {
             enabled: true,
             ..UniversalApp::default()
         });
-        config.automation.enabled = true;
-        config.automation.excluded_package_keys.insert(key.into());
         config.discord.mode = TransportMode::Live;
         config.discord.app_id = Some("111111111111111111".into());
-        config
-            .background_preview
-            .set(BackgroundPreviewPreference::Background, true);
+        config.idle_detection.enabled = true;
+        config.idle_detection.timeout_minutes = 30;
         crate::config_store::save(&config_path, &config).unwrap();
         drop(lease);
 
@@ -655,9 +672,8 @@ mod tests {
             crate::state::session_transport(false, reopened.discord.mode),
             TransportMode::Mock
         );
-        // Tray capability is compiled on, but reopening a profile registers
-        // nothing by itself; startup inspection is read-only and never repairs.
-        assert!(crate::tray::enabled());
+        // Reopening a profile registers nothing by itself; startup inspection
+        // is read-only and never repairs.
         assert!(!crate::platform::startup::is_registered(Some(profile.id())));
     }
 
@@ -796,6 +812,21 @@ mod tests {
     }
 
     #[test]
+    fn webview_cache_contents_are_not_audited_but_directory_stays_pinned() {
+        let fixture = Fixture::new();
+        let profile = fixture.profile();
+        drop(profile.acquire().unwrap());
+        let external = fixture.0.join("cache.bin");
+        fs::write(&external, b"cache").unwrap();
+        // A hard link inside webview/ would fail the ordinary-file audit used
+        // for SIGNAL profile data; Chromium cache files are intentionally not
+        // walked while the directory itself remains pinned and validated.
+        fs::hard_link(&external, profile.root().join("webview/cache.bin")).unwrap();
+        assert!(profile.acquire().is_ok());
+        assert_eq!(fs::read(&external).unwrap(), b"cache");
+    }
+
+    #[test]
     fn drive_root_extraction_is_dynamic() {
         assert_eq!(
             drive_root_wide(Path::new(r"C:\Users\Test\AppData\Local\SIGNAL\profiles"))
@@ -820,7 +851,7 @@ mod tests {
             "test/child",
             r"test\child",
             "C:relative",
-            r"D:\fixture\SIGNAL\V2-BUILD",
+            r"D:\GitHub\SIGNAL\Development\V2-BUILD",
             r"\\?\D:\other",
             "Name",
             "id. ",

@@ -190,12 +190,17 @@ pub fn running_apps(
     own_pid: u32,
     limit: usize,
 ) -> Vec<RunningApp> {
-    let by_pid: std::collections::BTreeMap<u32, &ProcessEntry> = snapshot
-        .processes
-        .iter()
-        .map(|process| (process.pid, process))
-        .collect();
+    let by_pid = snapshot.process_index();
+    running_apps_with_index(snapshot, registry, own_pid, limit, &by_pid)
+}
 
+pub fn running_apps_with_index<'a>(
+    snapshot: &'a DiscoverySnapshot,
+    registry: &Registry,
+    own_pid: u32,
+    limit: usize,
+    by_pid: &std::collections::BTreeMap<u32, &'a ProcessEntry>,
+) -> Vec<RunningApp> {
     let mut grouped: std::collections::BTreeMap<String, Accumulated> =
         std::collections::BTreeMap::new();
     let mut charts: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
@@ -204,7 +209,7 @@ pub fn running_apps(
     let foreground_key = snapshot
         .foreground_pid
         .filter(|pid| *pid != own_pid)
-        .and_then(|pid| resolve_root(pid, &by_pid))
+        .and_then(|pid| resolve_root(pid, by_pid))
         .map(entry_key)
         .filter(|key| !key.is_empty());
 
@@ -219,7 +224,7 @@ pub fn running_apps(
         if is_system_process(&process.exe_name) && !is_helper_process(&process.exe_name) {
             continue;
         }
-        let Some(root) = resolve_root(process.pid, &by_pid) else {
+        let Some(root) = resolve_root(process.pid, by_pid) else {
             continue;
         };
         charts.insert(process.pid, root.pid);

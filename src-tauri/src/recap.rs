@@ -6,7 +6,7 @@
 //! itself is the privacy-minimal signal-core document — app ID, display
 //! label, local date, active seconds, nothing else.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -155,40 +155,21 @@ fn sanitize_loaded(recap: &mut ActivityRecap) {
 }
 
 fn backup_corrupt(path: &Path) -> Option<PathBuf> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let backup = path.with_file_name(format!("activity-recap.corrupt-{stamp}.json"));
-    crate::preview_profile::move_to_unused(path, &backup)
-        .ok()
-        .map(|_| backup)
+    crate::persistence::backup_corrupt(path, "activity-recap")
 }
 
 /// Atomic replace via a per-process temp file in the same directory,
-/// `sync_all`, and rename — the same pattern as the config store, so a
-/// crash or power loss leaves either the old or the new document.
+/// `sync_all`, and rename: the same shared pattern as the config store, so
+/// a crash or power loss leaves either the old or the new document.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|_| "could not create the recap data directory".to_string())?;
-    }
-    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let failure = || "could not write the recap file".to_string();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|_| failure())?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(failure());
-    }
-    std::fs::rename(&temp, path).map_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-        failure()
+    crate::persistence::atomic_write(path, bytes).map_err(|error| match error {
+        crate::persistence::AtomicWriteError::CreateDir => {
+            "could not create the recap data directory".to_string()
+        }
+        crate::persistence::AtomicWriteError::Write
+        | crate::persistence::AtomicWriteError::Replace => {
+            "could not write the recap file".to_string()
+        }
     })
 }
 

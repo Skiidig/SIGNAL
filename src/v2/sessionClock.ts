@@ -15,6 +15,14 @@ import { formatClock } from "../lib/format";
 export const SESSION_CLOCK_TICK_MS = 1_000;
 
 /**
+ * True when the value is a usable Unix-ms session anchor (Rust uses 0 for
+ * "unknown"). Keeps anchor validation in one place for the clock leaf.
+ */
+export function hasSessionStart(startMs: number | null | undefined): startMs is number {
+  return typeof startMs === "number" && Number.isFinite(startMs) && startMs > 0;
+}
+
+/**
  * Elapsed milliseconds since an authoritative session start.
  *
  * Returns null when the start is absent, zero or malformed (Rust uses 0 for
@@ -25,9 +33,7 @@ export function elapsedMsSince(
   startMs: number | null | undefined,
   nowMs: number,
 ): number | null {
-  if (typeof startMs !== "number" || !Number.isFinite(startMs) || startMs <= 0) {
-    return null;
-  }
+  if (!hasSessionStart(startMs)) return null;
   if (!Number.isFinite(nowMs)) return null;
   return Math.max(0, Math.floor(nowMs - startMs));
 }

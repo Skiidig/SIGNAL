@@ -2,6 +2,39 @@
 
 All notable changes to this release candidate are recorded here. The project has not been published.
 
+## 2.3.0 — 18 December 2026
+
+Graphite UI refinement and architecture simplification. Builds default to live
+Discord capability (`live-discord`); publishing still requires explicit session
+arming. Existing `config.json` files load with no settings loss.
+
+### Added
+
+- **Today's activity on Overview.** Real local recap totals (today's tracked
+  time, app count, top apps) under the presence card; no fabricated stats.
+- **Recap app icons.** Recap and Overview rows resolve native/bundled app
+  icons; duplicate-label rows from legacy rules are merged for display.
+
+### Changed
+
+- **Monochrome Graphite design system.** Unified tokens/layout/components,
+  quiet status lines, and green reserved for brand/live/active switches only.
+- **Simplified Settings (General/Discord/Privacy), Diagnostics summary with
+  Technical details, and plain-language copy** throughout (no internal jargon).
+- **Applications flow.** Direct Show-on-Discord switches, single preview card,
+  unified artwork source, collapsible presence buttons.
+- **OpenCode desktop matching.** `opencode-desktop.exe`/`opencode-cli.exe`
+  classify into the built-in profile; duplicate universal rules are shadowed.
+- **Retired mock-only automation subsystem.** One selection model across
+  preview and live; legacy `automation` config keys are ignored on load.
+
+### Fixed
+
+- Overview timer no longer duplicates "elapsed"; system-noise apps (Discord,
+  Task Manager, AMWin-RichPresence) are hidden from default lists and counts.
+- Layout polish: inspector footer clipping, dialog focus containment, and
+  Diagnostics long-path wrapping.
+
 ## 2.2.1 — 17 December 2026
 
 Patch release hardening the 2.2.0 dashboard, detection, IPC, and release hygiene.

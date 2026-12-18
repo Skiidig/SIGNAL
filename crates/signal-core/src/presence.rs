@@ -260,15 +260,13 @@ fn build_assets(
         Some(url)
     } else if let Some(key) = profile_large_key {
         Some(key)
-    } else if !profile.builtin && !profile.suppress_auto_artwork {
+    } else if !profile.builtin {
         let resolved = resolve_app_icon(&profile.display_name, primary_exe, None);
         if resolved.starts_with("https://") {
             Some(resolved)
         } else {
             neutral_large_key.or(Some(resolved))
         }
-    } else if profile.suppress_auto_artwork {
-        neutral_large_key
     } else {
         neutral_large_key.or_else(|| Some(DEFAULT_SIGNAL_ASSET_KEY.to_string()))
     };
@@ -303,7 +301,7 @@ fn build_assets(
 }
 
 fn build_buttons(profile: &ResolvedProfile) -> Option<Vec<ActivityButton>> {
-    if profile.suppress_auto_artwork || profile.buttons.is_empty() {
+    if profile.buttons.is_empty() {
         return None;
     }
     let buttons: Vec<ActivityButton> = profile
@@ -476,13 +474,16 @@ mod tests {
             exe_names: vec!["pathapp.exe".into()],
             install_dir_hint: Some(r"C:\Secret".into()),
             activity_label: "Using C:\\Secret\\app".into(),
-            details: Some(r#"C:\Secret\details.txt"#.into()),
-            state: Some(r#"C:\Secret\state.txt"#.into()),
-            artwork: ArtworkConfig {
-                large_image: Some("signal_neutral".into()),
-                large_text: Some(r#"C:\Secret\large.txt"#.into()),
-                small_image: Some("signal_neutral".into()),
-                small_text: Some(r#"C:\Secret\small.txt"#.into()),
+            customization: crate::config::PresenceCustomization {
+                details: Some(r#"C:\Secret\details.txt"#.into()),
+                state: Some(r#"C:\Secret\state.txt"#.into()),
+                artwork: ArtworkConfig {
+                    large_image: Some("signal_neutral".into()),
+                    large_text: Some(r#"C:\Secret\large.txt"#.into()),
+                    small_image: Some("signal_neutral".into()),
+                    small_text: Some(r#"C:\Secret\small.txt"#.into()),
+                },
+                ..Default::default()
             },
             enabled: true,
             ..Default::default()
@@ -644,8 +645,11 @@ mod tests {
             display_name: "Audit Helper".into(),
             process_names: vec!["audit-helper.exe".into()],
             activity_label: "Local helper".into(),
-            details: Some("{model} {reasoning} {task}".into()),
-            state: Some("{reasoning}".into()),
+            customization: crate::config::PresenceCustomization {
+                details: Some("{model} {reasoning} {task}".into()),
+                state: Some("{reasoning}".into()),
+                ..Default::default()
+            },
             ..Default::default()
         });
         let profile = Registry::build(&config)
@@ -930,7 +934,10 @@ mod tests {
             id: "my-tool".into(),
             display_name: "My Tool".into(),
             process_names: vec!["my-tool.exe".into()],
-            icon_url: Some("https://cdn.example.com/icons/my-tool.png".into()),
+            customization: crate::config::PresenceCustomization {
+                icon_url: Some("https://cdn.example.com/icons/my-tool.png".into()),
+                ..Default::default()
+            },
             ..Default::default()
         });
         let profile = Registry::build(&config).get("my-tool").unwrap().clone();
@@ -1017,11 +1024,14 @@ mod tests {
                 key: key.into(),
                 display_name: display_name.into(),
                 exe_names: vec![exe.into()],
-                artwork: ArtworkConfig {
-                    large_image: configured_asset.map(str::to_string),
+                customization: crate::config::PresenceCustomization {
+                    artwork: ArtworkConfig {
+                        large_image: configured_asset.map(str::to_string),
+                        ..Default::default()
+                    },
+                    icon_url: None,
                     ..Default::default()
                 },
-                icon_url: None,
                 enabled: true,
                 ..Default::default()
             });
@@ -1045,11 +1055,14 @@ mod tests {
             key: "exe:unknown-app.exe#acme".into(),
             display_name: "Unknown Acme Tool".into(),
             exe_names: vec!["unknown-app.exe".into()],
-            artwork: ArtworkConfig {
-                large_image: Some("signal_neutral".into()),
+            customization: crate::config::PresenceCustomization {
+                artwork: ArtworkConfig {
+                    large_image: Some("signal_neutral".into()),
+                    ..Default::default()
+                },
+                icon_url: None,
                 ..Default::default()
             },
-            icon_url: None,
             enabled: true,
             ..Default::default()
         });

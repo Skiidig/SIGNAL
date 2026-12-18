@@ -114,7 +114,6 @@ pub fn run(iterations: usize, interval_ms: u64) -> Result<(), String> {
             processes: snapshot_processes,
             foreground_pid: crate::platform::foreground::current_pid(),
             idle_ms: crate::platform::foreground::idle_ms(),
-            resumed_from_sleep: false,
         };
         let observed = signal_core::universal::running_apps(
             &snapshot,

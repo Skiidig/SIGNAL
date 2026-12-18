@@ -8,28 +8,19 @@ export interface ToastItem {
 
 export type PillTone = "neutral" | "accent" | "warn" | "danger" | "muted";
 
-/** Shared second clock for session timers. Kept local to timer consumers. */
-export function useNow(intervalMs = 1000, active = true): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [intervalMs, active]);
-  return now;
-}
-
 export function StatusPill({
   tone = "neutral",
   dot = false,
+  live = false,
   children,
 }: {
   tone?: PillTone;
   dot?: boolean;
+  live?: boolean;
   children: ReactNode;
 }) {
   return (
-    <span className={`pill pill-${tone}`}>
+    <span className={`pill pill-${tone}${live ? " is-live" : ""}`}>
       {dot ? <span className="pill-dot" aria-hidden="true" /> : null}
       <span>{children}</span>
     </span>
@@ -297,6 +288,24 @@ export function NumberField({
   disabled?: boolean;
   onChange: (value: number) => void;
 }) {
+  const [draft, setDraft] = useState(() => String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    const parsed = trimmed === "" ? Number.NaN : Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, parsed));
+    setDraft(String(clamped));
+    if (clamped !== value) onChange(clamped);
+  };
+
   return (
     <div className="field">
       <label className="field-label" htmlFor={id}>
@@ -307,15 +316,19 @@ export function NumberField({
           id={id}
           type="number"
           className="input mono tabular"
-          value={value}
+          value={draft}
           min={min}
           max={max}
           step={step}
           disabled={disabled}
-          onChange={(e) => {
-            const parsed = Number(e.target.value);
-            if (!Number.isNaN(parsed)) {
-              onChange(Math.min(max, Math.max(min, parsed)));
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              setDraft(String(value));
             }
           }}
         />
@@ -386,7 +399,7 @@ export function ToastRegion({ toasts }: { toasts: ToastItem[] }) {
     <div className="toast-region" role="status" aria-live="polite">
       {toasts.map((item) => (
         <div key={item.id} className={`toast is-${item.tone}`}>
-          <Icon name={item.tone === "warn" ? "alert" : "check"} size={14} />
+          <Icon name={item.tone === "warn" || item.tone === "danger" ? "alert" : "check"} size={14} />
           <span>{item.message}</span>
         </div>
       ))}

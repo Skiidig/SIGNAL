@@ -6,11 +6,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use signal_core::config::{
-    validate_config, ArtworkConfig, BackgroundPreviewPreference, Config, CustomProfile,
-    IssueSeverity, PresenceButton, PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_PRIORITY,
-    MAX_UNIVERSAL_APPS, MIN_PRIORITY,
+    validate_config, ArtworkConfig, Config, CustomProfile, IssueSeverity, PresenceButton,
+    PriorityMove, UniversalApp, MAX_CUSTOM_PROFILES, MAX_UNIVERSAL_APPS,
 };
-use signal_core::identity::{is_automatic_package_key, is_valid_app_key};
+use signal_core::identity::is_valid_app_key;
 use signal_core::model::{Category, SelectionMode};
 use tauri::State;
 
@@ -96,11 +95,6 @@ pub fn pin_profile(
                 if !profile.enabled {
                     return Err("Enable the application before pinning it.".to_string());
                 }
-                if config.automation.enabled
-                    && signal_core::automation::approved_rule(config, &id).is_none()
-                {
-                    return Err("This profile is unavailable for approved-app preview.".into());
-                }
                 config.selection.pinned_profile_id = Some(id);
                 if config.selection.mode != SelectionMode::Paused {
                     config.selection.mode = SelectionMode::Pinned;
@@ -123,86 +117,56 @@ pub fn set_profile_enabled(
     profile_id: String,
     enabled: bool,
 ) -> Result<DashboardState, String> {
-    state.edit_config(|config| {
-        let builtin = signal_core::model::BUILTIN_PROFILE_IDS.contains(&profile_id.as_str());
-        let mut universal_disabled = false;
-        if builtin {
-            config.override_entry(&profile_id).enabled = Some(enabled);
-            if !config.automation.enabled
-                && !enabled
-                && config.selection.pinned_profile_id.as_deref() == Some(&profile_id)
-            {
-                config.selection.pinned_profile_id = None;
-                if config.selection.mode == SelectionMode::Pinned {
-                    config.selection.mode = SelectionMode::Foreground;
-                }
-            }
-        } else if let Some(profile) = config
-            .custom_profiles
-            .iter_mut()
-            .find(|profile| profile.id == profile_id)
-        {
-            profile.enabled = enabled;
-        } else if let Some(app) = config
-            .universal_apps
-            .iter_mut()
-            .find(|app| app.profile_id() == profile_id)
-        {
-            app.enabled = enabled;
-            universal_disabled = !enabled;
-        } else {
-            return Err("Unknown application profile.".to_string());
-        }
-        if !config.automation.enabled
-            && universal_disabled
-            && config.selection.pinned_profile_id.as_deref() == Some(&profile_id)
-        {
-            config.selection.pinned_profile_id = None;
-            if config.selection.mode == SelectionMode::Pinned {
-                config.selection.mode = SelectionMode::Foreground;
-            }
-        }
-        Ok(())
-    })
+    state.edit_config(|config| apply_profile_enabled(config, &profile_id, enabled))
 }
 
-#[tauri::command]
-pub fn set_profile_priority(
-    state: State<'_, Arc<AppState>>,
-    profile_id: String,
-    priority: i32,
-) -> Result<DashboardState, String> {
-    if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) {
-        return Err(format!(
-            "Priority must be between {MIN_PRIORITY} and {MAX_PRIORITY}."
-        ));
+fn apply_profile_enabled(
+    config: &mut Config,
+    profile_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let builtin = signal_core::model::BUILTIN_PROFILE_IDS.contains(&profile_id);
+    if builtin {
+        config.override_entry(profile_id).enabled = Some(enabled);
+    } else if let Some(profile) = config
+        .custom_profiles
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+    {
+        profile.enabled = enabled;
+    } else if let Some(app) = config
+        .universal_apps
+        .iter_mut()
+        .find(|app| app.profile_id() == profile_id)
+    {
+        app.enabled = enabled;
+    } else {
+        return Err("Unknown application profile.".to_string());
     }
+    if !enabled && config.selection.pinned_profile_id.as_deref() == Some(profile_id) {
+        config.selection.pinned_profile_id = None;
+        if config.selection.mode == SelectionMode::Pinned {
+            config.selection.mode = SelectionMode::Foreground;
+        }
+    }
+    Ok(())
+}
+
+/// Hides or restores an observed (unconfigured) app in the Running views.
+/// Display-only: never touches sharing rules or publication.
+#[tauri::command]
+pub fn set_observed_app_muted(
+    state: State<'_, Arc<AppState>>,
+    key: String,
+    muted: bool,
+) -> Result<DashboardState, String> {
     state.edit_config(|config| {
-        if config.set_profile_priority(&profile_id, priority) {
-            Ok(())
+        if muted {
+            config.mute_observed_app(&key).map(|_| ())
         } else {
-            Err("Unknown application profile.".to_string())
+            config.unmute_observed_app(&key).map(|_| ())
         }
     })
-}
-
-/// One-click Hide for an observed (unconfigured) app in the Running
-/// views. Display-only: never touches sharing rules or publication.
-#[tauri::command]
-pub fn mute_observed_app(
-    state: State<'_, Arc<AppState>>,
-    key: String,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| config.mute_observed_app(&key).map(|_| ()))
-}
-
-/// Restores a previously hidden observed app to the Running views.
-#[tauri::command]
-pub fn unmute_observed_app(
-    state: State<'_, Arc<AppState>>,
-    key: String,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| config.unmute_observed_app(&key).map(|_| ()))
 }
 
 /// One-step deterministic priority reorder for a configured rule.
@@ -229,7 +193,7 @@ pub fn upsert_custom_profile(
     state.edit_config(|config| {
         let mut candidate = profile;
         candidate.id = candidate.id.trim().to_ascii_lowercase();
-        candidate.icon_url = candidate.icon_url.filter(|url| !url.is_empty());
+        candidate.customization.icon_url = candidate.customization.icon_url.take().filter(|url| !url.is_empty());
         if signal_core::model::BUILTIN_PROFILE_IDS.contains(&candidate.id.as_str()) {
             return Err("That identifier is reserved by a built-in profile.".to_string());
         }
@@ -254,50 +218,6 @@ pub fn upsert_custom_profile(
         {
             return Err(issue_message(&issues));
         }
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn delete_custom_profile(
-    state: State<'_, Arc<AppState>>,
-    profile_id: String,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| {
-        let before = config.custom_profiles.len();
-        config
-            .custom_profiles
-            .retain(|profile| profile.id != profile_id);
-        if config.custom_profiles.len() == before {
-            return Err("Unknown custom profile.".to_string());
-        }
-        if !config.automation.enabled
-            && config.selection.pinned_profile_id.as_deref() == Some(&profile_id)
-        {
-            config.selection.pinned_profile_id = None;
-            if config.selection.mode == SelectionMode::Pinned {
-                config.selection.mode = SelectionMode::Foreground;
-            }
-        }
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn set_bridge_enabled(
-    state: State<'_, Arc<AppState>>,
-    profile_id: String,
-    enabled: bool,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| {
-        let registry = signal_core::registry::Registry::build(config);
-        let profile = registry
-            .get(&profile_id)
-            .ok_or_else(|| "Unknown application profile.".to_string())?;
-        if !profile.bridge_supported {
-            return Err("This application has no verified metadata bridge.".to_string());
-        }
-        config.override_entry(&profile_id).bridge_enabled = enabled;
         Ok(())
     })
 }
@@ -395,17 +315,16 @@ pub fn activate_live_publication(
 }
 
 #[tauri::command]
-pub fn grant_live_consent(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
-    state
-        .grant_live_consent()
-        .map_err(|issues| issue_message(&issues))
-}
-
-#[tauri::command]
-pub fn revoke_live_consent(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
-    state
-        .revoke_live_consent()
-        .map_err(|issues| issue_message(&issues))
+pub fn set_live_consent(
+    state: State<'_, Arc<AppState>>,
+    granted: bool,
+) -> Result<DashboardState, String> {
+    if granted {
+        state.grant_live_consent()
+    } else {
+        state.revoke_live_consent()
+    }
+    .map_err(|issues| issue_message(&issues))
 }
 
 #[tauri::command]
@@ -419,7 +338,6 @@ pub fn pause_broadcasting(state: State<'_, Arc<AppState>>) -> Result<DashboardSt
 #[serde(rename_all = "camelCase")]
 pub struct UniversalAppDraft {
     pub key: String,
-    pub existing_enabled: Option<bool>,
     pub display_name: String,
     pub category: Category,
     pub activity_label: String,
@@ -453,7 +371,6 @@ pub fn upsert_universal_app(
             .position(|existing| existing.key == key);
         let observation = state.observation(&key);
         let now = crate::logging::now_ms();
-        check_universal_edit(config, &key, app.existing_enabled)?;
 
         let mut rule = if let Some(index) = existing {
             config.universal_apps[index].clone()
@@ -523,7 +440,7 @@ pub fn upsert_universal_app(
         } else {
             config.universal_apps.push(rule);
         }
-        if !config.automation.enabled && !app.enabled
+        if !app.enabled
             && config.selection.pinned_profile_id.as_deref()
                 == Some(signal_core::identity::profile_id_for_key(&key).as_str())
         {
@@ -543,78 +460,46 @@ pub fn upsert_universal_app(
     })
 }
 
-fn check_universal_edit(config: &Config, key: &str, expected: Option<bool>) -> Result<(), String> {
-    if is_automatic_package_key(key) && config.universal_app(key).map(|app| app.enabled) != expected
-    {
-        return Err("Application approval changed. Reload the rule before saving.".into());
-    }
-    Ok(())
-}
-
+/// Deletes one configured custom or universal profile by its stable profile
+/// id. Built-in profiles cannot be deleted; they can only be disabled or
+/// reset to defaults.
 #[tauri::command]
-pub fn set_approved_app_automation(
+pub fn delete_profile(
     state: State<'_, Arc<AppState>>,
-    enabled: bool,
+    profile_id: String,
 ) -> Result<DashboardState, String> {
     state.edit_config(|config| {
-        config.automation.enabled = enabled;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn set_automatic_exclusion(
-    state: State<'_, Arc<AppState>>,
-    key: String,
-    excluded: bool,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| edit_automatic_exclusion(config, key, excluded))
-}
-
-fn edit_automatic_exclusion(
-    config: &mut Config,
-    key: String,
-    excluded: bool,
-) -> Result<(), String> {
-    if !is_automatic_package_key(&key) || (excluded && config.universal_app(&key).is_none()) {
-        return Err("Choose a saved application package.".into());
-    }
-    if excluded {
-        config.automation.excluded_package_keys.insert(key);
-    } else {
-        config.automation.excluded_package_keys.remove(&key);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn delete_universal_app(
-    state: State<'_, Arc<AppState>>,
-    key: String,
-) -> Result<DashboardState, String> {
-    state.edit_config(|config| {
-        let profile_id = signal_core::identity::profile_id_for_key(&key);
-        let before = config.universal_apps.len();
-        config.universal_apps.retain(|app| app.key != key);
-        if config.universal_apps.len() == before {
-            return Err("Unknown application.".to_string());
-        }
-        if !config.automation.enabled
-            && config.selection.pinned_profile_id.as_deref() == Some(profile_id.as_str())
+        let removed_custom = if let Some(index) = config
+            .custom_profiles
+            .iter()
+            .position(|profile| profile.id == profile_id)
         {
+            config.custom_profiles.remove(index);
+            true
+        } else {
+            false
+        };
+        let removed_universal = if removed_custom {
+            false
+        } else if let Some(index) = config
+            .universal_apps
+            .iter()
+            .position(|app| app.profile_id() == profile_id)
+        {
+            config.universal_apps.remove(index);
+            true
+        } else {
+            false
+        };
+        if !removed_custom && !removed_universal {
+            return Err("Unknown application profile.".to_string());
+        }
+        if config.selection.pinned_profile_id.as_deref() == Some(profile_id.as_str()) {
             config.selection.pinned_profile_id = None;
             if config.selection.mode == SelectionMode::Pinned {
                 config.selection.mode = SelectionMode::Foreground;
             }
         }
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub fn complete_onboarding(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
-    state.edit_config(|config| {
-        config.experience.onboarding_completed = true;
         Ok(())
     })
 }
@@ -670,15 +555,6 @@ pub fn set_startup_enabled(
     enabled: bool,
 ) -> Result<DashboardState, String> {
     state.set_startup_enabled(enabled)
-}
-
-#[tauri::command]
-pub fn set_background_preview(
-    state: State<'_, Arc<AppState>>,
-    preference: BackgroundPreviewPreference,
-    enabled: bool,
-) -> Result<DashboardState, String> {
-    state.save_background_preview(preference, enabled)
 }
 
 #[derive(Serialize)]
@@ -803,25 +679,29 @@ pub fn get_logs(state: State<'_, Arc<AppState>>, limit: Option<usize>) -> LogsPa
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenTarget {
+    Portal,
+    Bridge,
+    Logs,
+}
+
 #[tauri::command]
-pub fn open_discord_portal() -> Result<(), String> {
-    if !signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
-        return Err(
-            "Live Discord setup is not available in this preview build. No external page was opened."
-                .to_string(),
-        );
+pub fn open_target(state: State<'_, Arc<AppState>>, target: OpenTarget) -> Result<(), String> {
+    match target {
+        OpenTarget::Portal => {
+            if !signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
+                return Err(
+                    "Live Discord setup is not available in this preview build. No external page was opened."
+                        .to_string(),
+                );
+            }
+            crate::platform::shell::open_discord_portal()
+        }
+        OpenTarget::Bridge => crate::platform::shell::open_path(&state.paths().bridge_dir),
+        OpenTarget::Logs => crate::platform::shell::open_path(&state.paths().log_dir),
     }
-    crate::platform::shell::open_discord_portal()
-}
-
-#[tauri::command]
-pub fn open_bridge_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    crate::platform::shell::open_path(&state.paths().bridge_dir)
-}
-
-#[tauri::command]
-pub fn open_log_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    crate::platform::shell::open_path(&state.paths().log_dir)
 }
 
 #[tauri::command]
@@ -830,15 +710,8 @@ pub fn quit_app(state: State<'_, Arc<AppState>>) {
 }
 
 fn replace_runtime_config(current: &mut Config, config: Config) -> Result<(), String> {
-    if config.automation != current.automation || config.universal_apps != current.universal_apps {
-        return Err(
-            "Application rules or preview policy changed. Reload settings before saving.".into(),
-        );
-    }
-    if current.background_preview != config.background_preview {
-        return Err(
-            "Background preview preferences changed. Reload settings before saving.".into(),
-        );
+    if config.universal_apps != current.universal_apps {
+        return Err("Application rules changed. Reload settings before saving.".into());
     }
     let issues = validate_config(&config);
     if issues
@@ -930,12 +803,8 @@ mod tests {
     }
 
     #[test]
-    fn bulk_settings_cannot_set_or_reinstate_background_intent() {
+    fn bulk_settings_cannot_change_startup_registration() {
         let mut current = Config::default();
-        let stale = current.clone();
-        current.background_preview.startup = true;
-        assert!(replace_runtime_config(&mut current, stale).is_err());
-        assert!(current.background_preview.startup);
         let mut attempted_registration = current.clone();
         attempted_registration.startup.enabled = true;
         assert_eq!(
@@ -949,19 +818,18 @@ mod tests {
         assert!(replace_runtime_config(&mut current, unchanged).is_ok());
         current.startup.enabled = false;
         assert!(!current.startup.enabled);
-        assert!(serde_json::from_value::<BackgroundPreviewPreference>(json!("live")).is_err());
-        for name in ["background", "startup", "tray"] {
-            let parsed: BackgroundPreviewPreference = serde_json::from_value(json!(name)).unwrap();
-            let mut preferences = signal_core::config::BackgroundPreviewPreferences::default();
-            preferences.set(parsed, true);
-            assert_eq!(serde_json::to_value(preferences).unwrap()[name], true);
-        }
+        // Legacy background preview / detectAmwin keys are ignored by serde.
+        let legacy = json!({
+            "backgroundPreview": {"version": 1, "background": true, "startup": true, "tray": true},
+            "compatibility": {"detectAmwin": true, "autoPauseWithAmwin": false}
+        });
+        let parsed: Config = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed, Config::default());
     }
 
     #[test]
-    fn settings_cannot_reinstate_stale_approval_or_replace_its_matcher() {
+    fn settings_cannot_replace_saved_universal_rules() {
         let mut saved = Config::default();
-        saved.automation.enabled = true;
         saved.universal_apps.push(UniversalApp {
             key: "pkg:fixture.editor_fixture123".into(),
             display_name: "Fixture editor".into(),
@@ -970,49 +838,18 @@ mod tests {
             enabled: true,
             ..UniversalApp::default()
         });
-        let before_revocation = saved.clone();
-        saved.universal_apps[0].enabled = false;
-        let revoked = saved.clone();
-        assert!(replace_runtime_config(&mut saved, before_revocation).is_err());
-        assert!(check_universal_edit(&saved, &revoked.universal_apps[0].key, Some(true)).is_err());
-        let mut fabricated = revoked.clone();
+        let original = saved.clone();
+        let mut disabled = saved.clone();
+        disabled.universal_apps[0].enabled = false;
+        assert!(replace_runtime_config(&mut saved, disabled).is_err());
+        let mut fabricated = saved.clone();
         fabricated.universal_apps[0].exe_names = vec!["other.exe".into()];
         assert!(replace_runtime_config(&mut saved, fabricated).is_err());
-        let mut policy_edit = revoked.clone();
-        policy_edit.automation.enabled = false;
-        assert!(replace_runtime_config(&mut saved, policy_edit).is_err());
-        assert_eq!(saved, revoked);
+        assert_eq!(saved, original);
         let mut unrelated = saved.clone();
         unrelated.discovery.show_running_apps = false;
         replace_runtime_config(&mut saved, unrelated).unwrap();
         assert!(!saved.discovery.show_running_apps);
-    }
-
-    #[test]
-    fn automatic_exclusion_keeps_a_pin_unavailable_until_explicitly_cleared() {
-        let mut config = Config::default();
-        config.automation.enabled = true;
-        let key = "pkg:fixture.editor_fixture123".to_string();
-        let profile_id = signal_core::identity::profile_id_for_key(&key);
-        config.universal_apps.push(UniversalApp {
-            key: key.clone(),
-            display_name: "Fixture editor".into(),
-            exe_names: vec!["fixture.exe".into()],
-            package_family: Some("fixture.editor_fixture123".into()),
-            enabled: true,
-            ..UniversalApp::default()
-        });
-        config.selection.pinned_profile_id = Some(profile_id.clone());
-        config.selection.mode = SelectionMode::Pinned;
-        edit_automatic_exclusion(&mut config, key.clone(), true).unwrap();
-        assert!(signal_core::automation::approved_rule(&config, &profile_id).is_none());
-        assert_eq!(config.selection.mode, SelectionMode::Pinned);
-        assert_eq!(
-            config.selection.pinned_profile_id.as_deref(),
-            Some(profile_id.as_str())
-        );
-        edit_automatic_exclusion(&mut config, key, false).unwrap();
-        assert!(signal_core::automation::approved_rule(&config, &profile_id).is_some());
     }
 
     #[test]
@@ -1027,6 +864,48 @@ mod tests {
             assert!(error.contains("obsolete application-name preference"));
             assert!(error.contains("Reload Settings"));
         }
+    }
+
+    #[test]
+    fn disabling_a_custom_profile_clears_its_pin() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "custom-pinned".into(),
+            display_name: "Custom Pinned".into(),
+            process_names: vec!["custom-pinned.exe".into()],
+            enabled: true,
+            ..CustomProfile::default()
+        });
+        config.selection.pinned_profile_id = Some("custom-pinned".into());
+        config.selection.mode = SelectionMode::Pinned;
+
+        apply_profile_enabled(&mut config, "custom-pinned", false).unwrap();
+        assert!(!config.custom_profiles[0].enabled);
+        assert_eq!(config.selection.pinned_profile_id, None);
+        assert_eq!(config.selection.mode, SelectionMode::Foreground);
+        assert!(apply_profile_enabled(&mut config, "missing", false).is_err());
+    }
+
+    #[test]
+    fn disabling_a_universal_profile_clears_its_pin() {
+        let mut config = Config::default();
+        let app = UniversalApp {
+            key: "pkg:fixture.editor_fixture123".into(),
+            display_name: "Fixture editor".into(),
+            exe_names: vec!["fixture.exe".into()],
+            package_family: Some("fixture.editor_fixture123".into()),
+            enabled: true,
+            ..UniversalApp::default()
+        };
+        let profile_id = app.profile_id();
+        config.universal_apps.push(app);
+        config.selection.pinned_profile_id = Some(profile_id.clone());
+        config.selection.mode = SelectionMode::Pinned;
+
+        apply_profile_enabled(&mut config, &profile_id, false).unwrap();
+        assert!(!config.universal_apps[0].enabled);
+        assert_eq!(config.selection.pinned_profile_id, None);
+        assert_eq!(config.selection.mode, SelectionMode::Foreground);
     }
 
     #[test]

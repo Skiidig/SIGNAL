@@ -1,11 +1,10 @@
-// Production view models for the approved Precision Utility UI.
+// Production view models for the Precision Utility UI.
 // These are derived from DashboardState; they never invent data and never
 // become an alternate source of truth.
 
 import type {
   ArtworkConfig,
   AppSource,
-  BackgroundPreviewPreferences,
   CapabilityLevel,
   Category,
   ConnectionInfo,
@@ -32,9 +31,6 @@ export interface UiRule {
   identity: IdentityConfidence;
   source: AppSource;
   enabled: boolean;
-  approvedPackageRule?: boolean;
-  automaticPackageKey?: string;
-  excludedFromAutomation?: boolean;
   priority: number;
   details: string;
   state: string;
@@ -67,19 +63,12 @@ export interface UiRunningApp {
   configured: boolean;
   enabled: boolean;
   sessionStartMs: number | null;
-  /**
-   * Elapsed milliseconds since the authoritative session start, derived on each
-   * dashboard tick. Null when the native start is absent or invalid, so the UI
-   * never claims a timer that does not exist.
-   */
-  elapsedMs: number | null;
 }
 
-export type SettingsGroup = "general" | "discord" | "sharing" | "privacy" | "advanced";
+export type SettingsGroup = "general" | "discord" | "privacy";
 
 export interface UiSettings {
   selectionMode: SelectionMode;
-  approvedAppAutomation: boolean;
   pinnedProfileId: string | null;
   discordMode: "mock" | "live";
   livePublicationAvailable: boolean;
@@ -90,8 +79,7 @@ export interface UiSettings {
   showTaskState: boolean;
   switchDebounceMs: number;
   fallbackToPriority: boolean;
-  /** Unified idle/AFK pause: effective state of the legacy `idle` and
-   * Smart AFK `idleDetection` sections (off when both are off). */
+  /** Canonical idle/AFK pause gate (`config.idleDetection`). */
   smartAfkEnabled: boolean;
   smartAfkTimeoutMinutes: number;
   /** Canonical keys hidden from default Running views (display-only). */
@@ -113,15 +101,9 @@ export interface UiSettings {
   startupEnabled: boolean;
   startupRegistered: boolean;
   startupChangeAllowed: boolean;
-  backgroundPreview: BackgroundPreviewPreferences;
   automaticConnectionIntent: DashboardState["environment"]["automaticConnectionIntent"];
-  detectAmwin: boolean;
-  autoPauseWithAmwin: boolean;
   logLevel: LogLevel;
   retainEntries: number;
-  reconnectInitialMs: number;
-  reconnectMaxMs: number;
-  jitterPercent: number;
   checkForUpdates: boolean;
 }
 
@@ -134,7 +116,6 @@ export interface UiTrace {
    * (for CLI-only agents or when the running list is hidden).
    */
   selectedSessionStartMs: number | null;
-  selectedElapsedMs: number | null;
   reason: string;
   source: SelectionSource | null;
   previewBlockedReason: string | null;

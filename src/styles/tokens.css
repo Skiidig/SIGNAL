@@ -3,56 +3,79 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  /* Neutral charcoal surfaces */
-  --bg-canvas: #111211;
-  --bg-rail: #141514;
-  --bg-surface-recessed: #151615;
-  --bg-surface: #1A1B1A;
-  --bg-surface-elevated: #222322;
-  --bg-hover: #262826;
-  --bg-selected: rgba(182, 220, 149, 0.08);
+  /* Monochrome graphite surfaces */
+  --bg-canvas: #0E0F11;
+  --bg-rail: #0B0C0E;
+  --bg-surface-recessed: #121417;
+  --bg-surface: #15171A;
+  --bg-surface-elevated: #1C1F24;
+  --bg-hover: #1C1F24;
+  --bg-selected: rgba(255, 255, 255, 0.055);
 
-  /* Borders */
-  --border-subtle: #252725;
-  --border-default: #303330;
-  --border-strong: #444844;
-  --border-selected: #415239;
+  /* Borders: quiet structure plus 3:1+ control outlines */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.09);
+  --border-control: rgba(255, 255, 255, 0.34);
+  --border-strong: rgba(255, 255, 255, 0.48);
+  --border-selected: rgba(255, 255, 255, 0.2);
 
-  /* Typography */
-  --text-primary: #ECEEEB;
-  --text-secondary: #B4B8B2;
-  --text-muted: #939891;
-  --text-disabled: #686C66;
+  /* Typography colors (verified >=4.5:1 on canvas/surface/elevated) */
+  --text-primary: #F3F4F6;
+  --text-secondary: #8E95A2;
+  --text-muted: #838A97;
+  --text-disabled: #6B7280;
 
-  /* Semantic accents */
-  --accent: #B6DC95;
-  --accent-hover: #C5E5A8;
-  --accent-ink: #12180D;
-  --accent-soft: rgba(182, 220, 149, 0.12);
-  --accent-border: rgba(182, 220, 149, 0.34);
+  /* Monochrome interaction accent */
+  --accent: #F3F4F6;
+  --accent-hover: #FFFFFF;
+  --accent-ink: #0E0F11;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --accent-border: rgba(255, 255, 255, 0.18);
+  --focus-ring: #F3F4F6;
 
+  /* Reserved SIGNAL green: brand mark, live status dot, active switches only */
+  --signal-green: #B6DC95;
+  --signal-green-muted: #647A52;
+
+  /* Semantic warning and danger (used sparingly for real states) */
   --warn: #E2A952;
-  --warn-soft: rgba(226, 169, 82, 0.12);
-  --warn-border: rgba(226, 169, 82, 0.34);
-
+  --warn-soft: rgba(226, 169, 82, 0.1);
+  --warn-border: rgba(226, 169, 82, 0.28);
   --danger: #F28B82;
-  --danger-soft: rgba(242, 139, 130, 0.12);
-  --danger-border: rgba(242, 139, 130, 0.34);
+  --danger-soft: rgba(242, 139, 130, 0.1);
+  --danger-border: rgba(242, 139, 130, 0.3);
 
-  /* System Typography (no external downloads) */
+  /* System typography (no external downloads) */
   --font-sans:
     "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 
-  /* Spacing scale: 4, 8, 12, 16, 24, 32 */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-6: 24px;
-  --space-8: 32px;
+  /* Type scale: 12px floor, rem-based roles */
+  --type-xs: 0.75rem;
+  --type-sm: 0.8125rem;
+  --type-base: 0.875rem;
+  --type-md: 0.9375rem;
+  --type-lg: 1.25rem;
+  --type-xl: 1.375rem;
+  --type-2xl: 1.5rem;
 
-  /* Radii */
+  /* Unitless line heights by role */
+  --leading-tight: 1.2;
+  --leading-heading: 1.3;
+  --leading-snug: 1.4;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.55;
+
+  /* Spacing scale: 4, 8, 12, 16, 24, 32 */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* Shape scale: 4 nested / 6 controls / 10 containers / 12 overlays / pill */
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 12px;
@@ -66,16 +89,20 @@
   /* Layout geometry */
   --rail-w: 204px;
   --topbar-h: 52px;
-  --page-pad-x: clamp(16px, 2.5vw, 40px);
+  --page-pad-x: clamp(24px, 2.5vw, 40px);
   --page-pad-y: 20px;
   --page-max: 1240px;
-  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+html {
+  font-size: 100%;
 }
 
 html,
@@ -87,21 +114,27 @@ body,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 16px;
-  line-height: 1.45;
+  font-size: var(--type-base);
+  line-height: var(--leading-normal);
   overflow: hidden;
 }
 
 ::selection {
-  background: rgba(182, 220, 149, 0.24);
+  background: rgba(243, 244, 246, 0.22);
   color: var(--text-primary);
 }
 
 input,
 textarea,
 select {
-  caret-color: var(--accent);
+  caret-color: var(--text-primary);
   font-family: inherit;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
 }
 
 button,
@@ -117,7 +150,7 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   scroll-margin-top: 64px;
   scroll-margin-bottom: 24px;
@@ -126,7 +159,7 @@ textarea {
 /* Dark themed thin scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-default) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -139,14 +172,14 @@ textarea {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: var(--border-default);
+  background: rgba(255, 255, 255, 0.16);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--border-strong);
+  background: rgba(255, 255, 255, 0.28);
   border: 2px solid transparent;
   background-clip: content-box;
 }
@@ -174,19 +207,19 @@ textarea {
 .skip-link {
   position: fixed;
   top: -100px;
-  left: 12px;
+  left: var(--space-3);
   z-index: 900;
-  padding: 8px 12px;
+  padding: var(--space-2) var(--space-3);
   background: var(--accent);
   color: var(--accent-ink);
   border-radius: var(--radius-sm);
-  font-size: 0.8125rem;
+  font-size: var(--type-sm);
   font-weight: 600;
   text-decoration: none;
 }
 
 .skip-link:focus {
-  top: 12px;
+  top: var(--space-3);
 }
 
 /* Density adjustments */

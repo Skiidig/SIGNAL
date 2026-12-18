@@ -1,8 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { PresenceCard } from "../components/PresenceCard";
-import { AppGlyph } from "../components/ui";
+import { DiscordPreviewCard } from "../v2/DiscordPreviewCard";
+import { AppIcon } from "../v2/Icons";
+import type { UiRule } from "../v2/types";
 import { getMockState, resolveEffectiveArtwork } from "../dev/mock";
 import {
   getAuthorizedAssetPreview,
@@ -48,28 +49,51 @@ describe("appArtwork caller-controlled key handling", () => {
 
   it("does not turn a persisted constructor artwork key into a URL or visible key", () => {
     const state = getMockState();
+    const rule: UiRule = {
+      id: "opencode",
+      key: "exe:opencode.exe",
+      displayName: "OpenCode",
+      exeNames: ["opencode.exe"],
+      exeName: "opencode.exe",
+      company: null,
+      category: "agent",
+      packageFamily: null,
+      identity: "basenameOnly",
+      source: "builtin",
+      enabled: true,
+      priority: 10,
+      details: "AI coding agent",
+      state: "",
+      showSessionTimer: false,
+      bridgeSupported: false,
+      bridgeEnabled: false,
+      artwork: {
+        largeImage: "constructor",
+        largeText: null,
+        smallImage: null,
+        smallText: null,
+      },
+      iconUrl: null,
+      buttons: [],
+      discordAppId: null,
+      capability: "L1",
+      activityLabel: "Coding",
+      addedAtMs: 0,
+      running: true,
+      sessionStartMs: null,
+    };
     render(
-      createElement(PresenceCard, {
-        presence: state.presence,
+      createElement(DiscordPreviewCard, {
+        presence: null,
+        rule,
         connection: state.connection,
-        override: {
-          details: "AI coding agent",
-          state: "",
-          showTimer: false,
-          artwork: {
-            largeImage: "constructor",
-            largeText: null,
-            smallImage: null,
-            smallText: null,
-          },
-          displayName: "OpenCode",
-          title: "OpenCode",
-          profileId: "opencode",
-        },
+        startMs: null,
+        mode: "foreground",
+        isDraft: true,
       }),
     );
 
-    expect(screen.getByLabelText("Rich Presence preview")).toBeInTheDocument();
+    expect(screen.getByLabelText("Discord Rich Presence preview")).toBeInTheDocument();
     expect(screen.queryByText("constructor")).not.toBeInTheDocument();
     expect(document.querySelector('img[src*="constructor"]')).toBeNull();
     expect(document.querySelector('img[src="/assets/agents/opencode.png"]')).not.toBeNull();
@@ -77,7 +101,7 @@ describe("appArtwork caller-controlled key handling", () => {
 
   it("renders an initials-only application glyph", () => {
     const { container } = render(
-      createElement(AppGlyph, {
+      createElement(AppIcon, {
         name: "Constructor",
         category: "other",
       }),
@@ -184,6 +208,9 @@ describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
     );
     expect(resolveAutoIconUrl("Zen Browser", "zen.exe")).toBe(
       "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/zen-browser.png",
+    );
+    expect(resolveAutoIconUrl("OpenCode", "opencode-desktop.exe")).toBe(
+      "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/opencode.png",
     );
     expect(resolveAutoIconUrl("AutoCAD Architecture 2027", "acad.exe")).toBe(
       "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/autocad.png",

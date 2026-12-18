@@ -12,6 +12,37 @@ function Invoke-Checked {
     if ($LASTEXITCODE) { throw "$Command exited with code $LASTEXITCODE" }
 }
 
+function Assert-LiveDiscordBinary {
+    param([Parameter(Mandatory)][string]$Exe)
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
+        throw "Live Discord assertion failed: binary not found: $Exe"
+    }
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $out = Join-Path $env:TEMP "signal-live-gate-$PID-$tag.out.txt"
+    $err = Join-Path $env:TEMP "signal-live-gate-$PID-$tag.err.txt"
+    try {
+        $proc = Start-Process -FilePath $Exe -ArgumentList @('--isolation-report') -Wait -PassThru `
+            -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+        if ($proc.ExitCode -ne 0) {
+            $stderr = if (Test-Path -LiteralPath $err) { (Get-Content -LiteralPath $err -Raw).Trim() } else { '' }
+            throw "Live Discord assertion failed for $Exe (exit $($proc.ExitCode)): $stderr"
+        }
+        $report = (Get-Content -LiteralPath $out -Raw) | ConvertFrom-Json
+        if ($report.live_publication_available -ne $true) {
+            throw "Live Discord assertion failed for $Exe : live_publication_available is not true."
+        }
+        if ($report.capability_transport -cne 'live') {
+            throw "Live Discord assertion failed for $Exe : capability_transport is '$($report.capability_transport)', expected 'live'."
+        }
+        if ("$($report.publication_scope)" -notlike 'Live publication build*') {
+            throw "Live Discord assertion failed for $Exe : publication_scope is '$($report.publication_scope)'."
+        }
+        Write-Host "[ok] live Discord binary verified: $Exe"
+    } finally {
+        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Resolve-BuildArch {
     param([string]$Requested)
     if ($Requested) { return $Requested }
@@ -65,15 +96,16 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
 $env:CARGO_TARGET_DIR = Join-Path $Repo 'target'
 
 Invoke-Checked node @('packaging/release-notices.mjs', '--target', $Target)
-Invoke-Checked node @($Cli, 'build', '--ci', '--target', $Target, '--no-bundle', '--', '--locked')
+Invoke-Checked node @($Cli, 'build', '--ci', '--target', $Target, '--no-bundle', '--features', 'live-discord', '--', '--locked')
 Invoke-Checked cargo @('build', '--locked', '--release', '-p', 'signal', '--target', $Target,
-    '--features', 'tauri/custom-protocol', '--example', 'ci_release_probe')
+    '--features', 'tauri/custom-protocol,live-discord', '--example', 'ci_release_probe')
 Copy-Item -LiteralPath "$BinaryDir/examples/ci_release_probe.exe" -Destination "$Output/fixtures/"
 Copy-Item -LiteralPath "$BinaryDir/signal.exe" -Destination "$Output/portable/signal.exe"
+Assert-LiveDiscordBinary -Exe "$Output/portable/signal.exe"
 Copy-Item -LiteralPath $Notices -Destination "$Output/portable/notices" -Recurse
 
 $bundleArgs = @($Cli, 'bundle', '--ci', '--target', $Target, '--bundles', 'nsis',
-    '--no-sign', '--no-binary-patching', '--config', $Config)
+    '--features', 'live-discord', '--no-sign', '--no-binary-patching', '--config', $Config)
 Invoke-Checked node $bundleArgs
 Copy-Item -LiteralPath "$InstallerDir/$Installer" -Destination "$Output/assets/$Installer"
 

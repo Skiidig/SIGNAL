@@ -32,6 +32,7 @@ mod engine;
 mod lifecycle;
 mod logging;
 mod monitor;
+mod persistence;
 mod platform;
 mod presence_transport;
 mod preview_profile;
@@ -171,7 +172,7 @@ fn isolation_report(paths: &state::AppPaths) -> serde_json::Value {
         "single_instance_event": platform::instance::EVENT_NAME_TEXT,
         "publisher_lease_mutex": platform::instance::PUBLISHER_LEASE_MUTEX_NAME_TEXT,
         "tray_id": platform::instance::TRAY_ID,
-        "tray_enabled": tray::enabled(),
+        "tray_enabled": true,
         "startup_value_name": platform::startup::RESERVED_VALUE_NAME,
         "startup_changes_allowed": platform::startup::changes_allowed(),
         "live_publication_available": signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
@@ -244,14 +245,17 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
                 preview_profile::pin_directory(&paths.webview_dir)?;
             }
             let handle = app.handle().clone();
-            let state = AppState::bootstrap(handle.clone(), paths.clone())?;
+            let state = AppState::bootstrap(
+                handle.clone(),
+                paths.clone(),
+                profile_id,
+                publisher_lease_held,
+            )?;
             app.manage(state.clone());
             app.manage(guard.clone());
             if let Some(lease_guard) = publisher_lease {
                 app.manage(Arc::new(lease_guard));
             }
-            state.note_profile_id(profile_id);
-            state.note_publisher_lease(publisher_lease_held);
             let window = app
                 .config()
                 .app
@@ -310,28 +314,19 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             commands::get_activity_recap,
             commands::clear_activity_recap,
             commands::update_config,
-            commands::set_approved_app_automation,
-            commands::set_background_preview,
-            commands::set_automatic_exclusion,
             commands::set_selection_mode,
             commands::pin_profile,
             commands::set_profile_enabled,
-            commands::set_profile_priority,
             commands::move_profile_priority,
-            commands::mute_observed_app,
-            commands::unmute_observed_app,
+            commands::set_observed_app_muted,
             commands::upsert_custom_profile,
-            commands::delete_custom_profile,
             commands::upsert_universal_app,
-            commands::delete_universal_app,
-            commands::complete_onboarding,
+            commands::delete_profile,
             commands::list_installed_apps,
             commands::get_app_icon,
             commands::sanitize_activity_preview,
             commands::activate_live_publication,
-            commands::grant_live_consent,
-            commands::revoke_live_consent,
-            commands::set_bridge_enabled,
+            commands::set_live_consent,
             commands::pause_broadcasting,
             commands::resume_broadcasting,
             commands::clear_activity,
@@ -339,9 +334,7 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             commands::set_startup_enabled,
             commands::get_logs,
             commands::check_for_updates,
-            commands::open_discord_portal,
-            commands::open_bridge_folder,
-            commands::open_log_folder,
+            commands::open_target,
             commands::quit_app,
         ]);
 

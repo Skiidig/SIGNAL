@@ -1,3 +1,11 @@
+!macro NSIS_HOOK_PREINSTALL
+  ; Stop a tray-resident SIGNAL so the previous uninstaller can replace
+  ; files locked by the running process during an in-place upgrade.
+  DetailPrint "Stopping running SIGNAL..."
+  nsExec::ExecToLog 'taskkill /IM signal.exe /F'
+  Sleep 500
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "SIGNAL V2.1 Preview"
