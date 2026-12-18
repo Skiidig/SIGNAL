@@ -788,6 +788,36 @@ describe("SIGNAL production UI contract", () => {
     expect(screen.queryByText("Public application ID saved locally")).not.toBeInTheDocument();
   });
 
+  it("uses the built-in SIGNAL Application ID by default and can reset a custom override", async () => {
+    const user = await renderApp();
+    await openView(user, "Settings");
+    await user.click(screen.getByRole("tab", { name: "Discord" }));
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+
+    // Fresh install: built-in ID in effect, no setup warning, no reset action.
+    expect(
+      await screen.findByText(/Using built-in SIGNAL Application ID \(1577898853691293777\)/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Application ID needed")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use built-in SIGNAL ID" })).not.toBeInTheDocument();
+    expect(getMockState().config.discord.appId).toBeNull();
+
+    // Custom override saves and is distinguished from the built-in.
+    await user.type(screen.getByLabelText("Public Application ID"), "123456789012345678");
+    await user.click(screen.getByRole("button", { name: "Save App ID" }));
+    expect(await screen.findByText("Public application ID saved locally")).toBeInTheDocument();
+    expect(getMockState().config.discord.appId).toBe("123456789012345678");
+    expect(await screen.findByText(/Using your custom Application ID/)).toBeInTheDocument();
+
+    // Reset returns to the built-in default (storage back to null).
+    await user.click(screen.getByRole("button", { name: "Use built-in SIGNAL ID" }));
+    expect(await screen.findByText("Using built-in SIGNAL Application ID")).toBeInTheDocument();
+    expect(getMockState().config.discord.appId).toBeNull();
+    expect(
+      await screen.findByText(/Using built-in SIGNAL Application ID \(1577898853691293777\)/),
+    ).toBeInTheDocument();
+  });
+
   it("keeps a keyboard-toggled general setting unchanged when saving fails", async () => {
     const user = await renderApp();
     await openView(user, "Settings");

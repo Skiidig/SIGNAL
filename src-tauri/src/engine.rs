@@ -1029,7 +1029,9 @@ impl EngineLoop {
         let mut connection = ConnectionInfo {
             state,
             mode,
-            app_id_configured: self.config.discord.app_id.is_some(),
+            app_id_configured: signal_core::config::is_valid_app_id(
+                self.config.discord.effective_app_id(),
+            ),
             connected_app_id: status.connected_app_id.clone(),
             last_error: status.last_error.clone(),
             next_attempt_at: status.next_attempt_at,

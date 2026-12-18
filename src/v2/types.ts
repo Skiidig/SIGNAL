@@ -97,7 +97,12 @@ export interface UiSettings {
   density: "compact" | "comfortable";
   reducedMotion: boolean;
   neutralArtwork: ArtworkConfig;
+  /** Custom Discord Application ID override stored in config (null = built-in). */
   discordAppId: string | null;
+  /** True when no custom override is stored and the built-in SIGNAL ID is in effect. */
+  usingBuiltinDiscordAppId: boolean;
+  /** Application ID actually used for publication (custom override or built-in). */
+  effectiveDiscordAppId: string;
   clearOnExit: boolean;
   maxRunningApps: number;
   maxCatalogEntries: number;

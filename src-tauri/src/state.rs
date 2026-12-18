@@ -401,7 +401,9 @@ impl ConnectionInfo {
         Self {
             state: ConnectionState::Disconnected,
             mode: config.discord.mode,
-            app_id_configured: config.discord.app_id.is_some(),
+            app_id_configured: signal_core::config::is_valid_app_id(
+                config.discord.effective_app_id(),
+            ),
             connected_app_id: None,
             last_error: None,
             next_attempt_at: None,
@@ -506,7 +508,8 @@ impl DashboardState {
             false,
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
         );
-        let live_consent_granted = consent.is_valid_for(config.discord.app_id.as_deref());
+        let live_consent_granted =
+            consent.is_valid_for(Some(config.discord.effective_app_id()));
         let selection = SelectionInfo {
             mode: config.selection.mode,
             pinned_profile_id: config.selection.pinned_profile_id.clone(),
@@ -1527,11 +1530,7 @@ impl AppState {
             self.saved_live_requested.load(Ordering::SeqCst)
         };
         next.discord.mode = if saved_live
-            && next
-                .discord
-                .app_id
-                .as_deref()
-                .is_some_and(signal_core::config::is_valid_app_id)
+            && signal_core::config::is_valid_app_id(next.discord.effective_app_id())
         {
             TransportMode::Live
         } else {
@@ -1552,7 +1551,7 @@ impl AppState {
     pub fn enable_live_session(&self) -> Result<DashboardState, Vec<ConfigIssue>> {
         if let Some(message) = live_activation_blocker(
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
-            self.config().discord.app_id.as_deref(),
+            Some(self.config().discord.effective_app_id()),
             self.owns_runtime(),
             self.paused.load(Ordering::SeqCst),
         ) {
@@ -1566,7 +1565,7 @@ impl AppState {
         let mut config = self.config();
         if let Some(message) = live_activation_blocker(
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
-            config.discord.app_id.as_deref(),
+            Some(config.discord.effective_app_id()),
             self.owns_runtime(),
             self.paused.load(Ordering::SeqCst),
         ) {
@@ -1651,10 +1650,10 @@ impl AppState {
 
     fn sync_consent_environment(&self) {
         let consent = self.live_consent();
-        let app_id = self.config().discord.app_id;
+        let app_id = self.config().discord.effective_app_id().to_string();
         let intent = self.evaluate_automatic_connection_intent();
         self.update_dashboard(|dashboard| {
-            dashboard.environment.live_consent_granted = consent.is_valid_for(app_id.as_deref());
+            dashboard.environment.live_consent_granted = consent.is_valid_for(Some(app_id.as_str()));
             dashboard.environment.live_consent_app_id = consent.app_id.clone();
             dashboard.environment.automatic_connection_intent = intent;
         });
@@ -1665,11 +1664,11 @@ impl AppState {
     /// requires the explicit per-session activation above.
     pub fn grant_live_consent(&self) -> Result<DashboardState, Vec<ConfigIssue>> {
         let _write = self.lock_config_write();
-        let app_id = self.config().discord.app_id;
+        let app_id = self.config().discord.effective_app_id().to_string();
         grant_live_consent_record(
             &self.consent,
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
-            app_id.as_deref(),
+            Some(app_id.as_str()),
             &config_store::consent_path(&self.paths.config_file),
             now_ms(),
         )?;
@@ -1776,9 +1775,10 @@ impl AppState {
         inner.dashboard.config = next.clone();
         inner.dashboard.config_issues.clear();
         inner.dashboard.connection.mode = next.discord.mode;
-        inner.dashboard.connection.app_id_configured = next.discord.app_id.is_some();
+        inner.dashboard.connection.app_id_configured =
+            signal_core::config::is_valid_app_id(next.discord.effective_app_id());
         inner.dashboard.environment.live_consent_granted =
-            consent_snapshot.is_valid_for(next.discord.app_id.as_deref());
+            consent_snapshot.is_valid_for(Some(next.discord.effective_app_id()));
         inner.dashboard.environment.live_consent_app_id = consent_snapshot.app_id.clone();
         inner.dashboard.environment.publisher_lease_held = lease_held_snapshot;
         inner.dashboard.environment.competing_publisher_detected = competing_snapshot;
@@ -2013,8 +2013,8 @@ fn automatic_connection_intent_for(
         // sandbox validation) before the engine starts.
         ready: true,
         paused,
-        app_id: config.discord.app_id.as_deref(),
-        consent: consent.valid_pair(config.discord.app_id.as_deref()),
+        app_id: Some(config.discord.effective_app_id()),
+        consent: consent.valid_pair(Some(config.discord.effective_app_id())),
         policy_revision: signal_core::config::CURRENT_CONSENT_POLICY_REVISION,
         observation_confirmed,
     })
@@ -2418,6 +2418,26 @@ mod tests {
         let other = DurableConsent::granted_for("222222222222222222", 100);
         let dashboard = DashboardState::initial(config, Vec::new(), &other, false);
         assert!(!dashboard.environment.live_consent_granted);
+    }
+
+    #[test]
+    fn fresh_install_consent_resolves_against_builtin_app_id() {
+        // No custom override stored: consent granted for the built-in
+        // SIGNAL ID is effective; a grant for any other ID is not.
+        let config = Config::default();
+        assert!(config.discord.app_id.is_none());
+        let builtin = DurableConsent::granted_for(
+            signal_core::config::DEFAULT_DISCORD_APPLICATION_ID,
+            100,
+        );
+        let dashboard = DashboardState::initial(config.clone(), Vec::new(), &builtin, false);
+        assert!(dashboard.environment.live_consent_granted);
+        assert!(dashboard.connection.app_id_configured);
+
+        let other = DurableConsent::granted_for("222222222222222222", 100);
+        let dashboard = DashboardState::initial(config, Vec::new(), &other, false);
+        assert!(!dashboard.environment.live_consent_granted);
+        assert!(dashboard.connection.app_id_configured);
     }
 
     fn bootstrap_test_app() -> tauri::AppHandle {

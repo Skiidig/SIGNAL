@@ -183,6 +183,13 @@ impl Default for Config {
     }
 }
 
+/// Official SIGNAL public Discord Application ID, built in so fresh
+/// installs can publish with zero Developer Portal setup (like AMWin-RP).
+/// This is the *public* identifier only — never a secret, token, or the
+/// application's Public Key. Users may override it per installation with
+/// their own registered application ID (see `DiscordConfig::app_id`).
+pub const DEFAULT_DISCORD_APPLICATION_ID: &str = "1577898853691293777";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DiscordConfig {
@@ -202,6 +209,30 @@ impl Default for DiscordConfig {
             clear_on_exit: true,
             neutral_artwork: ArtworkConfig::default(),
         }
+    }
+}
+
+impl DiscordConfig {
+    /// The application ID actually used for publication: the owner's
+    /// custom override when one is stored (and well-formed), otherwise
+    /// the built-in SIGNAL ID. Storage stays clean — `app_id: None`
+    /// means "use built-in", never "unconfigured".
+    pub fn effective_app_id(&self) -> &str {
+        self.app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| is_valid_app_id(id))
+            .unwrap_or(DEFAULT_DISCORD_APPLICATION_ID)
+    }
+
+    /// Whether no custom override is stored, so the built-in SIGNAL ID
+    /// is in effect.
+    pub fn uses_builtin_app_id(&self) -> bool {
+        self.app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| is_valid_app_id(id))
+            .is_none()
     }
 }
 
@@ -826,12 +857,8 @@ pub fn validate_config(config: &Config) -> Vec<ConfigIssue> {
         }
     }
 
-    if config.discord.mode == TransportMode::Live && config.discord.app_id.is_none() {
-        issues.push(ConfigIssue::error(
-            "discord.appId",
-            "live mode requires a Discord application ID",
-        ));
-    }
+    // No live-mode app ID requirement: an unset custom ID resolves to the
+    // built-in SIGNAL Application ID (`DiscordConfig::effective_app_id`).
 
     validate_artwork(
         &mut issues,
@@ -1309,18 +1336,13 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             config.discord.app_id = None;
             issues.push(ConfigIssue::warning(
                 "discord.appId",
-                "invalid application ID was cleared",
+                "invalid application ID was cleared; built-in SIGNAL ID will be used",
             ));
         }
     }
 
-    if config.discord.mode == TransportMode::Live && config.discord.app_id.is_none() {
-        config.discord.mode = TransportMode::Mock;
-        issues.push(ConfigIssue::warning(
-            "discord.mode",
-            "live mode without an application ID was reset to simulated mode",
-        ));
-    }
+    // No live-mode downgrade for a missing custom ID: it resolves to the
+    // built-in SIGNAL Application ID (see `effective_app_id`).
 
     config.discord.neutral_artwork = sanitize_artwork(
         std::mem::take(&mut config.discord.neutral_artwork),
@@ -1584,10 +1606,6 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         ));
     }
 
-    if config.discord.mode == TransportMode::Live && config.discord.app_id.is_none() {
-        config.discord.mode = TransportMode::Mock;
-    }
-
     (config, issues)
 }
 
@@ -1728,7 +1746,13 @@ impl Config {
                 return universal.discord_app_id.clone();
             }
         }
-        self.discord.app_id.clone()
+        Some(self.discord.effective_app_id().to_string())
+    }
+
+    /// Whether this configuration uses the built-in SIGNAL Application ID
+    /// (no valid custom override stored).
+    pub fn uses_builtin_discord_app_id(&self) -> bool {
+        self.discord.uses_builtin_app_id()
     }
 
     /// Find an approved universal rule by its canonical key.
@@ -2395,11 +2419,78 @@ mod tests {
     }
 
     #[test]
-    fn live_mode_requires_app_id() {
+    fn live_mode_without_custom_id_resolves_to_builtin() {
+        // Fresh installs need zero Developer Portal setup: Live is valid
+        // with no custom ID because resolution falls back to the built-in.
         let mut config = Config::default();
         config.discord.mode = TransportMode::Live;
+        assert!(config.discord.app_id.is_none());
         let issues = validate_config(&config);
-        assert!(issues.iter().any(|i| i.field == "discord.appId"));
+        assert!(
+            !issues.iter().any(|i| i.field == "discord.appId"),
+            "live mode must not require a custom ID: {issues:?}"
+        );
+        assert_eq!(
+            config.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
+        assert!(config.discord.uses_builtin_app_id());
+        assert!(config.uses_builtin_discord_app_id());
+        assert_eq!(
+            config.discord_app_id_for("vscode").as_deref(),
+            Some(DEFAULT_DISCORD_APPLICATION_ID)
+        );
+    }
+
+    #[test]
+    fn fresh_install_resolves_builtin_and_custom_override_survives() {
+        assert!(is_valid_app_id(DEFAULT_DISCORD_APPLICATION_ID));
+        assert_eq!(DEFAULT_DISCORD_APPLICATION_ID, "1577898853691293777");
+
+        // Fresh install: storage stays clean (None), resolution is built-in.
+        let mut config = Config::default();
+        assert!(config.discord.app_id.is_none());
+        assert!(config.discord.uses_builtin_app_id());
+        assert_eq!(
+            config.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
+
+        // Custom override wins and survives a serialize round-trip (upgrade).
+        config.discord.app_id = Some("123456789012345678".into());
+        assert!(!config.discord.uses_builtin_app_id());
+        assert!(!config.uses_builtin_discord_app_id());
+        assert_eq!(config.discord.effective_app_id(), "123456789012345678");
+        let wire = serde_json::to_string(&config).unwrap();
+        let mut parsed: Config = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed.discord.app_id.as_deref(), Some("123456789012345678"));
+        assert_eq!(parsed.discord.effective_app_id(), "123456789012345678");
+
+        // Resetting to built-in is just clearing the override.
+        parsed.discord.app_id = None;
+        assert_eq!(
+            parsed.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
+
+        // Blank/invalid stored values resolve to built-in defensively.
+        let mut blank = Config::default();
+        blank.discord.app_id = Some("  ".into());
+        assert_eq!(
+            blank.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
+        let mut invalid = Config::default();
+        invalid.discord.app_id = Some("abc".into());
+        assert!(validate_config(&invalid)
+            .iter()
+            .any(|i| i.field == "discord.appId"));
+        let (sanitized, _) = sanitize_config(invalid);
+        assert!(sanitized.discord.app_id.is_none());
+        assert_eq!(
+            sanitized.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
     }
 
     #[test]
@@ -2467,12 +2558,17 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_resets_live_without_id() {
+    fn sanitize_keeps_live_with_builtin_resolution() {
         let mut config = Config::default();
         config.discord.mode = TransportMode::Live;
         let (config, issues) = sanitize_config(config);
-        assert_eq!(config.discord.mode, TransportMode::Mock);
-        assert!(!issues.is_empty());
+        assert_eq!(config.discord.mode, TransportMode::Live);
+        assert!(config.discord.app_id.is_none(), "storage stays clean");
+        assert!(!issues.iter().any(|i| i.field == "discord.mode"));
+        assert_eq!(
+            config.discord.effective_app_id(),
+            DEFAULT_DISCORD_APPLICATION_ID
+        );
     }
 
     #[test]
@@ -2562,6 +2658,17 @@ mod tests {
         assert_eq!(
             config.discord_app_id_for("vscode").as_deref(),
             Some("111111111111111111")
+        );
+        // Clearing the global custom override falls back to the built-in,
+        // while the per-profile override still wins.
+        config.discord.app_id = None;
+        assert_eq!(
+            config.discord_app_id_for("vscode").as_deref(),
+            Some(DEFAULT_DISCORD_APPLICATION_ID)
+        );
+        assert_eq!(
+            config.discord_app_id_for("opencode").as_deref(),
+            Some("222222222222222222")
         );
     }
 

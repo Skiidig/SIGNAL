@@ -15,6 +15,9 @@ export type ConnectionState =
 export type TransportMode = "mock" | "live";
 export type AutoShowMode = "manual" | "smart";
 export type AutoShowVisibility = "allow" | "mute";
+/** Official SIGNAL public Discord Application ID (built-in default). Mirrors
+ * `DEFAULT_DISCORD_APPLICATION_ID` in crates/signal-core/src/config.rs. */
+export const DEFAULT_DISCORD_APPLICATION_ID = "1577898853691293777";
 export type DynamicNameStatus = "unknown" | "acknowledged" | "unsupported";
 export type LogLevel = "error" | "warn" | "info" | "debug";
 export type Density = "comfortable" | "compact";

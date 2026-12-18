@@ -2,6 +2,12 @@
 
 All notable changes to this release candidate are recorded here. The project has not been published.
 
+## [2.4.1] — 18 December 2026
+
+### Added
+
+- **Built-in SIGNAL Discord Application ID.** Fresh installs now publish to Discord Live with zero Developer Portal setup (like AMWin-RP): when no custom ID is saved, SIGNAL resolves to the built-in public SIGNAL Application ID (`1577898853691293777`, a public identifier only — never a secret). Settings → Discord → Advanced shows whether the built-in or a custom override is in effect, allows entering a custom 17–20 digit ID, and offers a one-click reset ("Use built-in SIGNAL ID"). Custom IDs saved by existing users are preserved on upgrade; clearing the field returns to the built-in.
+
 ## [2.4.0] — 18 December 2026
 
 Zero-config presence: sensible Discord status on first launch, with a strict

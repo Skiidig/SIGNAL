@@ -170,7 +170,7 @@ export function Diagnostics({
       `SIGNAL ${state.environment.version}`,
       `Discord: ${discordStatus.label} — ${discordStatus.detail}`,
       `Connection: ${state.connection.mode} / ${connectionLabel(state.connection)}`,
-      `Public App ID: ${state.connection.appIdConfigured ? "configured" : "not configured"}`,
+      `Public App ID: ${state.config.discord.appId ? "custom configured" : "built-in SIGNAL"}`,
       `Live Discord available: ${liveCapable}`,
       `Active apps: ${runningApps.length} open, ${runningConfigured} shown on Discord, ${enabledCount}/${rules.length} apps enabled`,
       `Selection mode: ${settings.selectionMode}`,
@@ -285,7 +285,11 @@ export function Diagnostics({
               </div>
               <div className="kv-item">
                 <dt>Public App ID</dt>
-                <dd>{state.connection.appIdConfigured ? "Configured (public)" : "Not configured"}</dd>
+                <dd>
+                  {state.config.discord.appId
+                    ? "Custom (public)"
+                    : "Built-in SIGNAL (public)"}
+                </dd>
               </div>
               <div className="kv-item">
                 <dt>Dynamic title</dt>

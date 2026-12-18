@@ -15,7 +15,14 @@ import type {
   PresenceSnapshot,
   UniversalApp,
 } from "../lib/types";
+import { DEFAULT_DISCORD_APPLICATION_ID } from "../lib/types";
 import type { UniversalAppDraft } from "../lib/bridge";
+
+/** Mirrors `DiscordConfig::effective_app_id`: custom override or built-in. */
+function effectiveMockAppId(config: Config): string {
+  const raw = config.discord.appId?.trim() ?? "";
+  return /^\d{17,20}$/.test(raw) ? raw : DEFAULT_DISCORD_APPLICATION_ID;
+}
 
 const MINUTE = 60_000;
 const now = () => Date.now();
@@ -252,7 +259,7 @@ function makeSample(): DashboardState {
     connection: {
       state: "mockReady",
       mode: "mock",
-      appIdConfigured: false,
+      appIdConfigured: true,
       connectedAppId: "000000000000000000",
       lastError: null,
       nextAttemptAt: null,
@@ -382,7 +389,7 @@ function makeSample(): DashboardState {
       amwinDetected: true,
       startupRegistered: false,
       bridgeDirectoryDisplay: "%LOCALAPPDATA%\\SIGNAL\\profiles\\profile-daily\\bridge",
-      version: "2.4.0",
+      version: "2.4.1",
       publicationScope: "Preview / mock build — live Discord publication disabled",
       livePublicationAvailable: false,
       liveConsentGranted: false,
@@ -720,7 +727,8 @@ function presenceForIn(
         : undefined,
       assets: mockArtworkFor(config, profileId, app.displayName),
     },
-    discordAppId: over.discordAppId ?? universal?.discordAppId ?? custom?.discordAppId ?? config.discord.appId,
+    discordAppId:
+      over.discordAppId ?? universal?.discordAppId ?? custom?.discordAppId ?? effectiveMockAppId(config),
     source: source ?? dashboard.selection.source ?? "foreground",
     sessionStartMs: start,
     updatedAtMs: now(),
@@ -777,7 +785,7 @@ function mockIntent(current: DashboardState): DashboardState["environment"]["aut
     return "off";
   }
   if (!current.environment.livePublicationAvailable) return "unavailable";
-  if (!current.config.discord.appId || current.config.discord.appId !== current.environment.liveConsentAppId) {
+  if (effectiveMockAppId(current.config) !== current.environment.liveConsentAppId) {
     return "withheld";
   }
   if (current.config.discord.mode !== "live") return "off";
@@ -890,8 +898,8 @@ export async function mockInvoke(
           draft.config.selection.mode = "paused";
         }
         draft.connection.mode = draft.config.discord.mode;
-        draft.connection.appIdConfigured = draft.config.discord.appId !== null;
-        if (draft.config.discord.appId !== draft.environment.liveConsentAppId) {
+        draft.connection.appIdConfigured = /^\d{17,20}$/.test(effectiveMockAppId(draft.config));
+        if (effectiveMockAppId(draft.config) !== draft.environment.liveConsentAppId) {
           draft.environment.liveConsentGranted = false;
         }
         draft.environment.automaticConnectionIntent = mockIntent(draft);
@@ -1277,11 +1285,8 @@ export async function mockInvoke(
         throw new Error("Invalid live consent request.");
       }
       if (args.granted) {
-        if (!state.config.discord.appId) {
-          throw new Error("Add a public Discord application ID before granting live consent.");
-        }
         state.environment.liveConsentGranted = true;
-        state.environment.liveConsentAppId = state.config.discord.appId;
+        state.environment.liveConsentAppId = effectiveMockAppId(state.config);
       } else {
         state.environment.liveConsentGranted = false;
         state.environment.liveConsentAppId = null;

@@ -6,6 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import type { AutoShowMode, SelectionMode, UpdateCheckResult } from "../../lib/types";
+import { DEFAULT_DISCORD_APPLICATION_ID } from "../../lib/types";
 import { AUTO_SHOW_MANUAL_HINT, AUTO_SHOW_SMART_HINT } from "../autoShow";
 import type { SettingsGroup, UiRule, UiSettings } from "../types";
 import {
@@ -132,9 +133,20 @@ export function SettingsView({
       return;
     }
     setAppIdError(null);
+    onUpdateSettings(
+      (d) => {
+        d.discordAppId = trimmed || null;
+      },
+      trimmed ? "Public application ID saved locally" : "Using built-in SIGNAL Application ID",
+    );
+  };
+
+  const resetAppIdToBuiltin = () => {
+    setAppIdInput("");
+    setAppIdError(null);
     onUpdateSettings((d) => {
-      d.discordAppId = trimmed || null;
-    }, "Public application ID saved locally");
+      d.discordAppId = null;
+    }, "Using built-in SIGNAL Application ID");
   };
 
   const discordStatus = !settings.livePublicationAvailable
@@ -144,15 +156,7 @@ export function SettingsView({
         line: "",
         description: "Live Discord is not available in this build.",
       }
-    : !settings.discordAppId
-      ? {
-          label: "Application ID needed",
-          dot: "is-warn",
-          line: "is-warn",
-          description:
-            "Add your public Discord application ID under Advanced before going live.",
-        }
-      : settings.discordMode === "live"
+    : settings.discordMode === "live"
         ? {
             label: "Live · On for this session",
             dot: "is-live",
@@ -178,25 +182,18 @@ export function SettingsView({
             };
 
   const canArmLive =
-    settings.livePublicationAvailable &&
-    Boolean(settings.discordAppId) &&
-    settings.selectionMode !== "paused";
+    settings.livePublicationAvailable && settings.selectionMode !== "paused";
   const showArmAction =
     settings.livePublicationAvailable && settings.discordMode !== "live";
-  const armHint = !settings.discordAppId
-    ? "Add a public application ID under Advanced before going live."
-    : settings.selectionMode === "paused"
+  const armHint =
+    settings.selectionMode === "paused"
       ? "Resume first from the top bar to go live."
       : "Going live opens a local Discord connection for this session only. Auto-connect stays off unless you turn it on below.";
 
-  const autoConnectDisabled =
-    !settings.livePublicationAvailable ||
-    (!settings.discordAppId && !settings.liveConsentGranted);
+  const autoConnectDisabled = !settings.livePublicationAvailable;
   const autoConnectDescription = !settings.livePublicationAvailable
     ? "Unavailable in this build."
-    : !settings.discordAppId && !settings.liveConsentGranted
-      ? "Add a public application ID under Advanced first."
-      : "Lets SIGNAL connect on a later launch when another copy of SIGNAL is not already connected.";
+    : "Lets SIGNAL connect on a later launch when another copy of SIGNAL is not already connected.";
 
   const updateStatus = updateResult
     ? updateResult.status === "updateAvailable"
@@ -649,17 +646,31 @@ export function SettingsView({
                   id="settings-discord-appid"
                   label="Public Application ID"
                   value={appIdInput}
-                  placeholder="17–20 digit public application ID"
+                  placeholder={
+                    settings.usingBuiltinDiscordAppId
+                      ? "Built-in SIGNAL ID"
+                      : "17–20 digit public application ID"
+                  }
                   hint="Only the public ID is stored. SIGNAL never asks for Discord tokens or passwords."
                   error={appIdError}
                   mono
                   maxLength={20}
                   onChange={setAppIdInput}
                 />
+                <p className="field-hint" role="status">
+                  {settings.usingBuiltinDiscordAppId
+                    ? `Using built-in SIGNAL Application ID (${DEFAULT_DISCORD_APPLICATION_ID}). Live works out of the box — enter your own ID only to use a separate Discord application.`
+                    : "Using your custom Application ID. Use “Use built-in SIGNAL ID” to return to the built-in default."}
+                </p>
                 <div className="settings-actions-row">
                   <Button variant="secondary" size="sm" onClick={saveAppId}>
                     Save App ID
                   </Button>
+                  {settings.discordAppId ? (
+                    <Button variant="ghost" size="sm" onClick={resetAppIdToBuiltin}>
+                      Use built-in SIGNAL ID
+                    </Button>
+                  ) : null}
                   <Button
                     variant="ghost"
                     size="sm"

@@ -453,8 +453,20 @@ mod tests {
     fn rejects_invalid_live_config() {
         let dir = temp_dir("validate");
         let path = dir.join("config.json");
+        // Live with no custom ID is valid: it resolves to the built-in
+        // SIGNAL Application ID, and storage stays clean (None).
         let mut config = Config::default();
         config.discord.mode = signal_core::config::TransportMode::Live;
+        save(&path, &config).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.config.discord.mode, signal_core::config::TransportMode::Live);
+        assert!(loaded.config.discord.app_id.is_none());
+        assert_eq!(
+            loaded.config.discord.effective_app_id(),
+            signal_core::config::DEFAULT_DISCORD_APPLICATION_ID
+        );
+        // A malformed custom override is still rejected.
+        config.discord.app_id = Some("not-an-id".into());
         assert!(save(&path, &config).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

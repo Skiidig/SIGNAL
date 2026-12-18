@@ -3,6 +3,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import type { Config, DashboardState, PresenceButton, ProfileOverride } from "../lib/types";
+import { DEFAULT_DISCORD_APPLICATION_ID } from "../lib/types";
 import type { SignalActions } from "../state/useSignal";
 import { commands, type UniversalAppDraft as BridgeUniversalDraft } from "../lib/bridge";
 import type {
@@ -210,6 +211,12 @@ function buildSettings(state: DashboardState): UiSettings {
     reducedMotion: state.config.appearance.motion === "reduced",
     neutralArtwork: state.config.discord.neutralArtwork,
     discordAppId: state.config.discord.appId,
+    usingBuiltinDiscordAppId: !state.config.discord.appId,
+    effectiveDiscordAppId:
+      state.config.discord.appId?.trim() &&
+      /^\d{17,20}$/.test(state.config.discord.appId.trim())
+        ? state.config.discord.appId.trim()
+        : DEFAULT_DISCORD_APPLICATION_ID,
     clearOnExit: state.config.discord.clearOnExit,
     maxRunningApps: state.config.discovery.maxRunningApps,
     maxCatalogEntries: state.config.discovery.maxCatalogEntries,
