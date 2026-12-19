@@ -1,0 +1,5 @@
+design/** linguist-documentation
+scripts/** linguist-vendored
+packaging/** linguist-vendored
+*.ps1 linguist-vendored
+*.py linguist-vendored
