@@ -48,6 +48,21 @@ impl Drop for ComGuard {
     }
 }
 
+/// Appends one source's entries without exceeding the shared total `limit`.
+/// Returns `true` when entries were dropped or the combined list was already
+/// over budget, so the caller marks the scan partial.
+fn merge_bounded(
+    entries: &mut Vec<CatalogEntry>,
+    source: &mut Vec<CatalogEntry>,
+    limit: usize,
+) -> bool {
+    let remaining = limit.saturating_sub(entries.len());
+    let truncated = entries.len() > limit || source.len() > remaining;
+    source.truncate(remaining);
+    entries.append(source);
+    truncated
+}
+
 pub struct CatalogScan {
     pub entries: Vec<CatalogEntry>,
     pub partial: bool,
@@ -55,8 +70,8 @@ pub struct CatalogScan {
     pub errors: u32,
 }
 
-/// Scan both sources within one shared deadline. The caller runs this on a
-/// blocking worker; it never touches the UI thread.
+/// Scan both sources within one shared deadline and one shared entry budget.
+/// The caller runs this on a blocking worker; it never touches the UI thread.
 pub fn scan(limit: usize) -> CatalogScan {
     // Serialize with icon extraction: both use shell COM/image-list state.
     let _shell = crate::platform::windows::SHELL_LOCK
@@ -71,19 +86,29 @@ pub fn scan(limit: usize) -> CatalogScan {
 
     let (mut shortcut_entries, shortcut_partial, shortcut_skipped, shortcut_errors) =
         scan_start_menu(deadline, limit, &mut meta_cache);
-    entries.append(&mut shortcut_entries);
+    partial |= merge_bounded(&mut entries, &mut shortcut_entries, limit);
     skipped = skipped.saturating_add(shortcut_skipped);
     errors = errors.saturating_add(shortcut_errors);
     partial |= shortcut_partial;
 
-    if Instant::now() < deadline {
+    let remaining = limit.saturating_sub(entries.len());
+    if remaining == 0 {
+        // The entry budget is exhausted (or zero), so the Registry source was
+        // intentionally skipped.
+        partial = true;
+    } else if Instant::now() < deadline {
         let (mut registry_entries, registry_partial, registry_skipped, registry_errors) =
-            scan_registry(deadline, limit, &mut meta_cache);
-        entries.append(&mut registry_entries);
+            scan_registry(deadline, remaining, &mut meta_cache);
+        partial |= merge_bounded(&mut entries, &mut registry_entries, limit);
         skipped = skipped.saturating_add(registry_skipped);
         errors = errors.saturating_add(registry_errors);
         partial |= registry_partial;
     } else {
+        partial = true;
+    }
+
+    if entries.len() > limit {
+        entries.truncate(limit);
         partial = true;
     }
 
@@ -598,6 +623,56 @@ mod tests {
         assert!(!is_plausible_target(r"C:\Windows\System32\notepad.exe"));
         assert!(!is_plausible_target(r"C:\App\unins000.exe"));
         assert!(is_plausible_target(r"C:\Program Files\App\App.exe"));
+    }
+
+    fn test_entry(key: &str) -> CatalogEntry {
+        CatalogEntry {
+            key: key.to_string(),
+            display_name: key.to_string(),
+            exe_name: format!("{key}.exe"),
+            company: String::new(),
+            product_name: String::new(),
+            package_family: None,
+            source: CatalogSource::StartMenu,
+            exe_path: format!(r"C:\Apps\{key}.exe"),
+        }
+    }
+
+    #[test]
+    fn merge_bounded_never_exceeds_shared_limit() {
+        let mut combined = Vec::new();
+        let mut start_menu = vec![test_entry("a"), test_entry("b")];
+        assert!(!merge_bounded(&mut combined, &mut start_menu, 3));
+        assert_eq!(combined.len(), 2);
+
+        let mut registry = vec![test_entry("c"), test_entry("d")];
+        assert!(merge_bounded(&mut combined, &mut registry, 3));
+        assert_eq!(combined.len(), 3);
+        assert_eq!(
+            combined
+                .iter()
+                .map(|entry| entry.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
+
+        let mut exact = Vec::new();
+        let mut fits = vec![test_entry("e")];
+        assert!(!merge_bounded(&mut exact, &mut fits, 1));
+        assert_eq!(exact.len(), 1);
+
+        let mut empty = Vec::new();
+        let mut dropped = vec![test_entry("f")];
+        assert!(merge_bounded(&mut empty, &mut dropped, 0));
+        assert!(empty.is_empty());
+
+        // An already over-budget list stays reported as truncated, and the
+        // caller's defensive cap still trims it to the shared limit.
+        let mut over = vec![test_entry("g"), test_entry("h")];
+        let mut none = Vec::new();
+        assert!(merge_bounded(&mut over, &mut none, 1));
+        over.truncate(1);
+        assert_eq!(over.len(), 1);
     }
 
     #[test]

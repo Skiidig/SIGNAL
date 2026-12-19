@@ -1,9 +1,9 @@
 //! Single-instance guard plus a show-window signal for the second launch.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager};
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0,
 };
@@ -16,7 +16,6 @@ use crate::state::AppState;
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\SIGNAL.V21Preview.Instance.v1");
 const EVENT_NAME: windows::core::PCWSTR = w!("Local\\SIGNAL.V21Preview.Show.v1");
-const PUBLISHER_LEASE_MUTEX_NAME: windows::core::PCWSTR = w!("Local\\SIGNAL.Publisher.Lease.v1");
 
 pub enum Claim {
     Primary(PrimaryGuard),
@@ -66,21 +65,106 @@ impl Drop for PublisherLeaseGuard {
     }
 }
 
+/// A per-process unique mutex name for tests: contention tests must pass
+/// even while a real SIGNAL instance holds the production lease, so they
+/// never run against `PUBLISHER_LEASE_MUTEX_NAME_TEXT` (and never need
+/// `--skip` for that reason).
+#[cfg(test)]
+pub(crate) fn unique_test_publisher_lease_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "Local\\SIGNAL.Publisher.Lease.Test.{pid}.{nanos}-{sequence}",
+        pid = std::process::id()
+    )
+}
+
+/// Tries to acquire the named mutex. The kernel copies the name at
+/// creation, so the wide source string only needs to live for the call.
+/// Production always passes `PUBLISHER_LEASE_MUTEX_NAME_TEXT`; tests pass
+/// an isolated per-process unique name so they never contend with a real
+/// running SIGNAL instance holding the production lease.
+pub fn try_acquire_named(name: &str) -> PublisherLeaseOutcome<PublisherLeaseGuard> {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(mutex) = CreateMutexW(None, false, PCWSTR(wide.as_ptr())) else {
+            return PublisherLeaseOutcome::HeldByOther;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(mutex);
+            return PublisherLeaseOutcome::HeldByOther;
+        }
+        PublisherLeaseOutcome::Acquired(PublisherLeaseGuard {
+            handle: mutex.0 as usize,
+        })
+    }
+}
+
 impl PublisherLease for WindowsPublisherLease {
     type Guard = PublisherLeaseGuard;
 
     fn try_acquire(&mut self) -> PublisherLeaseOutcome<Self::Guard> {
-        unsafe {
-            let Ok(mutex) = CreateMutexW(None, false, PUBLISHER_LEASE_MUTEX_NAME) else {
-                return PublisherLeaseOutcome::HeldByOther;
-            };
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                let _ = CloseHandle(mutex);
-                return PublisherLeaseOutcome::HeldByOther;
+        try_acquire_named(PUBLISHER_LEASE_MUTEX_NAME_TEXT)
+    }
+}
+
+/// Process-lifetime holder for the publisher lease guard. The guard is
+/// acquired at startup when uncontended; when another instance held the
+/// lease at startup, the slot stays empty so `enable_live_session` can
+/// retry acquisition later and go live once the other instance exits.
+/// Tests construct slots with an isolated mutex name.
+pub struct PublisherLeaseSlot {
+    name: String,
+    guard: Mutex<Option<PublisherLeaseGuard>>,
+}
+
+impl PublisherLeaseSlot {
+    pub fn new(guard: Option<PublisherLeaseGuard>) -> Self {
+        Self::with_name(PUBLISHER_LEASE_MUTEX_NAME_TEXT, guard)
+    }
+
+    pub fn with_name(name: &str, guard: Option<PublisherLeaseGuard>) -> Self {
+        Self {
+            name: name.to_string(),
+            guard: Mutex::new(guard),
+        }
+    }
+
+    /// Adopts a startup-acquired guard. No-op when a guard is already held.
+    pub fn adopt(&self, guard: PublisherLeaseGuard) {
+        let mut slot = self.guard.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.is_none() {
+            *slot = Some(guard);
+        }
+    }
+
+    /// Attempts acquisition when empty. Returns whether the lease is held
+    /// afterwards; a held lease keeps its existing guard for the process
+    /// lifetime.
+    pub fn try_acquire(&self) -> bool {
+        {
+            let slot = self.guard.lock().unwrap_or_else(|error| error.into_inner());
+            if slot.is_some() {
+                return true;
             }
-            PublisherLeaseOutcome::Acquired(PublisherLeaseGuard {
-                handle: mutex.0 as usize,
-            })
+        }
+        match try_acquire_named(&self.name) {
+            PublisherLeaseOutcome::Acquired(guard) => {
+                let mut slot = self.guard.lock().unwrap_or_else(|error| error.into_inner());
+                if slot.is_some() {
+                    // Lost a race with a concurrent adopter; drop the
+                    // duplicate handle (closing it releases only ours).
+                    return true;
+                }
+                *slot = Some(guard);
+                true
+            }
+            PublisherLeaseOutcome::HeldByOther => false,
         }
     }
 }
@@ -142,10 +226,10 @@ impl PrimaryGuard {
 #[cfg(test)]
 mod tests {
     use super::{
-        WindowsPublisherLease, EVENT_NAME_TEXT, MUTEX_NAME_TEXT, PUBLISHER_LEASE_MUTEX_NAME_TEXT,
-        TRAY_ID,
+        try_acquire_named, unique_test_publisher_lease_name, PublisherLeaseSlot, EVENT_NAME_TEXT,
+        MUTEX_NAME_TEXT, PUBLISHER_LEASE_MUTEX_NAME_TEXT, TRAY_ID,
     };
-    use crate::lifecycle::{PublisherLease, PublisherLeaseOutcome};
+    use crate::lifecycle::PublisherLeaseOutcome;
 
     /// Static isolation proof: the V2 singleton and show-event namespaces must
     /// never collide with the V1 names. Runtime claim behavior (Primary then
@@ -180,31 +264,52 @@ mod tests {
     }
 
     /// Contention + fresh acquisition after release in one sequential
-    /// test (the named mutex is per-session; no other test uses it).
-    /// A crashed/exited holder releases the kernel object the same way
-    /// `Drop` does here, so reacquire-after-drop proves crash safety.
+    /// test on an isolated per-PID unique mutex name. A crashed/exited
+    /// holder releases the kernel object the same way `Drop` does here,
+    /// so reacquire-after-drop proves crash safety. The production lease
+    /// name is never touched, so this passes while a real SIGNAL instance
+    /// is running locally with zero skipped tests.
     #[test]
     fn publisher_lease_acquires_contends_and_reacquires_after_drop() {
-        let mut first = WindowsPublisherLease;
-        let guard = match first.try_acquire() {
+        let name = unique_test_publisher_lease_name();
+        assert_ne!(name, PUBLISHER_LEASE_MUTEX_NAME_TEXT);
+        let guard = match try_acquire_named(&name) {
             PublisherLeaseOutcome::Acquired(guard) => guard,
             PublisherLeaseOutcome::HeldByOther => {
                 panic!("first publisher lease acquisition must succeed")
             }
         };
 
-        let mut contender = WindowsPublisherLease;
         assert!(matches!(
-            contender.try_acquire(),
+            try_acquire_named(&name),
             PublisherLeaseOutcome::HeldByOther
         ));
 
         drop(guard);
-        let _reacquired = match contender.try_acquire() {
+        let _reacquired = match try_acquire_named(&name) {
             PublisherLeaseOutcome::Acquired(guard) => guard,
             PublisherLeaseOutcome::HeldByOther => {
                 panic!("lease must be reacquirable after the holder drops it")
             }
         };
+    }
+
+    #[test]
+    fn publisher_lease_slot_retry_acquires_once_the_holder_exits() {
+        let name = unique_test_publisher_lease_name();
+        let holder = match try_acquire_named(&name) {
+            PublisherLeaseOutcome::Acquired(guard) => guard,
+            PublisherLeaseOutcome::HeldByOther => panic!("holder acquisition must succeed"),
+        };
+        let slot = PublisherLeaseSlot::with_name(&name, None);
+        assert!(!slot.try_acquire(), "contended slot must not acquire");
+
+        drop(holder);
+        assert!(
+            slot.try_acquire(),
+            "retry must acquire after the holder exits"
+        );
+        // A second retry is an idempotent no-op keeping the same guard.
+        assert!(slot.try_acquire());
     }
 }

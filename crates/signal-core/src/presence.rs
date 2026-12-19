@@ -10,7 +10,9 @@ use crate::bridge::BridgeMetadata;
 use crate::config::{
     is_valid_button_label, is_valid_button_url, ArtworkConfig, PrivacyConfig, MAX_PRESENCE_BUTTONS,
 };
-use crate::icon::{is_valid_icon_url, resolve_app_icon, DEFAULT_SIGNAL_ASSET_KEY};
+use crate::icon::{
+    is_valid_icon_url, resolve_app_icon, resolve_asset_for_app_id, DEFAULT_SIGNAL_ASSET_KEY,
+};
 use crate::model::{CapabilityLevel, SelectionSource};
 use crate::privacy::{redact_sensitive, sanitize_single_line};
 use crate::registry::ResolvedProfile;
@@ -190,7 +192,12 @@ fn build_activity(
         details: normalize_required(details, &default_details),
         state: normalize_optional(state),
         timestamps: session_timestamps(input),
-        assets: build_assets(input.profile, input.neutral_artwork, &app_name),
+        assets: build_assets(
+            input.profile,
+            input.neutral_artwork,
+            &app_name,
+            input.discord_app_id.as_deref(),
+        ),
         buttons: build_buttons(input.profile),
         instance: false,
         activity_type: None,
@@ -221,6 +228,7 @@ fn build_assets(
     profile: &ResolvedProfile,
     neutral: &ArtworkConfig,
     app_name: &str,
+    discord_app_id: Option<&str>,
 ) -> Option<ActivityAssets> {
     let custom_icon_url = profile
         .icon_url
@@ -228,24 +236,32 @@ fn build_assets(
         .filter(|url| is_valid_icon_url(url))
         .map(str::to_string);
 
+    // Tier-1 Portal keys and `signal_neutral` only exist under the built-in
+    // SIGNAL application ID. For custom application IDs, rewrite those keys
+    // to their mirrored jsDelivr CDN URLs (when a PNG exists).
     let profile_large_key = profile
         .artwork
         .large_image
         .clone()
-        .filter(|key| valid_asset_key(key) && key != DEFAULT_SIGNAL_ASSET_KEY);
+        .filter(|key| valid_asset_key(key) && key != DEFAULT_SIGNAL_ASSET_KEY)
+        .map(|key| resolve_asset_for_app_id(&key, discord_app_id));
     let profile_small_key = profile
         .artwork
         .small_image
         .clone()
-        .filter(|key| valid_asset_key(key));
+        .filter(|key| valid_asset_key(key))
+        .map(|key| resolve_asset_for_app_id(&key, discord_app_id));
     let neutral_large_key = neutral
         .large_image
         .clone()
-        .filter(|key| valid_asset_key(key));
+        .filter(|key| valid_asset_key(key))
+        .map(|key| resolve_asset_for_app_id(&key, discord_app_id));
     let neutral_small_key = neutral
         .small_image
         .clone()
-        .filter(|key| valid_asset_key(key));
+        .filter(|key| valid_asset_key(key))
+        .map(|key| resolve_asset_for_app_id(&key, discord_app_id));
+    let default_neutral = resolve_asset_for_app_id(DEFAULT_SIGNAL_ASSET_KEY, discord_app_id);
 
     let primary_exe = profile
         .process_names
@@ -265,10 +281,10 @@ fn build_assets(
         if resolved.starts_with("https://") {
             Some(resolved)
         } else {
-            neutral_large_key.or(Some(resolved))
+            neutral_large_key.or_else(|| Some(resolve_asset_for_app_id(&resolved, discord_app_id)))
         }
     } else {
-        neutral_large_key.or_else(|| Some(DEFAULT_SIGNAL_ASSET_KEY.to_string()))
+        neutral_large_key.or(Some(default_neutral))
     };
 
     let small_image = if used_profile_artwork {
@@ -430,9 +446,28 @@ mod tests {
             session_start_ms: 1_790_000_000_000,
             metadata,
             privacy: &privacy,
-            discord_app_id: Some("123456789012345678".into()),
+            discord_app_id: Some(crate::config::DEFAULT_DISCORD_APPLICATION_ID.into()),
             neutral_artwork: &neutral,
             allow_dynamic_name,
+            source: SelectionSource::Foreground,
+            now_ms: 1_800_000_000_000,
+        })
+        .unwrap()
+    }
+
+    fn build_with_discord_app_id(
+        profile: &ResolvedProfile,
+        discord_app_id: Option<&str>,
+        neutral: ArtworkConfig,
+    ) -> PresenceBuild {
+        build_presence(BuildInput {
+            profile,
+            session_start_ms: 1_790_000_000_000,
+            metadata: None,
+            privacy: &PrivacyConfig::default(),
+            discord_app_id: discord_app_id.map(str::to_string),
+            neutral_artwork: &neutral,
+            allow_dynamic_name: true,
             source: SelectionSource::Foreground,
             now_ms: 1_800_000_000_000,
         })
@@ -973,6 +1008,115 @@ mod tests {
         assert_eq!(
             assets.large_image.as_deref(),
             Some("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/spotify.png")
+        );
+    }
+
+    #[test]
+    fn tier1_presence_keeps_portal_key_for_builtin_app_id_only() {
+        let builtin = crate::config::DEFAULT_DISCORD_APPLICATION_ID;
+        let builtin_profile = profile("opencode");
+        let output = build_with_discord_app_id(
+            &builtin_profile,
+            Some(builtin),
+            ArtworkConfig::default(),
+        );
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("app_opencode"),
+            "built-in app ID keeps the Developer Portal key"
+        );
+
+        let mut custom_config = Config::default();
+        custom_config.discord.app_id = Some("123456789012345678".into());
+        let registry = Registry::build(&custom_config);
+        let custom_profile = registry.get("opencode").unwrap().clone();
+        let output = build_with_discord_app_id(
+            &custom_profile,
+            Some("123456789012345678"),
+            ArtworkConfig::default(),
+        );
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/app_opencode.png")
+        );
+        assert_eq!(assets.large_text.as_deref(), Some("OpenCode"));
+
+        // Even a profile built under the built-in ID maps its Portal keys at
+        // build time if the effective publication ID is custom.
+        let output = build_with_discord_app_id(
+            &builtin_profile,
+            Some("123456789012345678"),
+            ArtworkConfig::default(),
+        );
+        let assets = output.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/app_opencode.png")
+        );
+    }
+
+    #[test]
+    fn neutral_fallback_uses_cdn_png_for_custom_app_id() {
+        let mut config = Config::default();
+        config
+            .profile_overrides
+            .entry("vscode".into())
+            .or_default()
+            .artwork_configured = true;
+        let resolved = Registry::build(&config).get("vscode").unwrap().clone();
+        let neutral = ArtworkConfig {
+            large_image: Some("signal_neutral".into()),
+            ..Default::default()
+        };
+
+        let builtin = build_with_discord_app_id(
+            &resolved,
+            Some(crate::config::DEFAULT_DISCORD_APPLICATION_ID),
+            neutral.clone(),
+        );
+        assert_eq!(
+            builtin
+                .snapshot
+                .activity
+                .assets
+                .expect("assets")
+                .large_image
+                .as_deref(),
+            Some("signal_neutral")
+        );
+
+        let custom = build_with_discord_app_id(&resolved, Some("123456789012345678"), neutral);
+        let assets = custom.snapshot.activity.assets.expect("assets");
+        assert_eq!(
+            assets.large_image.as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/signal_neutral.png")
+        );
+        assert_eq!(assets.large_text.as_deref(), Some("Visual Studio Code"));
+
+        // A neutral-only built-in profile resolves the mirrored neutral PNG
+        // when a custom app ID is configured.
+        let mut custom_config = Config::default();
+        custom_config.discord.app_id = Some("123456789012345678".into());
+        let rustrover = Registry::build(&custom_config)
+            .get("rustrover")
+            .unwrap()
+            .clone();
+        let output = build_with_discord_app_id(
+            &rustrover,
+            Some("123456789012345678"),
+            ArtworkConfig::default(),
+        );
+        assert_eq!(
+            output
+                .snapshot
+                .activity
+                .assets
+                .expect("assets")
+                .large_image
+                .as_deref(),
+            Some("https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/signal_neutral.png")
         );
     }
 

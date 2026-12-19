@@ -103,17 +103,21 @@ impl ActivityRecap {
         let Some(app_id) = bounded_single_line(app_id, 1, MAX_APP_ID_CHARS) else {
             return;
         };
+        let app_id = normalize_recap_app_id(&app_id);
         // A display label is required for a usable row; fall back to the
-        // app ID itself rather than storing anything path-like.
-        let label =
-            bounded_single_line(label, 1, MAX_LABEL_CHARS).unwrap_or_else(|| app_id.clone());
+        // app ID itself rather than storing anything path-like. A usable
+        // label supplied later always refreshes the stored one, so a
+        // renamed app never keeps its first-seen (stale) label; an
+        // unusable label never clobbers a previously stored one.
+        let provided_label = bounded_single_line(label, 1, MAX_LABEL_CHARS);
+        let initial_label = provided_label.clone().unwrap_or_else(|| app_id.clone());
         self.prune_through(date);
         let day = self.days.entry(date.to_string()).or_default();
         let app = day.apps.entry(app_id).or_insert_with(|| RecapAppDay {
-            label: label.clone(),
+            label: initial_label,
             seconds: 0,
         });
-        if app.label.is_empty() {
+        if let Some(label) = provided_label {
             app.label = label;
         }
         app.seconds = app.seconds.saturating_add(seconds);
@@ -126,6 +130,44 @@ impl ActivityRecap {
     /// Drops every recorded day so the store is empty again.
     pub fn clear(&mut self) {
         self.days.clear();
+    }
+
+    /// Merges `auto-<hex>` rows into their canonical `u-<hex>` spelling
+    /// (see [`normalize_recap_app_id`]), summing seconds and recomputing
+    /// day totals. Applied when a persisted store is loaded so history
+    /// recorded under both spellings shows as one app. When both rows
+    /// carry a usable label the later (`u-`) spelling's label wins,
+    /// matching map order; a placeholder label equal to either source ID
+    /// is replaced by the canonical ID.
+    pub fn coalesce_auto_ids(&mut self) {
+        for day in self.days.values_mut() {
+            let drained = std::mem::take(&mut day.apps);
+            let mut merged: BTreeMap<String, RecapAppDay> = BTreeMap::new();
+            for (app_id, mut item) in drained {
+                let target = normalize_recap_app_id(&app_id);
+                if item.label == app_id {
+                    item.label = target.clone();
+                }
+                match merged.get_mut(&target) {
+                    Some(existing) => {
+                        existing.seconds = existing.seconds.saturating_add(item.seconds);
+                        let incoming_usable =
+                            !item.label.is_empty() && item.label != app_id && item.label != target;
+                        if incoming_usable {
+                            existing.label = item.label;
+                        }
+                    }
+                    None => {
+                        merged.insert(target, item);
+                    }
+                }
+            }
+            day.apps = merged;
+            day.total_seconds = day
+                .apps
+                .values()
+                .fold(0u64, |sum, item| sum.saturating_add(item.seconds));
+        }
     }
 
     /// Drops days older than the retention window ending at `through`
@@ -192,9 +234,9 @@ impl ActivityRecap {
                             label: app.label.clone(),
                             seconds: 0,
                         });
-                if total.label.is_empty() {
-                    total.label = app.label.clone();
-                }
+                // Iteration runs oldest -> newest, so overwriting keeps
+                // the newest display label for the aggregated row.
+                total.label = app.label.clone();
                 total.seconds = total.seconds.saturating_add(app.seconds);
             }
             days.push(RecapDayTotal {
@@ -218,6 +260,22 @@ impl ActivityRecap {
             days,
             apps_last7,
         }
+    }
+}
+
+/// Canonical recap app ID. Smart Auto synthetic profiles use an
+/// `auto-<hex>` ID for the same FNV hash that user rules use as
+/// `u-<hex>` (see `identity::profile_id_for_key`); recap history must
+/// not split one app across both spellings, so `auto-<hex>` normalizes
+/// to `u-<hex>`. Any other ID is returned unchanged.
+pub fn normalize_recap_app_id(app_id: &str) -> String {
+    match app_id.strip_prefix("auto-") {
+        Some(suffix)
+            if !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            format!("u-{suffix}")
+        }
+        _ => app_id.to_string(),
     }
 }
 
@@ -433,5 +491,88 @@ mod tests {
         let parsed: ActivityRecap = serde_json::from_str(&wire).unwrap();
         assert_eq!(parsed, recap);
         assert_eq!(parsed.version, RECAP_VERSION);
+    }
+
+    #[test]
+    fn record_refreshes_the_stored_label_when_a_new_one_is_provided() {
+        let mut recap = ActivityRecap::new();
+        recap.record("2026-12-16", "t3", "T3 Code (Beta)", 60);
+        recap.record("2026-12-16", "t3", "T3 Code", 60);
+        assert_eq!(
+            recap.days["2026-12-16"].apps["t3"].label, "T3 Code",
+            "the newest display label wins, never the first-seen one"
+        );
+        assert_eq!(recap.view("2026-12-16").apps_today[0].label, "T3 Code");
+        // An unusable (empty/control) label never clobbers a stored one.
+        recap.record("2026-12-16", "t3", "", 60);
+        recap.record("2026-12-16", "t3", "bad\nlabel", 60);
+        assert_eq!(recap.days["2026-12-16"].apps["t3"].label, "T3 Code");
+        assert_eq!(recap.days["2026-12-16"].apps["t3"].seconds, 240);
+    }
+
+    #[test]
+    fn view_total_uses_the_newest_label_across_days() {
+        let mut recap = ActivityRecap::new();
+        recap.record("2026-12-14", "t3", "T3 Code (Beta)", 600);
+        recap.record("2026-12-16", "t3", "T3 Code", 60);
+        let view = recap.view("2026-12-16");
+        assert_eq!(view.apps_last7.len(), 1);
+        assert_eq!(view.apps_last7[0].label, "T3 Code");
+        assert_eq!(view.apps_last7[0].seconds, 660);
+    }
+
+    #[test]
+    fn record_normalizes_auto_ids_to_the_user_rule_spelling() {
+        let mut recap = ActivityRecap::new();
+        recap.record("2026-12-16", "auto-0123456789abcdef", "Some App", 120);
+        recap.record("2026-12-16", "u-0123456789abcdef", "Some App", 30);
+        let day = &recap.days["2026-12-16"];
+        assert_eq!(
+            day.apps.len(),
+            1,
+            "both spellings are one app: {:?}",
+            day.apps.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(day.apps["u-0123456789abcdef"].seconds, 150);
+        assert_eq!(day.total_seconds, 150);
+        let view = recap.view("2026-12-16");
+        assert_eq!(view.apps_today[0].app_id, "u-0123456789abcdef");
+        // Non-hex or empty suffixes are not rewritten.
+        assert_eq!(normalize_recap_app_id("auto-"), "auto-");
+        assert_eq!(normalize_recap_app_id("auto-xyz"), "auto-xyz");
+        assert_eq!(normalize_recap_app_id("opencode"), "opencode");
+    }
+
+    #[test]
+    fn coalesce_merges_loaded_auto_and_u_rows_cleanly() {
+        let mut recap: ActivityRecap = serde_json::from_str(
+            r#"{"version":1,"days":{"2026-12-16":{"totalSeconds":999,"apps":{
+                "auto-0123456789abcdef":{"label":"Some App (old)","seconds":600},
+                "u-0123456789abcdef":{"label":"Some App","seconds":300}
+            }}}}"#,
+        )
+        .unwrap();
+        recap.coalesce_auto_ids();
+        let day = &recap.days["2026-12-16"];
+        assert_eq!(day.apps.len(), 1);
+        let merged = &day.apps["u-0123456789abcdef"];
+        assert_eq!(merged.seconds, 900);
+        assert_eq!(merged.label, "Some App");
+        assert_eq!(day.total_seconds, 900, "totals are recomputed, not trusted");
+        // Idempotent: coalescing again changes nothing.
+        recap.coalesce_auto_ids();
+        assert_eq!(recap.days["2026-12-16"].apps.len(), 1);
+        assert_eq!(recap.days["2026-12-16"].total_seconds, 900);
+        // A placeholder label (the source ID itself) falls back cleanly.
+        let mut stale: ActivityRecap = serde_json::from_str(
+            r#"{"version":1,"days":{"2026-12-16":{"totalSeconds":10,"apps":{
+                "auto-0123456789abcdef":{"label":"auto-0123456789abcdef","seconds":10}
+            }}}}"#,
+        )
+        .unwrap();
+        stale.coalesce_auto_ids();
+        let view = stale.view("2026-12-16");
+        assert_eq!(view.apps_today[0].app_id, "u-0123456789abcdef");
+        assert_eq!(view.apps_today[0].label, "u-0123456789abcdef");
     }
 }

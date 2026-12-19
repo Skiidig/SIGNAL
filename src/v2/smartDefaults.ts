@@ -86,7 +86,7 @@ export function resolveSmartDefaults(input: SmartDefaultInput): SmartDefaultSugg
     details: "",
     priority: 10,
     artwork: {
-      largeImage: "signal_neutral",
+      largeImage: null,
       largeText: null,
       smallImage: null,
       smallText: null,

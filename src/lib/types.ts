@@ -184,6 +184,9 @@ export interface PreviewText {
   state: string | null;
   largeText: string | null;
   smallText: string | null;
+  /** Sanitized presence buttons, when the backend returns them. Absent on
+   * older backends; callers must not fall back to raw draft buttons. */
+  buttons?: PresenceButton[] | null;
 }
 
 export interface ArtworkConfig {
@@ -341,6 +344,7 @@ export interface ConfigIssue {
 export type UpdateStatus = "upToDate" | "updateAvailable" | "unavailable";
 
 export interface UpdateCheckResult {
+  available: boolean;
   status: UpdateStatus;
   currentVersion: string;
   latestVersion: string | null;
@@ -380,6 +384,10 @@ export interface ConnectionInfo {
   publicationPending: boolean;
   /** Discord's acknowledgement state for the undocumented dynamic title. */
   dynamicName: DynamicNameStatus;
+  /** Display identity of the last acknowledged activity, while Discord may
+   * still hold it; absent/null before the first acknowledgement or after a
+   * clear is acknowledged. */
+  lastAckedName?: string | null;
 }
 
 export interface SelectionInfo {

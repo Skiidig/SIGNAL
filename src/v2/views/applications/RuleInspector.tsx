@@ -46,6 +46,8 @@ export function DraftPreview({
       {previewRule ? (
         <DiscordPreviewCard
           rule={previewRule}
+          appKey={previewRule.key}
+          exeName={previewRule.exeName}
           connection={connection}
           startMs={previewStartMs}
           mode={settings.selectionMode}
@@ -188,6 +190,7 @@ export function RuleInspector({
             <AppIcon
               profileId={draft.id}
               appKey={draft.key}
+              exeName={draft.exeName}
               name={draft.displayName}
               category={draft.category}
               size={38}
@@ -294,6 +297,12 @@ export function RuleInspector({
           label="Display name"
           value={draft.displayName}
           maxLength={64}
+          disabled={draft.source === "builtin"}
+          hint={
+            draft.source === "builtin"
+              ? "Built-in app names can't be changed."
+              : undefined
+          }
           onChange={(val) => updateDraft((current) => ({ ...current, displayName: val }))}
         />
 
@@ -403,8 +412,8 @@ export function RuleInspector({
               id="inspector-priority"
               label="Selection priority"
               value={draft.priority}
-              min={1}
-              max={100}
+              min={0}
+              max={1000}
               onChange={(val) => updateDraft((current) => ({ ...current, priority: val }))}
             />
           </div>
@@ -484,7 +493,14 @@ export function RuleInspector({
             >
               {settings.pinnedProfileId === draft.id ? "Unpin" : "Pin"}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => onResetRule(draft.id)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                onResetRule(draft.id);
+                onDiscardDraft();
+              }}
+            >
               Reset defaults
             </Button>
             {draft.source !== "builtin" ? (

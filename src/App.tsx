@@ -11,10 +11,15 @@ import { SettingsView as Settings } from "./v2/views/Settings";
 import { Diagnostics } from "./v2/views/Diagnostics";
 import { Recap } from "./v2/views/Recap";
 import { Onboarding } from "./v2/Onboarding";
+import { isActivityDelivered } from "./v2/DiscordPreviewCard";
 import { isSystemNoiseApp } from "./v2/views/applications/systemApps";
 import { useUiModel } from "./v2/useUiModel";
 import type { LogEntry } from "./lib/types";
-import type { SettingsGroup } from "./v2/types";
+import type { SettingsGroup, UiRule } from "./v2/types";
+import {
+  findRuleForRunning,
+  type AppsTab,
+} from "./v2/views/applications/types";
 
 type ViewId = "overview" | "applications" | "settings" | "diagnostics" | "recap";
 type ClearNotice = "cleared" | "empty";
@@ -71,6 +76,104 @@ export function App() {
   );
 }
 
+/**
+ * Topbar transport pill. In live mode a ready connection with an unsent
+ * update reads "Live · Syncing" rather than claiming the new presence is
+ * already connected/delivered; only a settled, delivered presence reads
+ * "Live · Connected".
+ */
+export function TopbarStatusPill({
+  state,
+  devPreview,
+}: {
+  state: DashboardState;
+  devPreview: boolean;
+}) {
+  const connection = state.connection;
+  const live = connection.mode === "live";
+  const paused = state.selection.mode === "paused";
+  const liveSyncing =
+    live &&
+    !paused &&
+    connection.state === "ready" &&
+    (connection.publicationPending ||
+      connection.queued ||
+      connection.rateLimited ||
+      (state.presence !== null &&
+        !isActivityDelivered(connection, state.presence, state.selection.mode, false)));
+  if (devPreview) {
+    return (
+      <StatusPill tone="warn" dot>
+        Browser simulation
+      </StatusPill>
+    );
+  }
+  if (live) {
+    if (paused) {
+      return (
+        <StatusPill tone="warn" dot>
+          Paused · Live
+        </StatusPill>
+      );
+    }
+    if (connection.state === "ready") {
+      return liveSyncing ? (
+        <StatusPill tone="accent" dot>
+          Live · Syncing
+        </StatusPill>
+      ) : (
+        <StatusPill tone="accent" dot live>
+          Live · Connected
+        </StatusPill>
+      );
+    }
+    if (connection.state === "error" || connection.state === "backoff") {
+      return (
+        <StatusPill tone="danger" dot>
+          Live · Needs attention
+        </StatusPill>
+      );
+    }
+    return (
+      <StatusPill tone="warn" dot>
+        Live · Connecting
+      </StatusPill>
+    );
+  }
+  if (paused) {
+    return (
+      <StatusPill tone="warn" dot>
+        Paused · Preview only
+      </StatusPill>
+    );
+  }
+  if (connection.state === "error") {
+    return (
+      <StatusPill tone="danger" dot>
+        Preview needs attention
+      </StatusPill>
+    );
+  }
+  if (state.environment.livePublicationAvailable) {
+    return (
+      <StatusPill tone="warn" dot>
+        Live · Off
+      </StatusPill>
+    );
+  }
+  return (
+    <StatusPill tone="warn" dot>
+      Preview only
+    </StatusPill>
+  );
+}
+
+function isModalDialogOpen(): boolean {
+  return (
+    document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"]') !== null
+  );
+}
+
 function Shell() {
   const signal = useSignal();
   if (signal.loading) return <LoadingShell />;
@@ -88,6 +191,8 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const [view, setView] = useState<ViewId>("overview");
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   const [inspectId, setInspectId] = useState<string | null>(null);
+  const [inspectTab, setInspectTab] = useState<AppsTab | null>(null);
+  const [inspectPendingRule, setInspectPendingRule] = useState<UiRule | null>(null);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [clearNotice, setClearNotice] = useState<ClearNotice | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -95,7 +200,6 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const [logsError, setLogsError] = useState<string | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
   const passiveUpdateChecked = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -106,6 +210,25 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   const pendingUserClearAt = useRef<number | null>(null);
   const resumeSupersededClear = useRef(false);
   const catalogRequested = useRef(false);
+  const applicationsDirtyRef = useRef(false);
+  const viewRef = useRef<ViewId>(view);
+  viewRef.current = view;
+  const handleApplicationsDirtyChange = useCallback((dirty: boolean) => {
+    applicationsDirtyRef.current = dirty;
+  }, []);
+  const requestView = useCallback((next: ViewId): boolean => {
+    // Guard unsaved Applications edits: leaving the view would unmount the
+    // inspector (and its draft) without the in-view dirty confirmation.
+    if (
+      viewRef.current === "applications" &&
+      next !== "applications" &&
+      applicationsDirtyRef.current
+    ) {
+      return false;
+    }
+    setView(next);
+    return true;
+  }, []);
 
   const loadLogs = useCallback(async () => {
     try {
@@ -122,15 +245,31 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
     try {
       const result = await commands.checkForUpdates(force);
       setUpdateResult(result);
-      if (result.status === "updateAvailable") {
-        setUpdateDismissed(false);
-      }
     } catch {
-      // Passive/manual update checks fail closed without disrupting the app.
+      // Update checks fail closed without disrupting the app.
+      setUpdateResult({
+        available: false,
+        status: "unavailable",
+        currentVersion: state.environment.version,
+        latestVersion: null,
+        releaseUrl: null,
+        checkedAt: null,
+      });
     } finally {
       setCheckingUpdates(false);
     }
-  }, []);
+  }, [state.environment.version]);
+
+  const openRelease = useCallback(
+    async (url: string) => {
+      try {
+        await commands.openRelease(url);
+      } catch {
+        notify("warn", "Could not open the release page in your default browser.");
+      }
+    },
+    [notify],
+  );
 
   useEffect(() => {
     if (passiveUpdateChecked.current) return;
@@ -169,15 +308,18 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey) return;
+      // Never switch views behind an open modal (onboarding, inspector
+      // drawer, dirty-guard confirmation, ...) or over unsaved edits.
+      if (isModalDialogOpen()) return;
       const index = Number(event.key) - 1;
       if (index >= 0 && index < navigation.length) {
         event.preventDefault();
-        setView(navigation[index].id);
+        requestView(navigation[index].id);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [requestView]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
@@ -257,6 +399,17 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
     return Boolean(rule) || !isSystemNoiseApp(app);
   }).length;
   const live = state.connection.mode === "live";
+  const liveCapable = state.environment.livePublicationAvailable;
+  const showGoLive = liveCapable && !live;
+  const goLiveTitle = paused
+    ? "Resume presence first to go live"
+    : "Go live for this session";
+  const activateLiveSession = () => void actions.activateLive();
+  const liveModeIssue = state.configIssues.find((issue) => issue.field === "discord.mode");
+  const otherConfigIssues = state.configIssues.filter(
+    (issue) => issue.field !== "discord.mode",
+  );
+  const showPreviewBanner = !live && (liveCapable || Boolean(liveModeIssue));
   const clearPending = state.connection.clearPending;
   const clearUnconfirmed = state.connection.clearUnconfirmed;
   const clearBusy = !clearUnconfirmed && clearPending;
@@ -277,45 +430,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
           ? "No published activity to clear"
           : "";
   const meta = navigation.find((item) => item.id === view) ?? navigation[0];
-  const statusPill = devPreview ? (
-    <StatusPill tone="warn" dot>
-      Browser simulation
-    </StatusPill>
-  ) : live ? (
-    paused ? (
-      <StatusPill tone="warn" dot>
-        Paused · Live
-      </StatusPill>
-    ) : state.connection.state === "ready" ? (
-      <StatusPill tone="accent" dot live>
-        Live · Connected
-      </StatusPill>
-    ) : state.connection.state === "error" || state.connection.state === "backoff" ? (
-      <StatusPill tone="danger" dot>
-        Live · Needs attention
-      </StatusPill>
-    ) : (
-      <StatusPill tone="warn" dot>
-        Live · Connecting
-      </StatusPill>
-    )
-  ) : paused ? (
-    <StatusPill tone="warn" dot>
-      Paused · Preview only
-    </StatusPill>
-  ) : state.connection.state === "error" ? (
-    <StatusPill tone="danger" dot>
-      Preview needs attention
-    </StatusPill>
-  ) : state.environment.livePublicationAvailable ? (
-    <StatusPill tone="warn" dot>
-      Live · Off
-    </StatusPill>
-  ) : (
-    <StatusPill tone="warn" dot>
-      Preview only
-    </StatusPill>
-  );
+  const statusPill = <TopbarStatusPill state={state} devPreview={devPreview} />;
 
   const requestClear = async () => {
     if (clearBusy) return;
@@ -339,13 +454,37 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
   };
 
   const openSettings = (group?: SettingsGroup) => {
+    if (!requestView("settings")) return;
     if (group) setSettingsGroup(group);
-    setView("settings");
   };
-  const openApplications = (profileId?: string) => {
-    if (profileId) setInspectId(profileId);
-    setView("applications");
+  const openApplications = (profileId?: string, tab?: AppsTab) => {
+    if (profileId && viewRef.current === "applications" && applicationsDirtyRef.current) return;
+    if (profileId) {
+      setInspectId(profileId);
+      setInspectPendingRule(null);
+      const rule = ui.rules.find((candidate) => candidate.id === profileId);
+      const isRunning =
+        rule?.running ||
+        ui.runningApps.some(
+          (app) =>
+            app.profileId === profileId ||
+            (rule !== undefined && app.key === rule.key) ||
+            findRuleForRunning(ui.rules, app)?.id === profileId,
+        );
+      setInspectTab(tab ?? (isRunning ? "running" : "configured"));
+    } else {
+      setInspectPendingRule(null);
+      setInspectTab(null);
+    }
+    requestView("applications");
   };
+  const availableUpdate =
+    updateResult?.status === "updateAvailable" && updateResult.releaseUrl
+      ? {
+          url: updateResult.releaseUrl,
+          latestVersion: updateResult.latestVersion,
+        }
+      : null;
 
   return (
     <div
@@ -387,7 +526,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 className={`rail-nav-btn ${active ? "is-active" : ""}`.trim()}
                 aria-current={active ? "page" : undefined}
                 title={`${item.label} (Alt+${item.shortcut})`}
-                onClick={() => setView(item.id)}
+                onClick={() => requestView(item.id)}
               >
                 <span className="rail-nav-icon">
                   <Icon name={item.icon} size={16} />
@@ -406,6 +545,21 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
         <div className="rail-spacer" />
         <div className="rail-footer">
           <p className="rail-version rail-foot-label">v{state.environment.version}</p>
+          {availableUpdate ? (
+            <button
+              type="button"
+              className="rail-update"
+              onClick={() => void openRelease(availableUpdate.url)}
+              title={
+                availableUpdate.latestVersion
+                  ? `Update available: SIGNAL v${availableUpdate.latestVersion} — open release page in default browser`
+                  : "Update available — open release page in default browser"
+              }
+            >
+              <span className="status-dot is-active" aria-hidden="true" />
+              <span>Update available</span>
+            </button>
+          ) : null}
         </div>
       </aside>
 
@@ -420,33 +574,23 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
             </div>
 
             <div className="topbar-actions">
-              {updateResult?.status === "updateAvailable" &&
-              updateResult.releaseUrl &&
-              !updateDismissed ? (
-                <div className="update-pill" role="status">
-                  <a
-                    href={updateResult.releaseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="update-pill-link"
-                    title={`Open SIGNAL v${updateResult.latestVersion ?? ""} release on GitHub`}
-                  >
-                    Update v{updateResult.latestVersion}
-                  </a>
-                  <button
-                    type="button"
-                    className="update-pill-dismiss"
-                    aria-label="Dismiss update notice"
-                    onClick={() => setUpdateDismissed(true)}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                </div>
-              ) : null}
               <SaveChip status={saveStatus} error={saveError} />
               <div className="topbar-status">{statusPill}</div>
               <span className="topbar-divider" aria-hidden="true" />
               <div className="topbar-controls">
+                {showGoLive ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="btn-go-live"
+                    icon="play"
+                    onClick={activateLiveSession}
+                    disabled={paused}
+                    title={goLiveTitle}
+                  >
+                    Go live
+                  </Button>
+                ) : null}
                 <Button
                   variant={paused ? "primary" : "secondary"}
                   size="sm"
@@ -487,12 +631,48 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
               </div>
             ) : null}
 
-            {state.configIssues.length > 0 ? (
+            {showPreviewBanner ? (
+              <div className="inline-alert preview-live-banner" role="status">
+                <span className="preview-live-banner-copy">
+                  <Icon name="info" size={14} />
+                  <span>
+                    {liveCapable
+                      ? "Preview mode — your Discord status isn't live yet."
+                      : "Preview mode — live Discord isn't available in this build."}
+                  </span>
+                </span>
+                {liveCapable ? (
+                  <span className="preview-live-banner-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="btn-go-live"
+                      icon="play"
+                      onClick={activateLiveSession}
+                      disabled={paused}
+                      title={goLiveTitle}
+                    >
+                      Go live
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openSettings("discord")}
+                      title="Open Settings → Discord for auto-connect"
+                    >
+                      Open Settings → Discord
+                    </Button>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {otherConfigIssues.length > 0 ? (
               <div className="inline-alert" role="status">
                 <span>
-                  {state.configIssues[0].message}
-                  {state.configIssues.length > 1
-                    ? ` · ${state.configIssues.length - 1} more note(s)`
+                  {otherConfigIssues[0].message}
+                  {otherConfigIssues.length > 1
+                    ? ` · ${otherConfigIssues.length - 1} more note(s)`
                     : ""}
                 </span>
               </div>
@@ -518,9 +698,16 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onResume={resume}
                 onEditApp={(id) => openApplications(id)}
                 onConfigureRunning={(app) => {
-                  const rule = ui.addUniversalRule(app);
-                  setInspectId(rule.id);
-                  setView("applications");
+                  const existing = findRuleForRunning(ui.rules, app);
+                  if (existing) {
+                    openApplications(existing.id, "running");
+                    return;
+                  }
+                  const draftRule = ui.addUniversalRule(app);
+                  setInspectPendingRule(draftRule);
+                  setInspectId(draftRule.id);
+                  setInspectTab("running");
+                  requestView("applications");
                 }}
                 onOpenApplications={() => openApplications()}
                 onOpenSettings={openSettings}
@@ -540,7 +727,13 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 catalogError={ui.catalogError}
                 trace={ui.trace}
                 initialRuleId={inspectId}
-                onClearInitialRule={() => setInspectId(null)}
+                initialTab={inspectTab}
+                initialPendingRule={inspectPendingRule}
+                onClearInitialRule={() => {
+                  setInspectId(null);
+                  setInspectTab(null);
+                  setInspectPendingRule(null);
+                }}
                 onToggleEnabled={async (ruleId, enabled) =>
                   Boolean(await actions.setEnabled(ruleId, enabled))
                 }
@@ -562,6 +755,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onSetAutoShowOverride={async (key, visibility) =>
                   Boolean(await actions.setAutoShowOverride(key, visibility))
                 }
+                onDirtyChange={handleApplicationsDirtyChange}
               />
             ) : null}
 
@@ -574,6 +768,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 updateResult={updateResult}
                 checkingUpdates={checkingUpdates}
                 onCheckForUpdates={(force) => void checkForUpdates(force)}
+                onOpenRelease={(url) => void openRelease(url)}
                 onSelectGroup={setSettingsGroup}
                 onSetStartup={async (enabled) =>
                   Boolean(await actions.setStartup(enabled))
@@ -585,7 +780,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
                 onActivateLive={() => void actions.activateLive()}
                 onSetLiveConsent={(granted) => void actions.setLiveConsent(granted)}
                 onOpenTarget={(target) => void actions.openTarget(target)}
-                onOpenDiagnostics={() => setView("diagnostics")}
+                onOpenDiagnostics={() => requestView("diagnostics")}
                 onQuit={() => {
                   void commands.quit().then(() => {
                     if (devPreview) notify("default", "Quit simulated in browser preview");
@@ -630,7 +825,7 @@ function ReadyShell({ signal }: { signal: ReturnType<typeof useSignal> }) {
         onDismiss={() => void actions.completeOnboarding()}
         onOpenApplications={() => {
           void actions.completeOnboarding();
-          setView("applications");
+          requestView("applications");
         }}
       />
     </div>

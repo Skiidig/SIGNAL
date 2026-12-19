@@ -110,9 +110,25 @@ function containsKeyword(haystack: string, keyword: string): boolean {
   return squashedKeyword.length > 0 && squashedHaystack.includes(squashedKeyword);
 }
 
-// Extra system processes from the Rust core list that the shared
-// `isSystemNoiseApp` matcher does not cover.
-const SYSTEM_EXTRAS = new Set(["conhost.exe", "splwow64.exe", "tabtip.exe", "useroauth2.exe"]);
+// Extra system processes from the Rust core `SYSTEM_PROCESS_NAMES` list
+// (`crates/signal-core/src/identity.rs`) that the shared `isSystemNoiseApp`
+// matcher does not cover. Mirrors the canonical list exactly, including the
+// extensionless kernel names (`idle`, `memcompression`) and the
+// Chromium/Electron helpers.
+const SYSTEM_EXTRAS = new Set([
+  "conhost.exe",
+  "splwow64.exe",
+  "tabtip.exe",
+  "useroauth2.exe",
+  "idle",
+  "memcompression",
+  "msedgewebview2.exe",
+  "crashpad_handler.exe",
+  "chrome_crashpad_handler.exe",
+  "elevation_service.exe",
+  "notification_helper.exe",
+  "xboxgamebarwidgetbootstrap.exe",
+]);
 
 function isInstallerExe(exeName: string): boolean {
   const stem = exeStem(exeName);
@@ -147,7 +163,17 @@ function isSensitiveApp(exeNames: string[], displayName: string): boolean {
  */
 export function smartBlockReason(input: SmartGateInput): SmartBlockReason | null {
   const exeNames = input.exeNames ?? [];
+  // System display-name / package-family checks run unconditionally, mirroring
+  // Rust `smart_block_reason` (which refuses system identities before looking
+  // at executables). Built-in rules carry `exeNames: []`, so delegating only
+  // per-executable would skip this gate entirely for them.
+  const isSystemIdentity = isSystemNoiseApp({
+    displayName: input.displayName,
+    exeName: "",
+    packageFamily: input.packageFamily,
+  });
   const isSystem =
+    isSystemIdentity ||
     exeNames.some((exe) =>
       isSystemNoiseApp({ displayName: input.displayName, exeName: exe, packageFamily: input.packageFamily }),
     ) ||

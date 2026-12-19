@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use signal_core::discovery::ProcessEntry;
 use signal_core::identity::package_family_from_path;
+use signal_core::registry::{normalized_fallback_key, stem_key, BUILTIN_PROFILES};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WIN32_ERROR};
 use windows::Win32::Storage::FileSystem::{
@@ -37,6 +38,78 @@ const MAX_PROCESSES: usize = 4096;
 const MAX_CANDIDATE_OPENS: usize = 192;
 const MAX_PARENT_WALK: usize = 8;
 const MAX_METADATA_CACHE: usize = 512;
+
+/// Watched-set encoding shared with the engine (`watched_names`): the scan
+/// receives one opaque name set, so priority hints ride along as prefixes a
+/// real exe name can never carry (`*` and `:` are illegal in Windows file
+/// names). `*tool.exe` marks a path-constrained exact name; `stem:t3-code`
+/// marks a Stage-2 normalized stem.
+pub const WATCHED_CONSTRAINED_PREFIX: &str = "*";
+pub const WATCHED_STEM_PREFIX: &str = "stem:";
+
+/// Parsed watched set: exact names, the path-constrained subset, and the
+/// Stage-2 normalized stems that also count as watched.
+#[derive(Debug, Default)]
+struct WatchedSelection {
+    exact: BTreeSet<String>,
+    constrained: BTreeSet<String>,
+    stems: BTreeSet<String>,
+}
+
+impl WatchedSelection {
+    fn parse(watched: &BTreeSet<String>) -> Self {
+        let mut selection = Self::default();
+        for entry in watched {
+            let lower = entry.trim().to_ascii_lowercase();
+            if let Some(stem) = lower.strip_prefix(WATCHED_STEM_PREFIX) {
+                if !stem.is_empty() {
+                    selection.stems.insert(stem.to_string());
+                }
+            } else if let Some(name) = lower.strip_prefix(WATCHED_CONSTRAINED_PREFIX) {
+                if !name.is_empty() {
+                    selection.exact.insert(name.to_string());
+                    selection.constrained.insert(name.to_string());
+                }
+            } else if !lower.is_empty() {
+                selection.exact.insert(lower);
+            }
+        }
+        // Built-in derivation: a plain watched name belonging to a
+        // path-constrained built-in is constrained, and every watched
+        // built-in contributes its Stage-2 stems. This keeps plain name
+        // sets (benchmarks, focused tests) Stage-2 aware without encoding.
+        for def in BUILTIN_PROFILES {
+            let watched_names: Vec<String> = def
+                .process_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .filter(|name| selection.exact.contains(name))
+                .collect();
+            if watched_names.is_empty() {
+                continue;
+            }
+            if !def.path_contains.is_empty() || !def.exclude_path_contains.is_empty() {
+                selection.constrained.extend(watched_names);
+            }
+            for name in def.process_names {
+                selection.stems.insert(stem_key(name));
+                if let Some(key) = normalized_fallback_key(name) {
+                    selection.stems.insert(key);
+                }
+            }
+        }
+        selection
+    }
+
+    fn is_stage2_match(&self, lower_exe_name: &str) -> bool {
+        normalized_fallback_key(lower_exe_name)
+            .is_some_and(|key| self.stems.contains(&key))
+    }
+
+    fn is_watched(&self, lower_exe_name: &str) -> bool {
+        self.exact.contains(lower_exe_name) || self.is_stage2_match(lower_exe_name)
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct VersionMeta {
@@ -87,8 +160,6 @@ fn scan_internal(
         return (entries, started.elapsed().as_millis() as u64);
     }
 
-    let by_pid: HashMap<u32, &RawProcess> =
-        raw.iter().map(|process| (process.pid, process)).collect();
     let owners: BTreeSet<u32> = window_sample
         .owner_pids
         .iter()
@@ -96,27 +167,20 @@ fn scan_internal(
         .filter(|pid| *pid > 4)
         .collect();
 
-    // Candidate set: window owners, watched executables, the current foreground
-    // process, and a short ancestor chain so an Electron renderer can fold into
-    // its root application. This is bounded and never a full-path scan.
-    let mut candidates: BTreeSet<u32> = owners.clone();
-    for process in &raw {
-        if watched.contains(&process.exe_name.to_ascii_lowercase()) {
-            candidates.insert(process.pid);
-        }
-    }
-    if let Some(foreground) = crate::platform::foreground::current_pid() {
-        if foreground > 4 {
-            candidates.insert(foreground);
-            add_ancestors(foreground, &by_pid, &mut candidates);
-        }
-    }
-    for owner in &owners {
-        add_ancestors(*owner, &by_pid, &mut candidates);
-    }
-    let mut candidate_list: Vec<u32> = candidates.into_iter().collect();
-    candidate_list.sort_unstable();
-    candidate_list.truncate(MAX_CANDIDATE_OPENS);
+    // Candidate opens in strict priority tiers (see `tiered_candidate_list`):
+    // foreground + ancestors, then visible window owners + ancestors, then
+    // remaining watched processes. Filling tier-by-tier before truncating
+    // means a long-lived low-PID process can never evict the foreground app
+    // or a newly launched (high-PID) watched app.
+    let watched_selection = WatchedSelection::parse(watched);
+    let foreground_pid = crate::platform::foreground::current_pid().filter(|pid| *pid > 4);
+    let candidate_list = tiered_candidate_list(
+        &raw,
+        &owners,
+        foreground_pid,
+        &watched_selection,
+        MAX_CANDIDATE_OPENS,
+    );
 
     let mut handles: HashMap<u32, (String, i64, Option<String>)> = HashMap::new();
     for pid in &candidate_list {
@@ -131,7 +195,8 @@ fn scan_internal(
 
     let now = now_ms();
     for process in raw {
-        seen.insert((process.pid, process.exe_name.to_ascii_lowercase()));
+        let lower_name = process.exe_name.to_ascii_lowercase();
+        seen.insert((process.pid, lower_name.clone()));
         let resolved = handles.get(&process.pid);
         let exe_path = resolved
             .map(|(path, _, _)| path.clone())
@@ -144,19 +209,16 @@ fn scan_internal(
         let package_family = queried_family.or_else(|| package_family_from_path(&exe_path));
 
         if start_ms <= 0
-            && (!exe_path.is_empty() || watched.contains(&process.exe_name.to_ascii_lowercase()))
+            && (!exe_path.is_empty() || watched_selection.is_watched(&lower_name))
         {
             start_ms = cache
                 .starts
-                .get(&(process.pid, process.exe_name.to_ascii_lowercase()))
+                .get(&(process.pid, lower_name.clone()))
                 .copied()
                 .unwrap_or(now);
         }
         if start_ms > 0 {
-            cache.starts.insert(
-                (process.pid, process.exe_name.to_ascii_lowercase()),
-                start_ms,
-            );
+            cache.starts.insert((process.pid, lower_name), start_ms);
         }
 
         let metadata = if exe_path.is_empty() {
@@ -184,20 +246,92 @@ fn scan_internal(
     (entries, started.elapsed().as_millis() as u64)
 }
 
-fn add_ancestors(pid: u32, by_pid: &HashMap<u32, &RawProcess>, out: &mut BTreeSet<u32>) {
+/// `[pid, parent, grandparent, …]` bounded by `MAX_PARENT_WALK`, stopping at
+/// a missing process, pid 0, a self-parent, or a cycle.
+fn ancestor_chain(pid: u32, by_pid: &HashMap<u32, &RawProcess>) -> Vec<u32> {
+    let mut chain = vec![pid];
+    let mut seen = BTreeSet::from([pid]);
     let mut current = pid;
     for _ in 0..MAX_PARENT_WALK {
         let Some(process) = by_pid.get(&current) else {
             break;
         };
-        if process.parent_pid == 0 || process.parent_pid == process.pid {
+        let parent = process.parent_pid;
+        if parent == 0 || parent == current || !seen.insert(parent) {
             break;
         }
-        if !out.insert(process.parent_pid) {
-            break;
-        }
-        current = process.parent_pid;
+        chain.push(parent);
+        current = parent;
     }
+    chain
+}
+
+fn push_unique(out: &mut Vec<u32>, placed: &mut BTreeSet<u32>, pid: u32) {
+    if placed.insert(pid) {
+        out.push(pid);
+    }
+}
+
+/// Fills the candidate-open list in strict priority tiers, then truncates:
+///
+/// 1. Foreground pid + ancestors (the app actually in focus).
+/// 2. Visible window owners + ancestors (in owner order).
+/// 3. Remaining watched processes — exact and Stage-2 stem matches —
+///    path-constrained names first, then exact names, then newest
+///    (highest pid) first, so truncation evicts stale low-pid processes
+///    instead of a newly launched app.
+fn tiered_candidate_list(
+    raw: &[RawProcess],
+    owners: &BTreeSet<u32>,
+    foreground: Option<u32>,
+    watched: &WatchedSelection,
+    limit: usize,
+) -> Vec<u32> {
+    let by_pid: HashMap<u32, &RawProcess> =
+        raw.iter().map(|process| (process.pid, process)).collect();
+    let mut placed: BTreeSet<u32> = BTreeSet::new();
+    let mut out: Vec<u32> = Vec::new();
+
+    if let Some(foreground) = foreground.filter(|pid| *pid > 4) {
+        for pid in ancestor_chain(foreground, &by_pid) {
+            push_unique(&mut out, &mut placed, pid);
+        }
+    }
+    for owner in owners {
+        for pid in ancestor_chain(*owner, &by_pid) {
+            push_unique(&mut out, &mut placed, pid);
+        }
+    }
+
+    // (pid, path-constrained, exact-by-name)
+    let mut watched_rest: Vec<(u32, bool, bool)> = raw
+        .iter()
+        .filter_map(|process| {
+            if placed.contains(&process.pid) {
+                return None;
+            }
+            let lower = process.exe_name.to_ascii_lowercase();
+            if !watched.is_watched(&lower) {
+                return None;
+            }
+            Some((
+                process.pid,
+                watched.constrained.contains(&lower),
+                watched.exact.contains(&lower),
+            ))
+        })
+        .collect();
+    watched_rest.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.0.cmp(&a.0))
+    });
+    for (pid, _, _) in watched_rest {
+        push_unique(&mut out, &mut placed, pid);
+    }
+
+    out.truncate(limit);
+    out
 }
 
 unsafe fn snapshot_processes() -> (Vec<RawProcess>, window_enum::WindowSample) {
@@ -524,5 +658,125 @@ mod tests {
     #[test]
     fn startup_status_is_read_only() {
         let _ = crate::platform::startup::is_registered(None);
+    }
+
+    fn raw(pid: u32, parent_pid: u32, exe_name: &str) -> RawProcess {
+        RawProcess {
+            pid,
+            parent_pid,
+            exe_name: exe_name.to_string(),
+        }
+    }
+
+    #[test]
+    fn parse_watched_decodes_prefixes_and_derives_builtin_hints() {
+        let watched: BTreeSet<String> = [
+            "*special.exe".to_string(),
+            "stem:opencode".to_string(),
+            "tool.exe".to_string(),
+            "ChatGPT.exe".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let selection = WatchedSelection::parse(&watched);
+        assert!(selection.exact.contains("special.exe"));
+        assert!(selection.constrained.contains("special.exe"));
+        assert!(selection.stems.contains("opencode"));
+        assert!(selection.exact.contains("tool.exe"));
+        assert!(!selection.constrained.contains("tool.exe"));
+        // Plain built-in name: path-constrained by derivation (codex-desktop).
+        assert!(selection.constrained.contains("chatgpt.exe"));
+        // ...and its watched built-in contributes Stage-2 stems.
+        assert!(selection.stems.contains("chatgpt"));
+        assert!(selection.is_watched("opencode-nightly.exe"));
+        assert!(!selection.is_watched("opera_gx.exe"));
+    }
+
+    #[test]
+    fn tiered_list_fills_foreground_then_owners_then_watched() {
+        let raw = vec![
+            raw(9000, 8000, "fg.exe"),
+            raw(8000, 7000, "fg-parent.exe"),
+            raw(7000, 0, "shell.exe"),
+            raw(100, 99, "owner-a.exe"),
+            raw(99, 0, "owner-a-parent.exe"),
+            raw(200, 199, "owner-b.exe"),
+            raw(199, 0, "owner-b-parent.exe"),
+            raw(500, 0, "special.exe"),
+            raw(600, 0, "tool.exe"),
+            raw(601, 0, "tool.exe"),
+        ];
+        let watched: BTreeSet<String> =
+            ["tool.exe".to_string(), "*special.exe".to_string()].into_iter().collect();
+        let selection = WatchedSelection::parse(&watched);
+        let owners: BTreeSet<u32> = [100, 200].into_iter().collect();
+        let full = tiered_candidate_list(&raw, &owners, Some(9000), &selection, 100);
+        assert_eq!(
+            full,
+            vec![9000, 8000, 7000, 100, 99, 200, 199, 500, 601, 600],
+            "foreground+ancestors, owners+ancestors, then constrained watched, \
+             then unconstrained watched newest-first"
+        );
+        // Strict tiers: a tight limit keeps whole higher tiers, never a
+        // high-pid watched process ahead of a tier-1/2 pid.
+        let tight = tiered_candidate_list(&raw, &owners, Some(9000), &selection, 4);
+        assert_eq!(tight, vec![9000, 8000, 7000, 100]);
+        // One watched slot goes to the path-constrained exe, not the
+        // higher-pid unconstrained one.
+        let one_watched = tiered_candidate_list(&raw, &owners, Some(9000), &selection, 8);
+        assert_eq!(one_watched.last(), Some(&500));
+    }
+
+    #[test]
+    fn tiered_truncation_evicts_low_pids_not_newly_launched_watched() {
+        let raw = vec![
+            raw(10, 0, "tool.exe"),
+            raw(20, 0, "tool.exe"),
+            raw(30, 0, "tool.exe"),
+            raw(9999, 0, "tool.exe"),
+        ];
+        let watched: BTreeSet<String> = ["tool.exe".to_string()].into_iter().collect();
+        let selection = WatchedSelection::parse(&watched);
+        let list = tiered_candidate_list(&raw, &BTreeSet::new(), None, &selection, 2);
+        assert_eq!(list, vec![9999, 30]);
+    }
+
+    #[test]
+    fn stage2_windowless_variants_are_watched_candidates() {
+        let raw = vec![
+            raw(5001, 1, "gimp-3.2.exe"),
+            raw(5002, 1, "opencode-nightly.exe"),
+            raw(5003, 1, "T3 Code Beta.exe"),
+            raw(5004, 1, "opera_gx.exe"),
+            raw(5005, 1, "hermes.exe"),
+            raw(5006, 1, "notepad.exe"),
+        ];
+        // Plain built-in names: derivation supplies the Stage-2 stems.
+        let watched: BTreeSet<String> = ["gimp.exe", "opencode.exe", "t3 code.exe"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let selection = WatchedSelection::parse(&watched);
+        let list = tiered_candidate_list(&raw, &BTreeSet::new(), None, &selection, 100);
+        assert_eq!(list, vec![5003, 5002, 5001]);
+        assert!(selection.is_stage2_match("gimp-3.2.exe"));
+        assert!(!selection.is_stage2_match("opera_gx.exe"));
+        assert!(!selection.is_stage2_match("hermes.exe"));
+
+        // Explicit engine-style stem entries work on their own too.
+        let stem_only: BTreeSet<String> = ["stem:opencode".to_string()].into_iter().collect();
+        let selection = WatchedSelection::parse(&stem_only);
+        let list = tiered_candidate_list(&raw, &BTreeSet::new(), None, &selection, 100);
+        assert_eq!(list, vec![5002]);
+    }
+
+    #[test]
+    fn ancestor_chain_stops_on_cycles_and_missing_parents() {
+        let raw = [raw(10, 11, "a.exe"), raw(11, 10, "b.exe"), raw(12, 999, "c.exe")];
+        let by_pid: HashMap<u32, &RawProcess> =
+            raw.iter().map(|process| (process.pid, process)).collect();
+        assert_eq!(ancestor_chain(10, &by_pid), vec![10, 11]);
+        assert_eq!(ancestor_chain(12, &by_pid), vec![12, 999]);
+        assert_eq!(ancestor_chain(4242, &by_pid), vec![4242]);
     }
 }

@@ -46,6 +46,76 @@ describe("Smart Auto gate mirror", () => {
   });
 });
 
+describe("Smart Auto gate mirror — Rust parity", () => {
+  // Every name in Rust `SYSTEM_PROCESS_NAMES`
+  // (`crates/signal-core/src/identity.rs`) must block as "system" here,
+  // including the Chromium/Electron helpers and extensionless kernel names
+  // that the shared `isSystemNoiseApp` matcher does not cover.
+  const SYSTEM_PROCESS_NAMES = [
+    "idle",
+    "memcompression",
+    "msedgewebview2.exe",
+    "crashpad_handler.exe",
+    "chrome_crashpad_handler.exe",
+    "elevation_service.exe",
+    "notification_helper.exe",
+    "xboxgamebarwidgetbootstrap.exe",
+    "conhost.exe",
+    "splwow64.exe",
+    "tabtip.exe",
+    "useroauth2.exe",
+  ];
+
+  it.each(SYSTEM_PROCESS_NAMES)("blocks system process %s by default", (exe) => {
+    expect(smartBlockReason(gateInput(exe, "Something"))).toBe("system");
+    expect(smartGateAllows(gateInput(exe, "Something"), true)).toBe(false);
+  });
+
+  it("runs system display/package checks even when exeNames is empty (built-ins)", () => {
+    // Mirrors Rust `smart_block_reason`: display/package refusal happens
+    // before (and independently of) the executable list, so a built-in rule
+    // with no exe names is still blocked by its system identity.
+    expect(
+      smartBlockReason({ exeNames: [], displayName: "Task Manager", category: "other", packageFamily: null }),
+    ).toBe("system");
+    expect(
+      smartBlockReason({
+        exeNames: [],
+        displayName: "Windows Shell",
+        category: "other",
+        packageFamily: "microsoft.windows.shellexperiencehost_abc123",
+      }),
+    ).toBe("system");
+    expect(
+      smartGateAllows(
+        { exeNames: [], displayName: "Task Manager", category: "other", packageFamily: null },
+        true,
+      ),
+    ).toBe(false);
+    // Non-system built-ins with no exe list still pass / block by category.
+    expect(
+      smartBlockReason({ exeNames: [], displayName: "OpenCode", category: "agent", packageFamily: null }),
+    ).toBeNull();
+    expect(
+      smartBlockReason({ exeNames: [], displayName: "Comet", category: "browser", packageFamily: null }),
+    ).toBe("browser");
+  });
+
+  it("classifies an untouched built-in system identity as blocked in Smart mode", () => {
+    expect(
+      shownStatus(
+        statusInput({
+          kind: "builtin",
+          storedEnabled: null,
+          exeNames: [],
+          displayName: "Task Manager",
+          category: "other",
+        }),
+      ),
+    ).toBe("blocked");
+  });
+});
+
 describe("shownStatus classification", () => {
   it("is explicit/off only in manual mode regardless of the gate", () => {
     expect(

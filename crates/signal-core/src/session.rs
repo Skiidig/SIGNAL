@@ -15,6 +15,9 @@ pub struct ProcessIdentity {
 pub struct ProfileProcesses {
     pub profile_id: String,
     pub processes: Vec<ProcessIdentity>,
+    /// True when the group was anchored by a windowed/foreground process
+    /// tree (a real GUI window), false for windowless background processes.
+    pub has_window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +72,6 @@ impl SessionTracker {
             if group.processes.is_empty() {
                 continue;
             }
-            seen.insert(group.profile_id.clone());
             let identities: BTreeSet<ProcessIdentity> = group
                 .processes
                 .iter()
@@ -79,6 +81,11 @@ impl SessionTracker {
             if identities.is_empty() {
                 continue;
             }
+            // Only a group with at least one verified (pid, start_ms)
+            // identity counts as seen. A zero-start ghost group must not
+            // keep an existing session alive forever: it falls through to
+            // the grace-period expiry below.
+            seen.insert(group.profile_id.clone());
             let earliest = identities
                 .iter()
                 .map(|identity| identity.start_ms)
@@ -181,6 +188,7 @@ mod tests {
                 pid,
                 start_ms: start,
             }],
+            has_window: false,
         }
     }
 
@@ -245,6 +253,7 @@ mod tests {
                         start_ms: 1_000,
                     },
                 ],
+                has_window: false,
             }],
             2_000,
         );
@@ -259,6 +268,54 @@ mod tests {
         tracker.update(&[], 4_000);
         tracker.update(&[group("vscode", 11, 5_000)], 6_000);
         assert_eq!(tracker.get("vscode").unwrap().start_ms, 5_000);
+    }
+
+    #[test]
+    fn zero_start_ghost_group_never_creates_a_session() {
+        let mut tracker = SessionTracker::new(4000);
+        tracker.update(&[group("vscode", 10, 0)], 2_000);
+        assert!(tracker.get("vscode").is_none());
+        assert_eq!(tracker.sessions().count(), 0);
+    }
+
+    #[test]
+    fn zero_start_ghost_group_does_not_keep_a_session_alive() {
+        let mut tracker = SessionTracker::new(4000);
+        tracker.update(&[group("vscode", 10, 1_000)], 2_000);
+        assert!(tracker.get("vscode").is_some());
+        // Only zero-start identities: the group is not "seen", so the
+        // session enters its grace period instead of living forever.
+        let expired = tracker.update(&[group("vscode", 10, 0)], 3_000);
+        assert!(expired.is_empty());
+        assert!(tracker.get("vscode").is_some(), "still within grace");
+        let expired = tracker.update(&[group("vscode", 10, 0)], 8_000);
+        assert_eq!(expired, vec!["vscode".to_string()]);
+        assert!(tracker.get("vscode").is_none());
+    }
+
+    #[test]
+    fn mixed_zero_and_valid_identities_still_create_a_session() {
+        let mut tracker = SessionTracker::new(4000);
+        tracker.update(
+            &[ProfileProcesses {
+                profile_id: "vscode".into(),
+                processes: vec![
+                    ProcessIdentity {
+                        pid: 10,
+                        start_ms: 0,
+                    },
+                    ProcessIdentity {
+                        pid: 11,
+                        start_ms: 1_500,
+                    },
+                ],
+                has_window: false,
+            }],
+            2_000,
+        );
+        let session = tracker.get("vscode").unwrap();
+        assert_eq!(session.start_ms, 1_500);
+        assert_eq!(session.process_count, 1);
     }
 
     #[test]
@@ -277,6 +334,7 @@ mod tests {
                         start_ms: 1_000,
                     },
                 ],
+                has_window: false,
             }]
         };
         tracker.update(&both(1_000), 2_000);

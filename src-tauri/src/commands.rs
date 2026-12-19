@@ -262,6 +262,10 @@ pub fn sanitize_activity_preview(
     state: Option<String>,
     large_text: Option<String>,
     small_text: Option<String>,
+    // Optional for backwards compatibility: callers that omit `buttons`
+    // (Tauri deserializes a missing `Option` argument as `None`) get exactly
+    // the previous preview behaviour.
+    buttons: Option<Vec<PresenceButton>>,
 ) -> Result<PreviewText, String> {
     let display_name = display_name.filter(|text| !text.trim().is_empty());
     let activity_label = activity_label.filter(|text| !text.trim().is_empty());
@@ -304,14 +308,48 @@ pub fn sanitize_activity_preview(
         None
     };
 
+    // Keep only buttons whose URL is a strictly valid https URL that the
+    // privacy redactor would not alter (no embedded path or credential-shaped
+    // sub-segment). Unsafe buttons are dropped from the preview rather than
+    // failing the whole draft preview; labels are redacted and truncated by
+    // `redact_text_fields()` below. Discord allows at most two buttons.
+    let activity_buttons: Vec<signal_core::activity::ActivityButton> = buttons
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|button| {
+            signal_core::icon::is_valid_https_url(
+                &button.url,
+                signal_core::activity::MAX_BUTTON_URL_CHARS,
+            ) && signal_core::privacy::redact_sensitive(&button.url) == button.url
+        })
+        .take(2)
+        .map(|button| signal_core::activity::ActivityButton {
+            label: button.label,
+            url: button.url,
+        })
+        .collect();
+    let activity_buttons = (!activity_buttons.is_empty()).then_some(activity_buttons);
+
     let mut activity = signal_core::activity::Activity {
         name,
         details,
         state,
         assets,
+        buttons: activity_buttons,
         ..Default::default()
     };
     activity.redact_text_fields();
+    let preview_buttons = activity
+        .buttons
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|button| !button.label.trim().is_empty())
+        .map(|button| PresenceButton {
+            label: button.label,
+            url: button.url,
+        })
+        .collect();
     Ok(PreviewText {
         display_name: activity.name,
         details: activity.details,
@@ -324,10 +362,11 @@ pub fn sanitize_activity_preview(
             .assets
             .as_ref()
             .and_then(|assets| assets.small_text.clone()),
+        buttons: preview_buttons,
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewText {
     pub display_name: Option<String>,
@@ -335,6 +374,10 @@ pub struct PreviewText {
     pub state: Option<String>,
     pub large_text: Option<String>,
     pub small_text: Option<String>,
+    /// Redacted preview buttons. Omitted from the serialized payload when
+    /// empty so existing callers that never send buttons see no change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<PresenceButton>,
 }
 
 #[tauri::command]
@@ -660,6 +703,8 @@ fn update_checker_config() -> ureq::config::Config {
                 .build(),
         )
         .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .https_only(true)
+        .max_redirects(3)
         .build()
 }
 
@@ -724,6 +769,11 @@ pub enum OpenTarget {
     Portal,
     Bridge,
     Logs,
+}
+
+#[tauri::command]
+pub fn open_release(url: String) -> Result<(), String> {
+    crate::platform::shell::open_release(&url)
 }
 
 #[tauri::command]
@@ -956,6 +1006,7 @@ mod tests {
             Some(r#"token=C:\Fixture Root\secret.txt"#.into()),
             Some(r#"C:\Fixture Root\large.txt"#.into()),
             Some(r#"C:\Fixture Root\small.txt"#.into()),
+            None,
         )
         .unwrap();
         for value in [
@@ -989,6 +1040,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(preview.display_name.as_deref(), Some("Browsing the web"));
@@ -998,10 +1050,86 @@ mod tests {
 
     #[test]
     fn preview_sanitizer_rejects_oversized_drafts() {
-        match sanitize_activity_preview(None, None, Some("a".repeat(2049)), None, None, None) {
+        match sanitize_activity_preview(None, None, Some("a".repeat(2049)), None, None, None, None)
+        {
             Ok(_) => panic!("oversized draft should be rejected"),
             Err(error) => assert!(error.contains("too long")),
         }
+    }
+
+    #[test]
+    fn preview_sanitizer_redacts_button_labels_and_drops_unsafe_button_urls() {
+        let secret = "abcdefghijklmnopqrstuvwx.abcdef.abcdefghijklmnopqrstuvwxyz123";
+        // Omitting buttons keeps the previous shape: empty, and omitted from JSON.
+        let omitted =
+            sanitize_activity_preview(None, None, None, None, None, None, None).unwrap();
+        assert!(omitted.buttons.is_empty());
+        let omitted_json = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_json.get("buttons").is_none());
+        let parsed: PreviewText =
+            serde_json::from_value(json!({ "displayName": "OpenCode" })).unwrap();
+        assert!(parsed.buttons.is_empty());
+
+        let preview = sanitize_activity_preview(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(vec![
+                PresenceButton {
+                    label: r"Open C:\Fixture Root\secret.txt".into(),
+                    url: "https://example.com/open".into(),
+                },
+                PresenceButton {
+                    label: "Token link".into(),
+                    url: format!("https://example.com/open?token={secret}"),
+                },
+            ]),
+        )
+        .unwrap();
+        // Unsafe (token-bearing) button is dropped; the safe button's label is
+        // redacted by the canonical redactor.
+        assert_eq!(preview.buttons.len(), 1);
+        assert!(!preview.buttons[0].label.contains("Fixture Root"));
+        assert!(preview.buttons[0].label.contains("[path hidden]"));
+        assert_eq!(preview.buttons[0].url, "https://example.com/open");
+        let json = serde_json::to_value(&preview).unwrap();
+        assert_eq!(json["buttons"].as_array().unwrap().len(), 1);
+        assert_eq!(json["buttons"][0]["url"], "https://example.com/open");
+        assert!(
+            !json["buttons"][0]["label"]
+                .as_str()
+                .unwrap()
+                .contains("Fixture Root")
+        );
+
+        // Non-https, local-path, and private-IP button URLs are all dropped.
+        let all_unsafe = sanitize_activity_preview(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(vec![
+                PresenceButton {
+                    label: "Insecure".into(),
+                    url: "http://example.com/open".into(),
+                },
+                PresenceButton {
+                    label: "Local".into(),
+                    url: "https://192.168.1.10/open".into(),
+                },
+                PresenceButton {
+                    label: "File".into(),
+                    url: "file:///C:/secret.txt".into(),
+                },
+            ]),
+        )
+        .unwrap();
+        assert!(all_unsafe.buttons.is_empty());
     }
 
     #[test]
@@ -1038,6 +1166,8 @@ mod tests {
             config.timeouts().global,
             Some(std::time::Duration::from_secs(5))
         );
+        assert!(config.https_only());
+        assert_eq!(config.max_redirects(), 3);
         let agent: ureq::Agent = config.into();
         let _ = agent;
     }

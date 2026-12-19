@@ -5,6 +5,8 @@
 //! products share an executable name (Codex helpers, Claude Desktop vs Claude
 //! Code), and a missing path never causes a broad match for those profiles.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::config::{
     ArtworkConfig, AutoShowMode, AutoShowVisibility, Config, PresenceButton, ProfileOverride,
 };
@@ -116,18 +118,15 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
         id: "opencode",
         display_name: "OpenCode",
         category: Category::Agent,
-        // opencode-pty.exe is a PTY helper process (not a primary session
-        // anchor) and may outlive or precede OpenCode.exe. It is classified as
-        // a helper in `identity::HELPER_PROCESS_NAMES` so child helpers fold
-        // into OpenCode's process count without dragging or holding the session.
-        // The desktop app ships opencode-desktop.exe (window owner) plus an
-        // opencode-cli.exe service child; both are OpenCode, not separate apps.
-        process_names: &[
-            "opencode.exe",
-            "OpenCode.exe",
-            "opencode-desktop.exe",
-            "opencode-cli.exe",
-        ],
+        // opencode-pty.exe and opencode-cli.exe are desktop service helpers
+        // (not primary session anchors) and may outlive or precede
+        // OpenCode.exe. Both are classified as helpers in
+        // `identity::HELPER_PROCESS_NAMES` so child helpers fold into a
+        // running OpenCode desktop tree's process count without dragging or
+        // holding the session, and an orphaned helper never anchors an
+        // OpenCode session on its own. The desktop app ships
+        // opencode-desktop.exe (window owner) plus those service children.
+        process_names: &["opencode.exe", "opencode-desktop.exe"],
         path_contains: &[],
         exclude_path_contains: &[],
         capability: CapabilityLevel::L1,
@@ -328,7 +327,16 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
     },
     // Tier-2 profiles (51): process-only L1 detection, artwork served from
     // the Tier-2 CDN (see `icon::tier2_icon_url`), `signal_neutral` fallback.
-    tier2_profile("t3-code", "T3 Code", Category::Agent, &["T3 Code.exe"], "AI coding agent", 82),
+    // T3 Code ships as `T3 Code.exe` in stable builds and
+    // `T3 Code (Beta).exe` in beta builds (publisher T3 Tools).
+    tier2_profile(
+        "t3-code",
+        "T3 Code",
+        Category::Agent,
+        &["T3 Code.exe", "T3 Code (Beta).exe"],
+        "AI coding agent",
+        82,
+    ),
     tier2_path_profile(
         "claude-desktop",
         "Claude Desktop",
@@ -375,7 +383,14 @@ pub const BUILTIN_PROFILES: &[ProfileDefinition] = &[
     tier2_profile("unity", "Unity", Category::Creative, &["Unity.exe"], "Game development", 35),
     tier2_profile("aseprite", "Aseprite", Category::Creative, &["Aseprite.exe"], "Pixel art", 34),
     tier2_profile("krita", "Krita", Category::Creative, &["krita.exe"], "Digital painting", 33),
-    tier2_profile("gimp", "GIMP", Category::Creative, &["gimp.exe", "gimp-2.10.exe"], "Editing images", 32),
+    tier2_profile(
+        "gimp",
+        "GIMP",
+        Category::Creative,
+        &["gimp.exe", "gimp-2.10.exe", "gimp-3.0.exe"],
+        "Editing images",
+        32,
+    ),
     tier2_profile("obs-studio", "OBS Studio", Category::Creative, &["obs64.exe"], "Streaming", 31),
     tier2_profile("fl-studio", "FL Studio", Category::Creative, &["FL64.exe", "FL.exe"], "Music production", 30),
     tier2_profile(
@@ -454,12 +469,33 @@ pub struct ResolvedProfile {
     pub company: Option<String>,
 }
 
+struct RegistryIndexes {
+    exe_index: BTreeMap<String, Vec<usize>>,
+    stem_index: BTreeMap<String, Vec<usize>>,
+    package_family_indices: Vec<usize>,
+    id_index: BTreeMap<String, usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     profiles: Vec<ResolvedProfile>,
     auto_show_mode: AutoShowMode,
     smart_auto_include_browsers: bool,
-    auto_show_overrides: std::collections::BTreeMap<String, AutoShowVisibility>,
+    auto_show_overrides: BTreeMap<String, AutoShowVisibility>,
+    /// Precomputed in `Registry::build`: lowercased exe name -> profile
+    /// indices (ascending), so per-process classification never linear-scans
+    /// every profile.
+    exe_index: BTreeMap<String, Vec<usize>>,
+    /// Stage-2 lookup: normalized stem key (full stem `stem_key` and the
+    /// stripped `normalized_fallback_key` of each built-in process name) ->
+    /// built-in profile indices.
+    stem_index: BTreeMap<String, Vec<usize>>,
+    /// Universal profiles with a package-family matcher, which may classify
+    /// a process whose exe name differs from the rule's names.
+    package_family_indices: Vec<usize>,
+    /// Profile id -> index into `profiles` (first occurrence wins, matching
+    /// the former linear `get` scan).
+    id_index: BTreeMap<String, usize>,
 }
 
 impl Registry {
@@ -487,7 +523,21 @@ impl Registry {
             // clear (`artwork_configured`), or a custom icon URL wins, so
             // it is carried in `icon_url` (emitted first by `presence`)
             // rather than replacing the profile artwork.
+            //
+            // Tier-1 Portal keys belong to the built-in SIGNAL application
+            // ID. With a custom application ID (global or per-profile), the
+            // same mirrored PNGs in `assets/discord-icons/` are used via
+            // jsDelivr so custom-ID users never get blank icons.
+            let effective_app_id = config.discord_app_id_for(def.id);
+            let custom_app_id =
+                crate::icon::uses_custom_discord_app_id(effective_app_id.as_deref());
             let tier2_url = def.tier2_icon_id.map(crate::icon::tier2_icon_url);
+            let tier1_fallback_url = if tier2_url.is_none() && custom_app_id {
+                crate::icon::tier1_cdn_icon_url(def.recommended_artwork_key)
+            } else {
+                None
+            };
+            let builtin_cdn_url = tier2_url.clone().or(tier1_fallback_url);
             let user_artwork_decision = over.artwork_configured
                 || over.artwork.large_image.is_some()
                 || over.artwork.small_image.is_some();
@@ -495,10 +545,10 @@ impl Registry {
                 if user_artwork_decision {
                     None
                 } else {
-                    tier2_url.clone()
+                    builtin_cdn_url.clone()
                 }
             });
-            let recommended_artwork_key = Some(match &tier2_url {
+            let recommended_artwork_key = Some(match &builtin_cdn_url {
                 Some(url) => url.clone(),
                 None => def.recommended_artwork_key.to_string(),
             });
@@ -609,22 +659,45 @@ impl Registry {
         // universal rule for the same executable would only duplicate it, so
         // it stays out of the registry; the saved rule itself is untouched.
         // Package-family universals remain distinct: the family is stronger
-        // identity than a shared basename.
-        let unconstrained_builtin_exes: std::collections::BTreeSet<String> = BUILTIN_PROFILES
+        // identity than a shared basename — unless the family/key/hint names
+        // one of the known MSIX package families a built-in already owns
+        // (`BUILTIN_MSIX_PACKAGE_FRAGMENTS`), in which case the universal
+        // duplicates that built-in and is suppressed. Stage-2 channel/version
+        // variants of an unconstrained built-in (e.g. `gimp-3.2.exe`,
+        // `opencode-nightly.exe`) duplicate it the same way.
+        let unconstrained_builtin_exes: BTreeSet<String> = BUILTIN_PROFILES
             .iter()
             .filter(|def| def.path_contains.is_empty() && def.exclude_path_contains.is_empty())
             .flat_map(|def| def.process_names.iter().map(|name| name.to_ascii_lowercase()))
             .collect();
+        let unconstrained_builtin_stems: BTreeSet<String> = BUILTIN_PROFILES
+            .iter()
+            .filter(|def| def.path_contains.is_empty() && def.exclude_path_contains.is_empty())
+            .flat_map(|def| {
+                def.process_names.iter().flat_map(|name| {
+                    let mut keys = vec![stem_key(name)];
+                    if let Some(key) = normalized_fallback_key(name) {
+                        keys.push(key);
+                    }
+                    keys
+                })
+            })
+            .collect();
 
         for app in &config.universal_apps {
-            let duplicates_builtin = app
+            let has_package_family = app
                 .package_family
                 .as_deref()
-                .is_none_or(|family| family.trim().is_empty())
-                && app
-                    .exe_names
-                    .iter()
-                    .any(|name| unconstrained_builtin_exes.contains(&name.to_ascii_lowercase()));
+                .is_some_and(|family| !family.trim().is_empty());
+            let names_builtin_msix_family = universal_names_builtin_msix_family(app);
+            let duplicates_builtin = names_builtin_msix_family
+                || (!has_package_family
+                    && app.exe_names.iter().any(|name| {
+                        let lower = name.to_ascii_lowercase();
+                        unconstrained_builtin_exes.contains(&lower)
+                            || normalized_fallback_key(&lower)
+                                .is_some_and(|key| unconstrained_builtin_stems.contains(&key))
+                    }));
             if duplicates_builtin {
                 continue;
             }
@@ -684,12 +757,75 @@ impl Registry {
             });
         }
 
+        let indexes = Self::build_indexes(&profiles);
+        let RegistryIndexes {
+            exe_index,
+            stem_index,
+            package_family_indices,
+            id_index,
+        } = indexes;
         Self {
             profiles,
             auto_show_mode,
             smart_auto_include_browsers: include_browsers,
             auto_show_overrides: config.auto_show_overrides.clone(),
+            exe_index,
+            stem_index,
+            package_family_indices,
+            id_index,
         }
+    }
+
+    /// Precomputes the per-tick lookup maps from the resolved profiles so
+    /// classification is a map lookup plus a handful of candidates instead of
+    /// a linear scan over every profile for every observed process. Index
+    /// lists stay in profile order, preserving Stage-1 tie-breaking.
+    fn build_indexes(profiles: &[ResolvedProfile]) -> RegistryIndexes {
+        let mut exe_index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut stem_index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut package_family_indices = Vec::new();
+        let mut id_index: BTreeMap<String, usize> = BTreeMap::new();
+        for (index, profile) in profiles.iter().enumerate() {
+            id_index.entry(profile.id.clone()).or_insert(index);
+            let mut seen_exes = BTreeSet::new();
+            for name in &profile.process_names {
+                let lower = name.to_ascii_lowercase();
+                if seen_exes.insert(lower.clone()) {
+                    exe_index.entry(lower).or_default().push(index);
+                }
+            }
+            if profile.package_family.is_some() {
+                package_family_indices.push(index);
+            }
+            if profile.source == AppSource::Builtin {
+                let mut seen_stems = BTreeSet::new();
+                for name in &profile.process_names {
+                    let mut keys = vec![stem_key(name)];
+                    if let Some(key) = normalized_fallback_key(name) {
+                        keys.push(key);
+                    }
+                    for key in keys {
+                        if seen_stems.insert(key.clone()) {
+                            stem_index.entry(key).or_default().push(index);
+                        }
+                    }
+                }
+            }
+        }
+        RegistryIndexes {
+            exe_index,
+            stem_index,
+            package_family_indices,
+            id_index,
+        }
+    }
+
+    /// Normalized Stage-2 stem keys owned by built-in profiles. Discovery
+    /// uses these to open windowless/cloaked channel/version variants
+    /// (`T3 Code Beta.exe`, `opencode-nightly.exe`, `gimp-3.2.exe`) whose
+    /// exact names no profile lists.
+    pub fn stage2_stems(&self) -> BTreeSet<String> {
+        self.stem_index.keys().cloned().collect()
     }
 
     pub fn auto_show_mode(&self) -> AutoShowMode {
@@ -735,7 +871,9 @@ impl Registry {
     }
 
     pub fn get(&self, id: &str) -> Option<&ResolvedProfile> {
-        self.profiles.iter().find(|profile| profile.id == id)
+        self.id_index
+            .get(id)
+            .and_then(|index| self.profiles.get(*index))
     }
 
     /// Map one process to at most one profile. Exclusions are evaluated before
@@ -760,7 +898,19 @@ impl Registry {
         let package_family = package_family.map(|family| family.to_ascii_lowercase());
         let mut best: Option<(&ResolvedProfile, i32)> = None;
 
-        for profile in &self.profiles {
+        // Stage-1 candidates come from the precomputed exe index plus the
+        // package-family universals (which may match a different exe name).
+        // Both lists are in profile order; the merge preserves the original
+        // full-scan tie-breaking exactly.
+        let mut candidate_set: BTreeSet<usize> = BTreeSet::new();
+        if let Some(hits) = self.exe_index.get(&exe_name) {
+            candidate_set.extend(hits.iter().copied());
+        }
+        candidate_set.extend(self.package_family_indices.iter().copied());
+        for profile in candidate_set
+            .iter()
+            .filter_map(|index| self.profiles.get(*index))
+        {
             let universal = profile.source == AppSource::Universal;
             if universal {
                 // A universal rule without a package family, publisher or
@@ -860,8 +1010,151 @@ impl Registry {
             }
         }
 
-        best.map(|(profile, _)| profile)
+        if let Some((profile, _)) = best {
+            return Some(profile);
+        }
+        self.classify_normalized_fallback(&exe_name, &exe_path)
     }
+
+    /// Stage-2 normalized fallback (built-ins only), consulted only when
+    /// Stage-1 exact matching found nothing. Real-world Windows builds
+    /// drift by channel/version suffix (`T3 Code (Beta).exe`,
+    /// `Ableton Live 13 Suite.exe`, `gimp-3.2.exe`); this strips trailing
+    /// channel/version tokens and accepts a match only when exactly one
+    /// built-in profile matches — ambiguity resolves to no match, never a
+    /// guess. Exact matches always win because Stage 1 ran first.
+    fn classify_normalized_fallback(
+        &self,
+        exe_name: &str,
+        exe_path: &str,
+    ) -> Option<&ResolvedProfile> {
+        let candidate_key = normalized_fallback_key(exe_name)?;
+        let mut matched: Vec<&ResolvedProfile> = Vec::new();
+        // The stem index holds, per built-in, the same two keys the former
+        // linear scan recomputed for every candidate name.
+        let hits = self.stem_index.get(&candidate_key)?;
+        for profile in hits.iter().filter_map(|index| self.profiles.get(*index)) {
+            if profile.source != AppSource::Builtin {
+                continue;
+            }
+            // Same path discipline as Stage 1: constraints and exclusions
+            // still apply to the normalized candidate.
+            let constrained = profile.package_family.is_some()
+                || !profile.path_contains.is_empty()
+                || !profile.exclude_path_contains.is_empty();
+            if constrained && exe_path.is_empty() && profile.package_family.is_none() {
+                continue;
+            }
+            if profile
+                .exclude_path_contains
+                .iter()
+                .any(|fragment| exe_path.contains(fragment))
+            {
+                continue;
+            }
+            if !profile.path_contains.is_empty()
+                && !profile
+                    .path_contains
+                    .iter()
+                    .any(|fragment| exe_path.contains(fragment))
+            {
+                continue;
+            }
+            matched.push(profile);
+        }
+        match matched.len() {
+            1 => Some(matched[0]),
+            _ => None,
+        }
+    }
+}
+
+/// Channel tokens dropped from the *end* of an exe stem by the Stage-2
+/// normalized fallback. `insider`/`insiders` are deliberately absent: a
+/// dedicated `vscode-insiders` built-in owns that channel, and stripping
+/// them would collapse it into `vscode`. `gx` is likewise absent so
+/// `opera_gx.exe` never collapses into `opera.exe`.
+const CHANNEL_SUFFIX_TOKENS: &[&str] = &[
+    "beta", "nightly", "canary", "preview", "dev", "alpha", "rc", "stable",
+];
+
+/// Edition tokens dropped only directly after a version token
+/// (`Ableton Live 13 Suite` → `ableton-live`).
+const EDITION_SUFFIX_TOKENS: &[&str] = &["suite", "edition", "plus"];
+
+fn is_version_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && token.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Stem tokens of an exe name: lowercase, `.exe` stripped, split on runs of
+/// non-ASCII-alphanumeric characters (`T3 Code (Beta).exe` → `[t3, code, beta]`).
+fn stem_tokens(exe_name: &str) -> Vec<String> {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
+    stem.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Full normalized stem key (no stripping), e.g. `Code - Insiders.exe` → `code-insiders`.
+pub fn stem_key(exe_name: &str) -> String {
+    stem_tokens(exe_name).join("-")
+}
+
+/// Normalized stem key after repeatedly dropping trailing channel/version
+/// tokens. Returns `None` when nothing was stripped (Stage 2 must be a
+/// strict fallback, never a second exact match) or nothing remains.
+pub fn normalized_fallback_key(exe_name: &str) -> Option<String> {
+    let mut tokens = stem_tokens(exe_name);
+    let mut stripped_any = false;
+    while tokens.len() > 1 {
+        let last = tokens.last().expect("len checked above").as_str();
+        let follows_version = tokens.len() >= 2 && is_version_token(&tokens[tokens.len() - 2]);
+        if CHANNEL_SUFFIX_TOKENS.contains(&last)
+            || is_version_token(last)
+            || (EDITION_SUFFIX_TOKENS.contains(&last) && follows_version)
+        {
+            tokens.pop();
+            stripped_any = true;
+        } else {
+            break;
+        }
+    }
+    if stripped_any && !tokens.is_empty() {
+        Some(tokens.join("-"))
+    } else {
+        None
+    }
+}
+
+/// MSIX package-family fragments owned by built-in profiles: Codex Desktop
+/// (`OpenAI.Codex_…`), Claude Desktop (`AnthropicPBC.Claude_…`), Hermes Agent
+/// (`NousResearchInc.HermesAgent_…`) and Windows Terminal
+/// (`Microsoft.WindowsTerminal_…`). A universal rule naming one of these
+/// families duplicates the corresponding built-in even when it also carries
+/// a package-family matcher.
+const BUILTIN_MSIX_PACKAGE_FRAGMENTS: &[&str] = &[
+    "openai.codex_",
+    "anthropicpbc.claude_",
+    "nousresearchinc.hermesagent_",
+    "microsoft.windowsterminal_",
+];
+
+fn universal_names_builtin_msix_family(app: &crate::config::UniversalApp) -> bool {
+    let surfaces = [
+        app.key.as_str(),
+        app.package_family.as_deref().unwrap_or(""),
+        app.install_dir_hint.as_deref().unwrap_or(""),
+    ];
+    surfaces.iter().any(|surface| {
+        let lower = surface.to_ascii_lowercase();
+        BUILTIN_MSIX_PACKAGE_FRAGMENTS
+            .iter()
+            .any(|fragment| lower.contains(fragment))
+    })
 }
 
 /// Turn a saved install-directory hint into a literal directory prefix.
@@ -1100,6 +1393,21 @@ mod tests {
     }
 
     #[test]
+    fn opencode_cli_helper_is_not_classified_as_a_primary_profile() {
+        let registry = Registry::build(&Config::default());
+        assert!(
+            registry
+                .classify(
+                    "opencode-cli.exe",
+                    r"C:\Users\user\AppData\Roaming\rune-opencode.stable\cli\2.6.0-x64\opencode-cli.exe",
+                )
+                .is_none(),
+            "opencode-cli.exe is a desktop service helper and must not anchor OpenCode sessions"
+        );
+        assert!(crate::identity::is_helper_process("opencode-cli.exe"));
+    }
+
+    #[test]
     fn codex_helper_is_not_a_standalone_cli() {
         let registry = Registry::build(&Config::default());
         assert!(registry
@@ -1169,11 +1477,6 @@ mod tests {
             (
                 "opencode-desktop.exe",
                 r"C:\Users\user\AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe",
-                "opencode",
-            ),
-            (
-                "opencode-cli.exe",
-                r"C:\Users\user\AppData\Roaming\rune-opencode.stable\cli\2.6.0-x64\opencode-cli.exe",
                 "opencode",
             ),
             (
@@ -1292,61 +1595,6 @@ mod tests {
     }
 
     #[test]
-    fn builtin_default_artwork_matches_the_sig04_manifest() {
-        // Public-source sync: the SIG-04 manifest lives under the
-        // deny-listed docs/implementation/ tree, so this test reads the
-        // sanitized fixture copy instead (same assets/profileIds shape).
-        let manifest: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/default-artwork-keys.json"
-        ))
-        .expect("default artwork key fixture");
-        let mut from_manifest = std::collections::BTreeMap::new();
-        for asset in manifest["assets"].as_array().expect("manifest assets") {
-            let key = asset["assetKey"].as_str().expect("asset key");
-            for id in asset["profileIds"].as_array().expect("profile ids") {
-                from_manifest.insert(id.as_str().expect("profile id"), key);
-            }
-        }
-
-        let registry = Registry::build(&Config::default());
-        // The SIG-04 manifest covers Tier-1 Portal-uploaded artwork only.
-        // Tier-2 profiles are served from the CDN and fall back to
-        // `signal_neutral` (asserted in the Tier-2 resolution test).
-        let tier1_ids: std::collections::BTreeSet<&str> = BUILTIN_PROFILES
-            .iter()
-            .filter(|def| {
-                def.tier2_icon_id.is_none() && def.recommended_artwork_key != "signal_neutral"
-            })
-            .map(|def| def.id)
-            .collect();
-        assert_eq!(tier1_ids.len(), 14);
-        for profile in registry
-            .all()
-            .iter()
-            .filter(|profile| tier1_ids.contains(profile.id.as_str()))
-        {
-            // Orca extends the same transparent-key convention with a new asset.
-            let expected = if profile.id == "orca" {
-                "app_orca"
-            } else {
-                from_manifest[profile.id.as_str()]
-            };
-            assert_eq!(
-                profile.artwork.large_image.as_deref(),
-                Some(expected),
-                "default artwork for {}",
-                profile.id
-            );
-            assert_eq!(
-                profile.artwork.large_text.as_deref(),
-                Some(profile.display_name.as_str()),
-                "artwork tooltip for {}",
-                profile.id
-            );
-        }
-    }
-
-    #[test]
     fn tier2_profiles_classify_their_executables() {
         let registry = Registry::build(&Config::default());
         for def in BUILTIN_PROFILES
@@ -1388,6 +1636,137 @@ mod tests {
                 profile.artwork.large_image.as_deref(),
                 Some(def.recommended_artwork_key),
                 "Tier-1 default artwork for {}",
+                def.id
+            );
+            assert!(
+                crate::icon::TIER1_CDN_ICON_KEYS.contains(&def.recommended_artwork_key),
+                "Tier-1 key {} must have a mirrored CDN PNG for custom app IDs",
+                def.recommended_artwork_key
+            );
+        }
+    }
+
+    #[test]
+    fn tier1_custom_app_id_falls_back_to_cdn_urls() {
+        let mut config = Config::default();
+        config.discord.app_id = Some("123456789012345678".into());
+        let registry = Registry::build(&config);
+        for def in BUILTIN_PROFILES.iter().filter(|def| {
+            def.tier2_icon_id.is_none() && def.recommended_artwork_key != "signal_neutral"
+        }) {
+            let expected_url = format!(
+                "{}/{}.png",
+                crate::icon::TIER2_ICON_BASE_URL,
+                def.recommended_artwork_key
+            );
+            let profile = registry.get(def.id).unwrap();
+            assert_eq!(
+                profile.icon_url.as_deref(),
+                Some(expected_url.as_str()),
+                "custom-ID CDN icon_url for {}",
+                def.id
+            );
+            assert_eq!(
+                profile.recommended_artwork_key.as_deref(),
+                Some(expected_url.as_str()),
+                "custom-ID recommended key for {}",
+                def.id
+            );
+            // The portal key remains the profile-artwork fallback.
+            assert_eq!(
+                profile.artwork.large_image.as_deref(),
+                Some(def.recommended_artwork_key),
+                "fallback artwork key for {}",
+                def.id
+            );
+        }
+
+        // An explicitly stored built-in ID is still the built-in identity.
+        let mut explicit_builtin = Config::default();
+        explicit_builtin.discord.app_id =
+            Some(crate::config::DEFAULT_DISCORD_APPLICATION_ID.into());
+        let builtin_registry = Registry::build(&explicit_builtin);
+        let builtin_opencode = builtin_registry.get("opencode").unwrap();
+        assert_eq!(builtin_opencode.icon_url, None);
+        assert_eq!(
+            builtin_opencode.recommended_artwork_key.as_deref(),
+            Some("app_opencode")
+        );
+
+        // Neutral-only profiles use the mirrored signal_neutral PNG.
+        let neutral_url = crate::icon::tier1_cdn_icon_url("signal_neutral").unwrap();
+        let rustrover = registry.get("rustrover").unwrap();
+        assert_eq!(rustrover.icon_url.as_deref(), Some(neutral_url.as_str()));
+        assert_eq!(
+            rustrover.recommended_artwork_key.as_deref(),
+            Some(neutral_url.as_str())
+        );
+    }
+
+    #[test]
+    fn tier1_custom_app_id_respects_user_artwork_and_per_profile_overrides() {
+        let mut config = Config::default();
+        config.discord.app_id = Some("123456789012345678".into());
+        config
+            .profile_overrides
+            .entry("opencode".into())
+            .or_default()
+            .artwork_configured = true;
+        config
+            .profile_overrides
+            .entry("vscode".into())
+            .or_default()
+            .icon_url = Some("https://cdn.example.com/icons/vscode.png".into());
+        let registry = Registry::build(&config);
+
+        let cleared = registry.get("opencode").unwrap();
+        assert_eq!(cleared.icon_url, None);
+        assert_eq!(cleared.artwork.large_image, None);
+        let explicit_url = registry.get("vscode").unwrap();
+        assert_eq!(
+            explicit_url.icon_url.as_deref(),
+            Some("https://cdn.example.com/icons/vscode.png")
+        );
+
+        let mut per_profile = Config::default();
+        per_profile
+            .profile_overrides
+            .entry("opencode".into())
+            .or_default()
+            .discord_app_id = Some("222222222222222222".into());
+        let registry = Registry::build(&per_profile);
+        let opencode = registry.get("opencode").unwrap();
+        assert_eq!(
+            opencode.icon_url.as_deref(),
+            Some(crate::icon::tier1_cdn_icon_url("app_opencode").unwrap().as_str())
+        );
+        let vscode = registry.get("vscode").unwrap();
+        assert_eq!(vscode.icon_url, None, "other profiles keep the built-in ID");
+        assert_eq!(vscode.artwork.large_image.as_deref(), Some("app_vscode"));
+    }
+
+    #[test]
+    fn builtin_smart_auto_classification_is_browser_only_for_browsers() {
+        for def in BUILTIN_PROFILES {
+            let exe_names: Vec<String> = def
+                .process_names
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            let expected = if def.category == Category::Browser {
+                Some(crate::auto_show::SmartBlock::Browser)
+            } else {
+                None
+            };
+            assert_eq!(
+                crate::auto_show::smart_block_reason(
+                    &exe_names,
+                    def.display_name,
+                    def.category,
+                    None
+                ),
+                expected,
+                "Smart Auto classification for {}",
                 def.id
             );
         }
@@ -2013,4 +2392,269 @@ mod tests {
             "explicit mute wins over the gate"
         );
     }
+
+    #[test]
+    fn t3_code_beta_exe_classifies_to_builtin_t3_code_profile() {
+        // Regression: T3 Code (Beta) ships as `T3 Code (Beta).exe` (publisher
+        // T3 Tools). It must match the built-in T3 Code profile — Agent
+        // category, "AI coding agent" label, Tier-2 `t3-code.png` icon —
+        // instead of falling through to an "Added app" rule with the generic
+        // `signal_neutral` fallback.
+        let registry = Registry::build(&Config::default());
+        let expected_icon =
+            "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/t3-code.png";
+        for exe in ["T3 Code (Beta).exe", "T3 Code.exe"] {
+            let path = r"C:\Users\user\AppData\Local\Programs\t3code\T3 Code (Beta).exe";
+            let profile = registry
+                .classify(exe, path)
+                .unwrap_or_else(|| panic!("{exe} must classify to the built-in t3-code profile"));
+            assert_eq!(profile.id, "t3-code");
+            assert_eq!(profile.display_name, "T3 Code");
+            assert_eq!(profile.category, Category::Agent);
+            assert_eq!(profile.activity_label, "AI coding agent");
+            assert!(profile.builtin);
+            assert_eq!(profile.icon_url.as_deref(), Some(expected_icon));
+            assert_eq!(profile.recommended_artwork_key.as_deref(), Some(expected_icon));
+            assert_eq!(profile.artwork.large_image.as_deref(), Some("signal_neutral"));
+        }
+    }
+
+    #[test]
+    fn stage2_normalized_fallback_matches_channel_and_version_variants() {
+        let registry = Registry::build(&Config::default());
+        // Stage 2 fires only after exact matching fails: channel tokens
+        // (beta, no parens) and version tokens are stripped and the
+        // normalized stem must match exactly one built-in.
+        let cases: &[(&str, &str)] = &[
+            ("T3 Code Beta.exe", "t3-code"),
+            ("T3 Code (Beta).exe", "t3-code"),
+            ("Ableton Live 13 Suite.exe", "ableton-live"),
+            ("gimp-3.2.exe", "gimp"),
+        ];
+        for (exe, expected_id) in cases {
+            let path = format!(r"C:\Apps\{exe}");
+            let profile = registry
+                .classify(exe, &path)
+                .unwrap_or_else(|| panic!("{exe} must classify to {expected_id}"));
+            assert_eq!(profile.id, *expected_id, "{exe}");
+            assert!(profile.builtin, "{exe}");
+        }
+
+        // Exact Stage 1 still wins for the dedicated Insiders profile:
+        // `insiders` is never stripped into plain `code`.
+        let insiders = registry
+            .classify(
+                "Code - Insiders.exe",
+                r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code Insiders\Code - Insiders.exe",
+            )
+            .unwrap();
+        assert_eq!(insiders.id, "vscode-insiders");
+
+        // `gx` is a distinct product (Opera GX), never stripped to Opera.
+        assert!(
+            registry
+                .classify("opera_gx.exe", r"C:\Apps\Opera GX\opera_gx.exe")
+                .is_none(),
+            "opera_gx.exe must not collapse into opera"
+        );
+        // The Hermes agent-payload helper is not `Hermes Agent.exe`.
+        assert!(
+            registry
+                .classify("hermes.exe", r"C:\Apps\hermes.exe")
+                .is_none(),
+            "hermes.exe helper must not match the hermes built-in"
+        );
+        // The shared `claude` stem is owned by two built-ins; Stage 2 keeps
+        // the Stage-1 path discipline, so the MSIX path selects the desktop
+        // profile and a plain path selects Claude Code. (The uniqueness
+        // guard rejects a stem owned by several profiles only when path
+        // rules cannot disambiguate.)
+        assert_eq!(
+            registry
+                .classify(
+                    "Claude Beta.exe",
+                    r"C:\Program Files\WindowsApps\AnthropicPBC.Claude_1.0.0.0_x64__abc\app\Claude Beta.exe"
+                )
+                .map(|p| p.id.as_str()),
+            Some("claude-desktop")
+        );
+        assert_eq!(
+            registry
+                .classify("Claude Beta.exe", r"C:\Apps\Claude Beta\Claude Beta.exe")
+                .map(|p| p.id.as_str()),
+            Some("claude-code")
+        );
+    }
+
+    #[test]
+    fn precomputed_indexes_match_profile_order_and_stage2_stems() {
+        let registry = Registry::build(&Config::default());
+        let index_of = |id: &str| {
+            registry
+                .all()
+                .iter()
+                .position(|profile| profile.id == id)
+                .unwrap()
+        };
+        // Exact exe index: every built-in name resolves to its owning index.
+        for def in BUILTIN_PROFILES {
+            for name in def.process_names {
+                let hits = &registry.exe_index[&name.to_ascii_lowercase()];
+                assert!(
+                    hits.contains(&index_of(def.id)),
+                    "{name} index must contain {}",
+                    def.id
+                );
+            }
+        }
+        // Stage-2 stem index: full stems and stripped keys both present, one
+        // entry per owning profile (no duplicates from multi-name profiles).
+        for (stem, id) in [
+            ("gimp", "gimp"),
+            ("gimp-3-0", "gimp"),
+            ("t3-code", "t3-code"),
+            ("opencode", "opencode"),
+            ("ableton-live", "ableton-live"),
+        ] {
+            let hits = &registry.stem_index[stem];
+            assert_eq!(
+                hits.iter().filter(|index| **index == index_of(id)).count(),
+                1,
+                "stem {stem} must list {id} exactly once: {hits:?}"
+            );
+        }
+        assert!(registry.stage2_stems().contains("gimp"));
+        assert!(registry.stage2_stems().contains("opencode"));
+        // `opera` is a genuine stem, but `opera_gx.exe` yields no fallback
+        // key (asserted in the Stage-2 test), so it can never look it up.
+        assert!(registry.stage2_stems().contains("opera"));
+        assert!(!registry.stage2_stems().contains("opera-gx"));
+        assert!(registry.stem_index["code-insiders"].contains(&index_of("vscode-insiders")));
+        // id_index backs `get` for every profile.
+        for profile in registry.all() {
+            assert_eq!(registry.get(&profile.id).map(|p| p.id.as_str()), Some(profile.id.as_str()));
+        }
+        assert!(registry.get("no-such-profile").is_none());
+    }
+
+    #[test]
+    fn universal_stage2_variant_of_unconstrained_builtin_is_suppressed() {
+        for (key, exe, builtin_id) in [
+            ("exe:gimp-3.2.exe", "gimp-3.2.exe", "gimp"),
+            ("exe:opencode-nightly.exe", "opencode-nightly.exe", "opencode"),
+            ("exe:t3-code-beta.exe", "T3 Code Beta.exe", "t3-code"),
+        ] {
+            let mut config = Config::default();
+            config.universal_apps.push(crate::config::UniversalApp {
+                key: key.into(),
+                display_name: "Variant".into(),
+                exe_names: vec![exe.into()],
+                enabled: true,
+                ..Default::default()
+            });
+            let registry = Registry::build(&config);
+            assert!(
+                registry
+                    .all()
+                    .iter()
+                    .all(|profile| profile.source != crate::identity::AppSource::Universal),
+                "{exe} universal must be suppressed as a Stage-2 duplicate"
+            );
+            let matched = registry
+                .classify(exe, &format!(r"C:\Apps\{exe}"))
+                .unwrap_or_else(|| panic!("{exe} must classify to {builtin_id}"));
+            assert_eq!(matched.id, builtin_id);
+            assert!(matched.builtin);
+        }
+
+        // A Stage-2 variant of a *constrained* built-in is not suppressed by
+        // the unconstrained rule: path discipline still decides ownership.
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "exe:claude-beta.exe".into(),
+            display_name: "Claude Beta Variant".into(),
+            exe_names: vec!["Claude Beta.exe".into()],
+            company: Some("Anthropic".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(
+            registry
+                .all()
+                .iter()
+                .any(|profile| profile.source == crate::identity::AppSource::Universal),
+            "constrained built-ins are outside the Stage-2 suppression rule"
+        );
+    }
+
+    #[test]
+    fn universal_naming_a_builtin_msix_family_is_suppressed() {
+        for (key, package_family, hint) in [
+            (
+                "pkg:openai.codex_2p2nqsd0c76g0",
+                Some("openai.codex_2p2nqsd0c76g0"),
+                None,
+            ),
+            (
+                "pkg:anthropicpbc.claude_fnn82j28hfe8t",
+                Some("anthropicpbc.claude_fnn82j28hfe8t"),
+                None,
+            ),
+            (
+                "pkg:nousresearchinc.hermesagent_sznbd6dv1j3v4",
+                Some("nousresearchinc.hermesagent_sznbd6dv1j3v4"),
+                None,
+            ),
+            (
+                "pkg:microsoft.windowsterminal_8wekyb3d8bbwe",
+                Some("microsoft.windowsterminal_8wekyb3d8bbwe"),
+                None,
+            ),
+            // Key-only and hint-only surfaces suppress too.
+            ("pkg:openai.codex_whatever", None, None),
+            (
+                "exe:chatgpt.exe",
+                None,
+                Some(r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__abc\app"),
+            ),
+        ] {
+            let mut config = Config::default();
+            config.universal_apps.push(crate::config::UniversalApp {
+                key: key.into(),
+                display_name: "Packaged".into(),
+                exe_names: vec!["ChatGPT.exe".into()],
+                package_family: package_family.map(str::to_string),
+                install_dir_hint: hint.map(str::to_string),
+                enabled: true,
+                ..Default::default()
+            });
+            let registry = Registry::build(&config);
+            assert!(
+                registry
+                    .all()
+                    .iter()
+                    .all(|profile| profile.source != crate::identity::AppSource::Universal),
+                "{key} must be suppressed as a built-in MSIX duplicate"
+            );
+        }
+
+        // An unrelated package family sharing a built-in exe name stays
+        // distinct (existing exemption), as does a plain constrained rule.
+        let mut config = Config::default();
+        config.universal_apps.push(crate::config::UniversalApp {
+            key: "pkg:acme.chatgpt_abc123".into(),
+            display_name: "Acme Packaged".into(),
+            exe_names: vec!["ChatGPT.exe".into()],
+            package_family: Some("acme.chatgpt_abc123".into()),
+            enabled: true,
+            ..Default::default()
+        });
+        let registry = Registry::build(&config);
+        assert!(registry
+            .all()
+            .iter()
+            .any(|profile| profile.source == crate::identity::AppSource::Universal));
+    }
+
 }

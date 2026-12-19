@@ -153,7 +153,9 @@ impl Activity {
                 {
                     return Err(ActivityError::InvalidButtonLabel);
                 }
-                if !crate::icon::is_valid_https_url(&button.url, MAX_BUTTON_URL_CHARS) {
+                if !crate::icon::is_valid_https_url(&button.url, MAX_BUTTON_URL_CHARS)
+                    || redact_sensitive(&button.url) != button.url
+                {
                     return Err(ActivityError::InvalidButtonUrl);
                 }
             }
@@ -230,7 +232,12 @@ pub fn valid_asset_key(key: &str) -> bool {
 }
 
 /// Accepts either a Discord asset key or a strictly validated `https://` icon URL.
+/// Any value the privacy redactor would alter (embedded path or
+/// credential-shaped sub-segment) is rejected outright rather than published.
 fn validate_asset_image(value: &str) -> Result<(), ActivityError> {
+    if redact_sensitive(value) != value {
+        return Err(ActivityError::InvalidAssetKey);
+    }
     if validate_asset_key(value).is_ok() || crate::icon::is_valid_icon_url(value) {
         Ok(())
     } else {
@@ -495,6 +502,72 @@ mod tests {
         assert_eq!(json["buttons"].as_array().unwrap().len(), 2);
         assert_eq!(json["buttons"][0]["label"], "GitHub");
         assert_eq!(json["buttons"][0]["url"], "https://github.com/example");
+    }
+
+    #[test]
+    fn rejects_button_and_asset_urls_the_redactor_would_alter() {
+        let secret = "abcdefghijklmnopqrstuvwx.abcdef.abcdefghijklmnopqrstuvwxyz123";
+
+        // Button URL carrying a token in its query string: valid https shape,
+        // but redact_sensitive(url) != url, so validation must reject it.
+        let mut button_token = valid();
+        button_token.buttons = Some(vec![ActivityButton {
+            label: "Open".into(),
+            url: format!("https://example.com/open?token={secret}"),
+        }]);
+        assert_eq!(
+            button_token.validate(1_800_000_000_000),
+            Err(ActivityError::InvalidButtonUrl)
+        );
+
+        // Button URL carrying a local path.
+        let mut button_path = valid();
+        button_path.buttons = Some(vec![ActivityButton {
+            label: "Open".into(),
+            url: "https://example.com/C:/Users/alice/secret.txt".into(),
+        }]);
+        assert_eq!(
+            button_path.validate(1_800_000_000_000),
+            Err(ActivityError::InvalidButtonUrl)
+        );
+
+        for field in ["large", "small"] {
+            let mut activity = valid();
+            let url = format!("https://cdn.example.com/icon.png?token={secret}");
+            activity.assets = Some(ActivityAssets {
+                large_image: (field == "large").then_some(url.clone()),
+                small_image: (field == "small").then_some(url),
+                ..Default::default()
+            });
+            assert_eq!(
+                activity.validate(1_800_000_000_000),
+                Err(ActivityError::InvalidAssetKey),
+                "{field} image URL with token must be rejected"
+            );
+        }
+
+        let mut asset_path = valid();
+        asset_path.assets = Some(ActivityAssets {
+            large_image: Some("https://cdn.example.com/Users/alice/icon.png".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            asset_path.validate(1_800_000_000_000),
+            Err(ActivityError::InvalidAssetKey)
+        );
+
+        // Clean values still pass.
+        let mut clean = valid();
+        clean.assets = Some(ActivityAssets {
+            large_image: Some("https://cdn.example.com/icons/app.png".into()),
+            small_image: Some("app_signal".into()),
+            ..Default::default()
+        });
+        clean.buttons = Some(vec![ActivityButton {
+            label: "Open".into(),
+            url: "https://example.com/open?next=home".into(),
+        }]);
+        assert!(clean.validate(1_800_000_000_000).is_ok());
     }
 
     #[test]

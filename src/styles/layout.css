@@ -250,6 +250,38 @@
   font-variant-numeric: tabular-nums;
 }
 
+.rail-update {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: stretch;
+  margin: 0 var(--space-2);
+  padding: 3px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.rail-update:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.rail-update:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Forced rail collapse at <=900px. Kept after base rail rules so the
    collapsed geometry wins the cascade. */
 @media (max-width: 900px) {
@@ -393,6 +425,41 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+/* Compact / high-DPI widths (incl. 150% Windows scaling, where the CSS
+   viewport shrinks below ~900px): let the topbar grow taller and wrap its
+   actions onto a second line instead of clipping Go live / Pause / Clear
+   off-screen. The title keeps one line and shrinks; the actions wrap as
+   whole buttons and right-align on their own row when space runs out. */
+@media (max-width: 900px) {
+  .topbar {
+    height: auto;
+    min-height: var(--topbar-h);
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+  }
+
+  .topbar-inner {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .topbar-title-wrap {
+    flex: 1 1 160px;
+  }
+
+  .topbar-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+    max-width: 100%;
+  }
+
+  .topbar-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 640px) {

@@ -20,7 +20,9 @@ use signal_core::activity::PresenceSnapshot;
 use signal_core::arbitration::{Arbiter, ArbitrationInput, Candidate};
 use signal_core::bridge::{parse_bridge_report, BridgeError, BridgeMetadata, BridgeStatus};
 use signal_core::config::{AutoShowMode, Config, LogLevel, TransportMode};
-use signal_core::discord::publisher::{ClearCause, Publisher, PublisherState, ShutdownClear};
+use signal_core::discord::publisher::{
+    ClearCause, Publisher, PublisherState, PublisherStatus, ShutdownClear,
+};
 use signal_core::discovery::DiscoverySnapshot;
 use signal_core::model::{
     CapabilityLevel, Category, ConnectionState, DetectedApp, DynamicNameStatus, SelectionMode,
@@ -368,7 +370,7 @@ impl EngineLoop {
             self.sync_policy(correction);
             let now = now_ms();
             self.drive_tick(now);
-            self.publish_status();
+            let delivery_changed = self.publish_status();
             // Debounced recap flush (60s inside the store): the common
             // case performs no file I/O at all.
             if let Err(error) = self.state.flush_recap_if_due() {
@@ -378,7 +380,18 @@ impl EngineLoop {
                     &format!("recap flush failed: {error}"),
                 );
             }
-            if last_emit.elapsed() >= Duration::from_millis(500) {
+            if delivery_changed && !self.state.is_window_hidden() {
+                // A delivery-state transition (queued/rate-limited flushed,
+                // acknowledged identity changed) must reach the frontend
+                // immediately, not up to 500 ms later with the debounce.
+                self.state.emit_state();
+                let summary = self.state.tray_summary();
+                if self.last_tray_summary.as_deref() != Some(&summary) {
+                    self.last_tray_summary = Some(summary);
+                    crate::tray::post_sync(&self.state.app_handle());
+                }
+                last_emit = Instant::now();
+            } else if last_emit.elapsed() >= Duration::from_millis(500) {
                 self.state.emit_state();
                 let summary = self.state.tray_summary();
                 if self.last_tray_summary.as_deref() != Some(&summary) {
@@ -402,7 +415,7 @@ impl EngineLoop {
         let clear = self.state.config().discord.clear_on_exit
             || self.state.last_clear_requested_at().is_some();
         let outcome = self.publisher.shutdown(clear, now_ms());
-        self.publish_status();
+        let _ = self.publish_status();
         self.state.log(
             if outcome == ShutdownClear::Unconfirmed {
                 LogLevel::Warn
@@ -455,6 +468,7 @@ impl EngineLoop {
 
     fn apply_config(&mut self, config: Config, revision: u64) -> bool {
         let publication_changed = publication_inputs_changed(&self.config, &config);
+        let previous_mode = self.config.discord.mode;
         let mode_changed = config.discord.mode != self.config.discord.mode;
         let app_id_changed = config.discord.app_id != self.config.discord.app_id;
         let mut config = config;
@@ -468,7 +482,20 @@ impl EngineLoop {
         }
         self.publisher.set_reconnect(&self.config.reconnect);
         let mode = self.config.discord.mode;
-        let switched = self.publisher.transport_mut().set_mode(mode, now_ms());
+        let now = now_ms();
+        // Consent revocation / competing-publisher disarm / an explicit
+        // Live -> Mock switch all land here: clear SIGNAL's own activity
+        // on the still-live transport BEFORE set_mode shuts the pipe
+        // down. Clearing afterwards would strand the request in Mock
+        // mode, where a live clear can never be acknowledged.
+        clear_revocation_before_mock_switch(
+            &mut self.publisher,
+            previous_mode,
+            mode,
+            now,
+            revision,
+        );
+        let switched = self.publisher.transport_mut().set_mode(mode, now);
         if (switched || mode_changed || app_id_changed) && !self.awaiting_discovery() {
             self.publisher.force_reconnect(now_ms());
             self.state.log(
@@ -754,6 +781,9 @@ impl EngineLoop {
         }
 
         let mut presence: Option<PresenceSnapshot> = None;
+        // Carried into the atomic connection sync below so the emitted
+        // snapshot keeps the actionable error instead of a stale connection.
+        let mut presence_connection_error: Option<String> = None;
         if paused || handoff_pending {
             // The in-memory inhibit is authoritative: never build or publish
             // activity while it is set, even if an older config arrived later.
@@ -819,11 +849,9 @@ impl EngineLoop {
                         } else {
                             self.publish_clear(ClearCause::Policy);
                             presence = Some(built.snapshot);
-                            self.state.update_dashboard(|dashboard| {
-                                dashboard.connection.last_error = Some(
-                                    "Add a Discord application ID to publish presence".to_string(),
-                                );
-                            });
+                            presence_connection_error = Some(
+                                "Add a Discord application ID to publish presence".to_string(),
+                            );
                         }
                     }
                     Err(error) => {
@@ -903,18 +931,30 @@ impl EngineLoop {
             let name = process.exe_name.to_ascii_lowercase();
             name.starts_with("discord") && name.ends_with(".exe")
         });
+        // Sync the connection from the same publisher snapshot that just
+        // decided this presence (queued/rate-limited/pending included), in
+        // the same dashboard update below. The frontend therefore never
+        // receives a new presence paired with a stale, delivered-looking
+        // connection.
+        let publisher_status = self.publisher.status();
+        let mut connection = self.build_connection(&publisher_status);
+        if let Some(error) = presence_connection_error {
+            connection.last_error = Some(error);
+        }
+        let last_sent_at = publisher_status.last_sent_at;
         let applied = self
             .state
             .update_dashboard_at_revision(self.revision, |dashboard| {
                 dashboard.running = running;
                 dashboard.presence = presence.clone();
+                dashboard.connection = connection;
                 dashboard.detected = detected;
                 dashboard.selection = selection.clone();
                 dashboard.environment.discord_detected = discord_running;
                 dashboard.environment.amwin_detected = amwin_running;
                 dashboard.timestamps = Timestamps {
                     last_detection_at: Some(snapshot.taken_at_ms),
-                    last_update_at: self.publisher.status().last_sent_at,
+                    last_update_at: last_sent_at,
                 };
             });
         if applied {
@@ -1000,19 +1040,26 @@ impl EngineLoop {
         detected
     }
 
-    fn publish_status(&mut self) {
+    /// Builds the dashboard connection from one publisher snapshot. Shared
+    /// by `publish_status` and the atomic presence sync in `apply_discovery`
+    /// so both paths report identical delivery state. The publisher owns the
+    /// authoritative clear request; the local timestamp is only a handoff
+    /// for the short interval between the click and the engine accepting it.
+    fn build_connection(&self, status: &PublisherStatus) -> ConnectionInfo {
+        build_connection_info(
+            status,
+            self.config.discord.mode,
+            signal_core::config::is_valid_app_id(self.config.discord.effective_app_id()),
+            self.awaiting_discovery() || self.state.publication_pending(),
+            self.state.last_clear_requested_at(),
+        )
+    }
+
+    /// Syncs the publisher status into the dashboard. Returns true when a
+    /// delivery-state field transitioned, so the caller can emit immediately
+    /// instead of waiting for the periodic debounce.
+    fn publish_status(&mut self) -> bool {
         let status = self.publisher.status();
-        let mode = self.config.discord.mode;
-        let state = match (mode, status.state) {
-            (_, PublisherState::Error) => ConnectionState::Error,
-            (_, PublisherState::Backoff) => ConnectionState::Backoff,
-            (TransportMode::Mock, PublisherState::Ready) => ConnectionState::MockReady,
-            (TransportMode::Mock, PublisherState::Connecting) => ConnectionState::Connecting,
-            (TransportMode::Mock, _) => ConnectionState::Disconnected,
-            (TransportMode::Live, PublisherState::Ready) => ConnectionState::Ready,
-            (TransportMode::Live, PublisherState::Connecting) => ConnectionState::Connecting,
-            (TransportMode::Live, _) => ConnectionState::Disconnected,
-        };
         // Only mark the revision settled when the transport has nothing
         // outstanding. The dirty check is authoritative; a policy race forces a
         // corrective publication first.
@@ -1023,30 +1070,7 @@ impl EngineLoop {
         {
             self.state.mark_publication_settled(self.revision);
         }
-        // The publisher owns the authoritative clear request. The local
-        // timestamp is only a handoff for the short interval between the click
-        // and the engine accepting it; handoff or Resume clears this local copy.
-        let mut connection = ConnectionInfo {
-            state,
-            mode,
-            app_id_configured: signal_core::config::is_valid_app_id(
-                self.config.discord.effective_app_id(),
-            ),
-            connected_app_id: status.connected_app_id.clone(),
-            last_error: status.last_error.clone(),
-            next_attempt_at: status.next_attempt_at,
-            queued: status.queued,
-            rate_limited: status.rate_limited,
-            reconnect_attempt: status.reconnect_attempt,
-            last_sent_at: status.last_sent_at,
-            clear_pending: status.clear_pending,
-            clear_unconfirmed: status.clear_unconfirmed,
-            clear_requested_at: status.clear_requested_at,
-            clear_ack_at: status.clear_ack_at,
-            clear_noop_at: status.clear_noop_at,
-            publication_pending: status.publication_pending || self.state.publication_pending(),
-            dynamic_name: status.dynamic_name,
-        };
+        let connection = self.build_connection(&status);
         let key = format!(
             "{:?}:{:?}:{}:{}",
             connection.state,
@@ -1076,21 +1100,78 @@ impl EngineLoop {
             self.last_connection_log = Some(key);
         }
         let last_sent_at = status.last_sent_at;
-        self.state
+        let mut transition = false;
+        let applied = self
+            .state
             .update_dashboard_at_revision(self.revision, |dashboard| {
-                // A newer click may have arrived since the transport snapshot.
-                if let Some(at) = self.state.last_clear_requested_at() {
-                    connection.clear_requested_at = connection.clear_requested_at.max(Some(at));
-                    connection.clear_pending = true;
-                    connection.clear_unconfirmed = false;
-                }
-                connection.publication_pending |= connection.clear_pending
-                    || self.awaiting_discovery()
-                    || self.state.publication_pending();
+                transition = delivery_state_changed(&dashboard.connection, &connection);
                 dashboard.connection = connection;
                 dashboard.timestamps.last_update_at = last_sent_at;
             });
+        applied && transition
     }
+}
+
+/// Builds one dashboard `ConnectionInfo` from one publisher status snapshot.
+/// `other_pending` covers everything outside the publisher that still marks
+/// the revision unreconciled (awaiting a fresh discovery snapshot or a
+/// publication-gate pending flag); `clear_requested_at` is the local clear
+/// handoff timestamp, when a click is newer than the transport snapshot.
+fn build_connection_info(
+    status: &PublisherStatus,
+    mode: TransportMode,
+    app_id_configured: bool,
+    other_pending: bool,
+    clear_requested_at: Option<i64>,
+) -> ConnectionInfo {
+    let state = match (mode, status.state) {
+        (_, PublisherState::Error) => ConnectionState::Error,
+        (_, PublisherState::Backoff) => ConnectionState::Backoff,
+        (TransportMode::Mock, PublisherState::Ready) => ConnectionState::MockReady,
+        (TransportMode::Mock, PublisherState::Connecting) => ConnectionState::Connecting,
+        (TransportMode::Mock, _) => ConnectionState::Disconnected,
+        (TransportMode::Live, PublisherState::Ready) => ConnectionState::Ready,
+        (TransportMode::Live, PublisherState::Connecting) => ConnectionState::Connecting,
+        (TransportMode::Live, _) => ConnectionState::Disconnected,
+    };
+    let mut connection = ConnectionInfo {
+        state,
+        mode,
+        app_id_configured,
+        connected_app_id: status.connected_app_id.clone(),
+        last_error: status.last_error.clone(),
+        next_attempt_at: status.next_attempt_at,
+        queued: status.queued,
+        rate_limited: status.rate_limited,
+        reconnect_attempt: status.reconnect_attempt,
+        last_sent_at: status.last_sent_at,
+        clear_pending: status.clear_pending,
+        clear_unconfirmed: status.clear_unconfirmed,
+        clear_requested_at: status.clear_requested_at,
+        clear_ack_at: status.clear_ack_at,
+        clear_noop_at: status.clear_noop_at,
+        publication_pending: status.publication_pending || other_pending,
+        dynamic_name: status.dynamic_name,
+        last_acked_name: status.last_acked_name.clone(),
+    };
+    if let Some(at) = clear_requested_at {
+        connection.clear_requested_at = connection.clear_requested_at.max(Some(at));
+        connection.clear_pending = true;
+        connection.clear_unconfirmed = false;
+    }
+    connection.publication_pending |= connection.clear_pending;
+    connection
+}
+
+/// True when any delivery-visible connection field changed, so the new
+/// snapshot must be emitted immediately rather than on the 500 ms debounce.
+fn delivery_state_changed(previous: &ConnectionInfo, next: &ConnectionInfo) -> bool {
+    previous.queued != next.queued
+        || previous.rate_limited != next.rate_limited
+        || previous.publication_pending != next.publication_pending
+        || previous.last_sent_at != next.last_sent_at
+        || previous.state != next.state
+        || previous.last_acked_name != next.last_acked_name
 }
 
 fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
@@ -1105,6 +1186,26 @@ fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
         || previous.profile_overrides != next.profile_overrides
         || previous.custom_profiles != next.custom_profiles
         || previous.universal_apps != next.universal_apps
+}
+
+/// Sends the revocation clear on the still-live transport when a config
+/// commit transitions Live -> Mock, before the transport switch shuts the
+/// pipe down. Runs under the commit's current revision so the publication
+/// permit is acquired and `SET_ACTIVITY(null)` actually reaches Discord;
+/// a clear attempted after the switch could only strand a pending
+/// "Retry clear" in Mock mode. Any other transition leaves the publisher
+/// untouched (a Mock -> Live switch clears mock truth through the
+/// publisher's own transport-boundary rules).
+fn clear_revocation_before_mock_switch<T: signal_core::discord::mock::DiscordTransport>(
+    publisher: &mut Publisher<T>,
+    previous_mode: TransportMode,
+    next_mode: TransportMode,
+    now_ms: i64,
+    revision: u64,
+) {
+    if previous_mode == TransportMode::Live && next_mode == TransportMode::Mock {
+        publisher.clear_at(ClearCause::Revocation, now_ms, now_ms, revision);
+    }
 }
 
 fn needs_revocation_clear(previous: &Config, next: &Config) -> bool {
@@ -1152,6 +1253,7 @@ fn publication_candidates(
                 category: profile.category,
                 priority: profile.priority,
                 session_start_ms: session.start_ms,
+                has_window: group.has_window,
             })
         })
         .collect()
@@ -1271,6 +1373,8 @@ fn synthetic_groups(
             ProfileProcesses {
                 profile_id,
                 processes,
+                // Synthetic groups only form from windowed/foreground anchors.
+                has_window: true,
             }
         })
         .collect()
@@ -1308,18 +1412,44 @@ fn synthetic_candidates(
                 category: profile.category,
                 priority: profile.priority,
                 session_start_ms: session.start_ms,
+                // Synthetic Smart Auto profiles only come from
+                // windowed/foreground RunningApp observations.
+                has_window: true,
             })
         })
         .collect()
 }
 
+/// Watched exe names handed to the discovery scan. Besides exact names,
+/// path-constrained profiles also emit a `*`-prefixed alias and every
+/// built-in contributes `stem:`-prefixed Stage-2 normalized stems (see
+/// `platform::process::WatchedSelection`), so windowless/cloaked
+/// channel/version variants are opened and tracked even when they own no
+/// window and are not in the foreground.
 fn watched_names(registry: &Registry) -> BTreeSet<String> {
-    registry
-        .all()
-        .iter()
-        .flat_map(|profile| profile.process_names.iter().cloned())
-        .map(|name| name.to_ascii_lowercase())
-        .collect()
+    let mut names = BTreeSet::new();
+    for profile in registry.all() {
+        let constrained = profile.package_family.is_some()
+            || !profile.path_contains.is_empty()
+            || !profile.exclude_path_contains.is_empty();
+        for name in &profile.process_names {
+            let lower = name.to_ascii_lowercase();
+            if constrained {
+                names.insert(format!(
+                    "{}{lower}",
+                    crate::platform::process::WATCHED_CONSTRAINED_PREFIX
+                ));
+            }
+            names.insert(lower);
+        }
+    }
+    for stem in registry.stage2_stems() {
+        names.insert(format!(
+            "{}{stem}",
+            crate::platform::process::WATCHED_STEM_PREFIX
+        ));
+    }
+    names
 }
 
 fn bridge_status_key(status: BridgeStatus) -> &'static str {
@@ -1647,5 +1777,166 @@ mod tests {
         assert_eq!(candidates[0].profile_id, profiles[0].id);
         assert_eq!(candidates[0].session_start_ms, 1_000);
         assert_eq!(candidates[0].priority, SYNTHETIC_PRIORITY);
+    }
+
+    #[test]
+    fn rate_limited_switch_syncs_connection_with_pending_presence_and_transition() {
+        use signal_core::discord::mock::MockTransport;
+
+        let config = Config::default();
+        let gate = crate::publication::PublicationGate::new();
+        let mut publisher =
+            Publisher::new(MockTransport::new(), 4242, &config.reconnect, gate.clone());
+        let named = |name: &str, details: &str| signal_core::activity::Activity {
+            name: Some(name.to_string()),
+            details: Some(details.to_string()),
+            ..Default::default()
+        };
+
+        publisher.set_activity_at_revision(
+            MOCK_APP_ID,
+            Some(named("Claude Desktop", "AI chat")),
+            0,
+            gate.revision(),
+        );
+        let delivered =
+            build_connection_info(&publisher.status(), TransportMode::Mock, true, false, None);
+        assert_eq!(delivered.last_acked_name.as_deref(), Some("Claude Desktop"));
+        assert!(!delivered.queued && !delivered.rate_limited && !delivered.publication_pending);
+
+        // The pending OpenCode presence and its delivery flags come from the
+        // same publisher snapshot, so pairing them in one dashboard update
+        // can never present the new presence as already delivered.
+        publisher.set_activity_at_revision(
+            MOCK_APP_ID,
+            Some(named("OpenCode", "AI coding agent")),
+            1_000,
+            gate.revision(),
+        );
+        let pending_status = publisher.status();
+        assert!(pending_status.rate_limited);
+        let pending =
+            build_connection_info(&pending_status, TransportMode::Mock, true, false, None);
+        assert!(pending.queued && pending.rate_limited && pending.publication_pending);
+        assert_eq!(pending.last_acked_name.as_deref(), Some("Claude Desktop"));
+        assert_eq!(pending.last_sent_at, delivered.last_sent_at);
+        assert!(
+            delivery_state_changed(&delivered, &pending),
+            "the rate-limit transition must emit immediately"
+        );
+
+        // The rate-limited flush is also an immediate-emission transition.
+        publisher.tick_at_revision(4_000, gate.revision());
+        let flushed =
+            build_connection_info(&publisher.status(), TransportMode::Mock, true, false, None);
+        assert_eq!(flushed.last_acked_name.as_deref(), Some("OpenCode"));
+        assert!(!flushed.queued && !flushed.rate_limited && !flushed.publication_pending);
+        assert!(delivery_state_changed(&pending, &flushed));
+        assert!(!delivery_state_changed(&flushed, &flushed));
+    }
+
+    #[test]
+    fn live_to_mock_switch_clears_on_the_live_transport_before_switching() {
+        use signal_core::discord::mock::{DiscordTransport, MockTransport};
+
+        let config = Config::default();
+        let gate = crate::publication::PublicationGate::new();
+        let mut transport = MockTransport::new();
+        // Emulate the live transport: its sends are real, not simulated.
+        transport.simulated = false;
+        let mut publisher =
+            Publisher::new(transport, 4242, &config.reconnect, gate.clone());
+        let activity = signal_core::activity::Activity {
+            details: Some("Live presence".into()),
+            ..Default::default()
+        };
+        publisher.set_activity_at_revision(MOCK_APP_ID, Some(activity), 0, gate.revision());
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+        assert!(publisher.transport_mut().sends[0].1.is_some());
+
+        // Non-Live->Mock transitions must not emit a revocation clear.
+        for (previous, next) in [
+            (TransportMode::Mock, TransportMode::Live),
+            (TransportMode::Mock, TransportMode::Mock),
+            (TransportMode::Live, TransportMode::Live),
+        ] {
+            clear_revocation_before_mock_switch(
+                &mut publisher,
+                previous,
+                next,
+                50,
+                gate.revision(),
+            );
+            assert_eq!(publisher.transport_mut().sends.len(), 1);
+        }
+
+        // Live -> Mock: the revocation clear goes out on the still-live
+        // transport (immediately before the mode switch), so
+        // SET_ACTIVITY(null) is acknowledged while the pipe is live.
+        clear_revocation_before_mock_switch(
+            &mut publisher,
+            TransportMode::Live,
+            TransportMode::Mock,
+            100,
+            gate.revision(),
+        );
+        let status = publisher.status();
+        assert!(
+            !status.clear_pending,
+            "the live clear must be acked pre-switch"
+        );
+        assert!(!status.clear_unconfirmed);
+        assert_eq!(status.clear_ack_at, Some(100));
+        assert_eq!(publisher.transport_mut().sends.len(), 2);
+        assert!(
+            publisher.transport_mut().sends[1].1.is_none(),
+            "the pre-switch frame must be the activity clear"
+        );
+
+        // Emulate AppTransport::set_mode(Mock) + the apply_config
+        // force_reconnect, then the RevokeConsent handler's repeat clear:
+        // nothing may be stranded as a pending clear in Mock mode and no
+        // mock clear frame is sent.
+        publisher.transport_mut().simulated = true;
+        publisher.transport_mut().shutdown(100);
+        publisher.force_reconnect(100);
+        publisher.clear_at(ClearCause::Revocation, 200, 200, gate.revision());
+        let status = publisher.status();
+        assert!(!status.clear_pending);
+        assert!(!status.publication_pending);
+        assert_eq!(publisher.transport_mut().sends.len(), 2);
+    }
+
+    #[test]
+    fn watched_names_encode_stage2_stems_and_constrained_exes() {
+        let registry = Registry::build(&Config::default());
+        let watched = watched_names(&registry);
+        // Exact names stay plain.
+        assert!(watched.contains("opencode.exe"));
+        assert!(watched.contains("gimp.exe"));
+        // Stage-2 stems let windowless channel/version variants be opened.
+        assert!(watched.contains("stem:opencode"));
+        assert!(watched.contains("stem:gimp"));
+        assert!(watched.contains("stem:t3-code"));
+        // Path-constrained built-ins get the constrained alias; unconstrained
+        // built-ins do not.
+        assert!(watched.contains("*chatgpt.exe"));
+        assert!(watched.contains("*claude.exe"));
+        assert!(!watched.contains("*opencode.exe"));
+        assert!(!watched.contains("*gimp.exe"));
+
+        // A custom path-constrained profile is encoded the same way.
+        let mut config = Config::default();
+        config.custom_profiles.push(signal_core::config::CustomProfile {
+            id: "my-tool".into(),
+            display_name: "My Tool".into(),
+            process_names: vec!["tool.exe".into()],
+            path_contains: vec![r"\custom\tool".into()],
+            ..Default::default()
+        });
+        let watched = watched_names(&Registry::build(&config));
+        assert!(watched.contains("tool.exe"));
+        assert!(watched.contains("*tool.exe"));
     }
 }

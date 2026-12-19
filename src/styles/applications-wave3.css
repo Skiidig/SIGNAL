@@ -27,13 +27,113 @@
   min-width: 0;
 }
 
-.apps-layout .apps-filter-select {
-  width: auto;
-  min-width: 130px;
+/* Fast search: clear affordance + generous hit target inside the field. */
+.apps-layout .search-wrap.has-query .input {
+  padding-right: 32px;
 }
 
-.apps-layout .apps-filter-select.apps-filter-select-wide {
-  min-width: 150px;
+.apps-layout .search-clear {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.apps-layout .search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Category and status filter chips: two quiet rows, faceted counts. */
+.apps-layout .apps-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 2px;
+}
+
+.apps-layout .apps-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.apps-layout .apps-filter-label {
+  flex: 0 0 56px;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+.apps-layout .filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--type-xs);
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.apps-layout .filter-chip:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.apps-layout .filter-chip[aria-pressed="true"] {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-selected);
+  color: var(--text-primary);
+}
+
+.apps-layout .filter-chip-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.6875rem;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.apps-layout .filter-chip[aria-pressed="true"] .filter-chip-count {
+  color: var(--text-secondary);
+}
+
+.apps-layout .apps-list-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: 0 2px;
+  font-size: var(--type-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-muted);
 }
 
 /* ==========================================================================
@@ -70,6 +170,20 @@
 
 .apps-layout .app-row-intent {
   line-height: var(--leading-snug);
+  color: var(--text-muted);
+}
+
+/* Smart Auto row states: quiet dot + text, no extra pills. */
+.apps-layout .app-row-intent .status-line {
+  vertical-align: middle;
+}
+
+.apps-layout .status-line.is-smart-auto {
+  color: var(--text-secondary);
+}
+
+.apps-layout .status-line.is-smart-hidden,
+.apps-layout .status-line.is-smart-muted {
   color: var(--text-muted);
 }
 

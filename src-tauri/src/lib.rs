@@ -253,8 +253,11 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             )?;
             app.manage(state.clone());
             app.manage(guard.clone());
+            // Hold the startup lease guard inside AppState's slot for the
+            // process lifetime. When startup was contended the slot stays
+            // empty and `enable_live_session` retries acquisition later.
             if let Some(lease_guard) = publisher_lease {
-                app.manage(Arc::new(lease_guard));
+                state.adopt_publisher_lease(lease_guard);
             }
             let window = app
                 .config()
@@ -335,6 +338,7 @@ pub fn run(profile_id: Option<&str>, portable: bool) {
             commands::set_startup_enabled,
             commands::get_logs,
             commands::check_for_updates,
+            commands::open_release,
             commands::open_target,
             commands::quit_app,
         ]);

@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { getAppIcon } = vi.hoisted(() => ({ getAppIcon: vi.fn() }));
@@ -67,6 +67,45 @@ describe("native app icon resolution", () => {
     expect(getAppIcon).toHaveBeenCalledTimes(2);
     expect(container.querySelector("img")?.getAttribute("src")).toBe(
       "data:image/png;base64,BBBB",
+    );
+  });
+
+  it("falls back to a monogram when a bundled icon fails to load", () => {
+    const { container } = render(
+      <AppIcon profileId="zen-browser" name="Zen Browser" category="browser" />,
+    );
+    const img = container.querySelector("img.app-icon-img");
+    expect(img?.getAttribute("src")).toBe("/assets/icons/zen-browser.png");
+    fireEvent.error(img!);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("ZE");
+  });
+
+  it("falls back to a monogram when a native icon fails to load, and retries on a new src", async () => {
+    getAppIcon.mockResolvedValue({
+      key: "exe:icon-broken.exe",
+      dataUrl: "data:image/png;base64,CCCC",
+      width: 32,
+      height: 32,
+    });
+    const { container, rerender } = render(
+      <AppIcon appKey="exe:icon-broken.exe" name="Broken Icon" category="other" />,
+    );
+    const img = await waitFor(() => {
+      const found = container.querySelector("img.app-icon-img");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.error(img);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("BR");
+
+    // A different icon is not suppressed by the earlier failure.
+    rerender(
+      <AppIcon profileId="chrome" appKey="exe:icon-broken.exe" name="Google Chrome" category="browser" />,
+    );
+    expect(container.querySelector("img.app-icon-img")?.getAttribute("src")).toBe(
+      "/assets/icons/chrome.png",
     );
   });
 });

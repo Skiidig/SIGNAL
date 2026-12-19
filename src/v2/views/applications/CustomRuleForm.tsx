@@ -177,8 +177,8 @@ export function CustomRuleForm({
             id="custom-priority"
             label="Priority"
             value={priority}
-            min={1}
-            max={100}
+            min={0}
+            max={1000}
             onChange={setPriority}
           />
         </div>

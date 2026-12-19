@@ -5,6 +5,7 @@ import {
   isValidHttpsIconUrl,
   MAX_ICON_URL_LENGTH,
   resolveAutoIconUrl,
+  resolveLocalFirstPreviewUrl,
 } from "../../../lib/appArtwork";
 import { Icon } from "../../Icons";
 
@@ -13,12 +14,22 @@ export type ArtworkSource = "automatic" | "bundled" | "custom";
 const SIGNAL_NEUTRAL_KEY = "signal_neutral";
 const BUNDLED_KEYS = new Set<string>([SIGNAL_NEUTRAL_KEY, ...AUTHORIZED_ARTWORK_KEYS]);
 
+function isHttpsUrl(value: string): boolean {
+  return value.trim().toLowerCase().startsWith("https://");
+}
+
+/** How long a typed icon URL must sit unchanged before its thumbnail loads. */
+export const ICON_URL_PREVIEW_DEBOUNCE_MS = 300;
+
 export function deriveArtworkSource(
   iconUrl: string | null,
   largeImage: string | null,
 ): ArtworkSource {
   if (iconUrl !== null) return "custom";
-  if ((largeImage ?? "").trim().length > 0) return "bundled";
+  const trimmed = (largeImage ?? "").trim();
+  // A URL is never a bundled asset key: URL-backed built-ins (Tier-2 CDN and
+  // custom-ID Tier-1) stay in Automatic mode rather than "bundled".
+  if (trimmed.length > 0 && !isHttpsUrl(trimmed)) return "bundled";
   return "automatic";
 }
 
@@ -47,7 +58,22 @@ export function IconUrlField({
   const invalidUrl = trimmed.length > 0 && !validUrl;
   const autoUrl =
     trimmed.length === 0 && allowAutoIcon ? resolveAutoIconUrl(appName, exeName) : null;
-  const previewSrc = validUrl ? trimmed : autoUrl;
+  // Local-first: built-in CDN art (typed or auto-detected) maps to its bundled
+  // local copy; arbitrary custom HTTPS URLs pass through unchanged.
+  const previewCandidate =
+    (validUrl ? resolveLocalFirstPreviewUrl(trimmed) : null) ??
+    (autoUrl ? resolveLocalFirstPreviewUrl(autoUrl) : null);
+  // Debounce/guard: typing fires a thumbnail load at most once the URL has
+  // been unchanged for ICON_URL_PREVIEW_DEBOUNCE_MS, never per keystroke.
+  const [debouncedPreviewSrc, setDebouncedPreviewSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPreviewSrc(previewCandidate);
+    }, ICON_URL_PREVIEW_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [previewCandidate]);
+  const previewSrc = debouncedPreviewSrc;
+  const previewIsRemote = previewSrc !== null && previewSrc.startsWith("https://");
   const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
@@ -78,6 +104,7 @@ export function IconUrlField({
               width={24}
               height={24}
               draggable={false}
+              referrerPolicy={previewIsRemote ? "no-referrer" : undefined}
               onError={() => setLoadError(true)}
             />
           ) : (
@@ -133,7 +160,8 @@ export function ArtworkSourceField({
   onChange: (next: { iconUrl: string | null; largeImage: string | null }) => void;
 }) {
   const source = deriveArtworkSource(iconUrl, largeImage);
-  const bundledValue = (largeImage ?? "").trim();
+  const rawBundledValue = (largeImage ?? "").trim();
+  const bundledValue = isHttpsUrl(rawBundledValue) ? "" : rawBundledValue;
   const currentBundled = bundledValue.length > 0;
   const currentAuthorized = currentBundled && BUNDLED_KEYS.has(bundledValue);
 

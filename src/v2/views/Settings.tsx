@@ -41,6 +41,7 @@ export function SettingsView({
   updateResult,
   checkingUpdates,
   onCheckForUpdates,
+  onOpenRelease,
   onSelectGroup,
   onSetStartup,
   onUpdateSettings,
@@ -59,6 +60,7 @@ export function SettingsView({
   updateResult?: UpdateCheckResult | null;
   checkingUpdates?: boolean;
   onCheckForUpdates?: (force: boolean) => void;
+  onOpenRelease?: (url: string) => void;
   onSelectGroup: (next: SettingsGroup) => void;
   onSetStartup: (enabled: boolean) => Promise<boolean>;
   onUpdateSettings: (mutate: (draft: UiSettings) => void, toast?: string) => void;
@@ -73,8 +75,13 @@ export function SettingsView({
   const [appIdInput, setAppIdInput] = useState(settings.discordAppId ?? "");
   const [savingStartup, setSavingStartup] = useState(false);
   const [appIdError, setAppIdError] = useState<string | null>(null);
-  const [artworkDraft, setArtworkDraft] = useState(settings.neutralArtwork);
+  const [artworkDraft, setArtworkDraft] = useState(() => ({ ...settings.neutralArtwork }));
   const artworkTimer = useRef<number | null>(null);
+  const artworkPending = useRef<typeof settings.neutralArtwork | null>(null);
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
+  useEffect(() => {
+    onUpdateSettingsRef.current = onUpdateSettings;
+  }, [onUpdateSettings]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const settingsId = useId();
   const panelId = `${settingsId}-panel`;
@@ -89,27 +96,46 @@ export function SettingsView({
     setAppIdInput(settings.discordAppId ?? "");
   }, [settings.discordAppId]);
 
+  // Flush any debounced artwork edit immediately (used on blur and unmount)
+  // instead of dropping it with the timer.
+  const flushArtwork = () => {
+    if (artworkTimer.current !== null) {
+      window.clearTimeout(artworkTimer.current);
+      artworkTimer.current = null;
+    }
+    const pending = artworkPending.current;
+    if (pending === null) return;
+    artworkPending.current = null;
+    onUpdateSettingsRef.current((draft) => {
+      draft.neutralArtwork = pending;
+    }, "Fallback artwork saved");
+  };
+
+  // Sync the draft on the primitive artwork fields, never on object identity:
+  // `signal:state` live ticks deliver a fresh `neutralArtwork` object every
+  // tick, and identity-keyed sync used to reset the draft mid-typing while a
+  // debounce was still pending. A pending edit also wins over stale ticks.
+  const { largeImage, largeText, smallImage, smallText } = settings.neutralArtwork;
   useEffect(() => {
-    setArtworkDraft(settings.neutralArtwork);
-  }, [settings.neutralArtwork]);
+    if (artworkPending.current !== null) return;
+    setArtworkDraft({ largeImage, largeText, smallImage, smallText });
+  }, [largeImage, largeText, smallImage, smallText]);
 
   useEffect(
     () => () => {
-      if (artworkTimer.current !== null) window.clearTimeout(artworkTimer.current);
+      flushArtwork();
     },
+    // flushArtwork only touches refs, so the mount-time closure stays correct.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
   const updateArtwork = (patch: Partial<typeof artworkDraft>) => {
     const next = { ...artworkDraft, ...patch };
     setArtworkDraft(next);
+    artworkPending.current = next;
     if (artworkTimer.current !== null) window.clearTimeout(artworkTimer.current);
-    artworkTimer.current = window.setTimeout(() => {
-      artworkTimer.current = null;
-      onUpdateSettings((draft) => {
-        draft.neutralArtwork = next;
-      }, "Fallback artwork saved");
-    }, 320);
+    artworkTimer.current = window.setTimeout(flushArtwork, 320);
   };
 
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -195,6 +221,8 @@ export function SettingsView({
     ? "Unavailable in this build."
     : "Lets SIGNAL connect on a later launch when another copy of SIGNAL is not already connected.";
 
+  const releaseUrl =
+    updateResult?.status === "updateAvailable" ? updateResult.releaseUrl : null;
   const updateStatus = updateResult
     ? updateResult.status === "updateAvailable"
       ? {
@@ -500,7 +528,11 @@ export function SettingsView({
                     SIGNAL {appVersion ? `v${appVersion}` : ""}
                   </span>
                   {updateStatus ? (
-                    <span className={`status-line ${updateStatus.line}`.trim()}>
+                    <span
+                      className={`status-line ${updateStatus.line}`.trim()}
+                      role="status"
+                      aria-live="polite"
+                    >
                       <span
                         className={`status-dot ${updateStatus.dot}`}
                         aria-hidden="true"
@@ -510,20 +542,21 @@ export function SettingsView({
                   ) : null}
                 </div>
                 <div className="update-row-actions">
-                  {updateResult?.status === "updateAvailable" && updateResult.releaseUrl ? (
-                    <a
-                      href={updateResult.releaseUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-primary btn-sm"
+                  {releaseUrl ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => onOpenRelease?.(releaseUrl)}
+                      title="Open the GitHub release page in your default browser"
                     >
                       Open release
-                    </a>
+                    </Button>
                   ) : null}
                   <Button
                     variant="secondary"
                     size="sm"
                     disabled={checkingUpdates}
+                    ariaBusy={Boolean(checkingUpdates)}
                     onClick={() => onCheckForUpdates?.(true)}
                   >
                     {checkingUpdates ? "Checking…" : "Check for updates"}
@@ -690,7 +723,7 @@ export function SettingsView({
 
               <div className="settings-advanced-block">
                 <h3 className="settings-section-title">Fallback artwork</h3>
-                <div className="form-grid-2">
+                <div className="form-grid-2" onBlur={flushArtwork}>
                   <TextField
                     id="settings-fallback-key"
                     label="Fallback large image key"

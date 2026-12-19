@@ -37,7 +37,7 @@ test.describe("SIGNAL V2 visual evidence", () => {
     await page.getByRole("radio", { name: "Configured" }).click();
     await page.getByLabel("Search applications").fill("opencode");
     const row = page.locator("li.app-row", { hasText: "OpenCode" }).first();
-    await row.getByRole("button", { name: "Edit" }).click();
+    await row.getByRole("button", { name: "Customize" }).click();
     await expect(page.locator(".inspector-shell").last()).toBeVisible();
     await page.screenshot({ path: join(evidenceDir, "04-inspector-1280.png") });
 

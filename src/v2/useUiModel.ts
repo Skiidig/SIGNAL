@@ -6,6 +6,7 @@ import type { Config, DashboardState, PresenceButton, ProfileOverride } from "..
 import { DEFAULT_DISCORD_APPLICATION_ID } from "../lib/types";
 import type { SignalActions } from "../state/useSignal";
 import { commands, type UniversalAppDraft as BridgeUniversalDraft } from "../lib/bridge";
+import { getBuiltinExeNamesByProfileId } from "../lib/appArtwork";
 import type {
   UiCatalogEntry,
   UiModel,
@@ -23,6 +24,16 @@ const emptyArtwork = {
   smallImage: null,
   smallText: null,
 };
+
+function isHttpsUrlValue(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().toLowerCase().startsWith("https://");
+}
+
+/** An artwork asset key is never an https:// URL (those are CDN/icon URLs). */
+function assetKeyOrNull(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  return isHttpsUrlValue(value) ? null : value;
+}
 
 const defaultOverride: ProfileOverride = {
   enabled: null,
@@ -50,6 +61,11 @@ function buildRules(state: DashboardState): UiRule[] {
       (item) => item.profileId === app.profileId || item.key === app.appKey,
     );
     const source = app.source;
+    // URL-backed recommendations (Tier-2 CDN artwork and custom-ID Tier-1
+    // artwork) are not asset keys: keep those built-ins in Automatic mode
+    // (largeImage/iconUrl null) instead of seeding the URL as artwork,
+    // which would fail saving and degrade to the neutral fallback.
+    const recommendedAssetKey = assetKeyOrNull(app.recommendedArtworkKey);
     const artwork =
       source === "universal"
         ? universal?.artwork ?? emptyArtwork
@@ -59,10 +75,19 @@ function buildRules(state: DashboardState): UiRule[] {
             ? over.artwork
             : {
                 ...over.artwork,
-                largeImage:
-                  over.artwork.largeImage ?? app.recommendedArtworkKey ?? null,
+                largeImage: over.artwork.largeImage ?? recommendedAssetKey,
                 largeText: over.artwork.largeText ?? app.displayName,
               };
+    const builtinExeNames =
+      source === "builtin" ? getBuiltinExeNamesByProfileId(app.profileId) : [];
+    const baseExeNames =
+      universal?.exeNames ?? custom?.processNames ?? builtinExeNames;
+    const exeNames =
+      source === "builtin" &&
+      running?.exeName &&
+      !baseExeNames.some((name) => name.toLowerCase() === running.exeName.toLowerCase())
+        ? [...baseExeNames, running.exeName]
+        : baseExeNames;
     const storedEnabled =
       source === "builtin"
         ? over.enabled
@@ -77,7 +102,7 @@ function buildRules(state: DashboardState): UiRule[] {
       storedEnabled,
       kind: source === "builtin" ? "builtin" : "configured",
       backendShown: app.enabled,
-      exeNames: universal?.exeNames ?? custom?.processNames ?? [],
+      exeNames,
       displayName: app.displayName,
       category: app.category,
       packageFamily: universal?.packageFamily ?? running?.packageFamily ?? null,
@@ -86,9 +111,8 @@ function buildRules(state: DashboardState): UiRule[] {
       id: app.profileId,
       key: universal?.key ?? running?.key ?? app.appKey ?? app.profileId,
       displayName: app.displayName,
-      exeNames:
-        universal?.exeNames ?? custom?.processNames ?? [],
-      exeName: universal?.exeNames[0] ?? custom?.processNames[0] ?? "",
+      exeNames,
+      exeName: exeNames[0] ?? running?.exeName ?? "",
       company: universal?.company ?? null,
       category: app.category,
       packageFamily: universal?.packageFamily ?? running?.packageFamily ?? null,
@@ -356,7 +380,7 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
           company: entry.company,
           productName: entry.productName,
           packageFamily: entry.packageFamily,
-          category: "other",
+          category: resolveSmartDefaults({ ...entry, category: "other" }).category,
           identity: entry.packageFamily
             ? "verifiedPackage"
             : entry.company
@@ -379,6 +403,15 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
       const cleanedButtons = (rule.buttons ?? [])
         .map((button) => ({ label: button.label.trim(), url: button.url.trim() }))
         .filter((button) => button.label.length > 0 || button.url.length > 0);
+      // Never submit an https:// URL as an artwork asset key. URL-backed
+      // built-ins saved from Automatic mode submit null artwork/icon and
+      // artworkConfigured:false so the backend re-derives its CDN artwork.
+      const cleanedArtwork = {
+        ...rule.artwork,
+        largeImage: assetKeyOrNull(rule.artwork.largeImage),
+        smallImage: assetKeyOrNull(rule.artwork.smallImage),
+      };
+      const cleanedIconUrl = rule.iconUrl?.trim() || null;
       if (rule.source === "universal") {
         const draft: BridgeUniversalDraft = {
           key: rule.key,
@@ -389,8 +422,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
           details: rule.details.trim() || null,
           state: rule.state.trim() || null,
           showSessionTimer: rule.showSessionTimer,
-          artwork: rule.artwork,
-          iconUrl: rule.iconUrl?.trim() || null,
+          artwork: cleanedArtwork,
+          iconUrl: cleanedIconUrl,
           buttons: cleanedButtons,
           enabled: rule.enabled,
           discordAppId: rule.discordAppId,
@@ -410,8 +443,8 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
           details: rule.details.trim() || null,
           state: rule.state.trim() || null,
           showSessionTimer: rule.showSessionTimer,
-          artwork: rule.artwork,
-          iconUrl: rule.iconUrl?.trim() || null,
+          artwork: cleanedArtwork,
+          iconUrl: cleanedIconUrl,
           buttons: cleanedButtons,
           discordAppId: rule.discordAppId,
         };
@@ -426,10 +459,12 @@ export function useUiModel(state: DashboardState, actions: SignalActions) {
         details: rule.details.trim() || null,
         state: rule.state.trim() || null,
         showSessionTimer: rule.showSessionTimer,
-        artwork: rule.artwork,
-        iconUrl: rule.iconUrl?.trim() || null,
+        artwork: cleanedArtwork,
+        iconUrl: cleanedIconUrl,
         buttons: cleanedButtons,
-        artworkConfigured: true,
+        artworkConfigured: Boolean(
+          cleanedArtwork.largeImage || cleanedArtwork.smallImage || cleanedIconUrl,
+        ),
         discordAppId: rule.discordAppId,
         bridgeEnabled: rule.bridgeEnabled,
       };

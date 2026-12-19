@@ -10,12 +10,12 @@ import type { ConnectionInfo, PresenceSnapshot, SelectionMode } from "../lib/typ
 import type { UiRule } from "./types";
 import {
   AUTHORIZED_ARTWORK_LABELS,
-  getAuthorizedAssetPreview,
   isValidButtonLabel,
   isValidHttpsButtonUrl,
   isValidHttpsIconUrl,
   MAX_PRESENCE_BUTTONS,
   resolveAutoIconUrl,
+  resolveLocalFirstPreviewUrl,
 } from "../lib/appArtwork";
 import { formatSessionClock } from "./sessionClock";
 import { SessionClock } from "./sessionClockView";
@@ -79,7 +79,13 @@ export function isActivityDelivered(
 ): boolean {
   if (!connection || isDraft || mode === "paused" || !presence) return false;
   if (connection.mode !== "live" || connection.state !== "ready") return false;
-  if (connection.publicationPending || connection.queued || connection.clearPending) return false;
+  if (
+    connection.publicationPending ||
+    connection.queued ||
+    connection.rateLimited ||
+    connection.clearPending
+  )
+    return false;
   if (connection.lastSentAt === null || connection.connectedAppId === null) return false;
   if (presence.discordAppId !== null && connection.connectedAppId !== presence.discordAppId) {
     return false;
@@ -105,9 +111,16 @@ export function DiscordPreviewCard({
   showTimer = true,
   onResume,
   onConfigure,
+  appKey = null,
+  exeName = null,
 }: {
   presence?: PresenceSnapshot | null;
   rule?: UiRule | null;
+  /** Canonical app key for the extracted-exe-icon fallback (presence snapshots
+   * carry none, so callers that know it — Overview, inspector — pass it). */
+  appKey?: string | null;
+  /** Executable name for the bundled-icon fallback, by exe name. */
+  exeName?: string | null;
   connection?: ConnectionInfo;
   /** Authoritative Unix-ms session start, or null when no timer exists. */
   startMs: number | null;
@@ -164,10 +177,13 @@ export function DiscordPreviewCard({
     : rule?.artwork.smallImage ?? null;
   const largeKey = requestedLarge?.trim() || neutralKey;
   const isHttpsLarge = isValidHttpsIconUrl(largeKey);
+  const requestedSmallKey = requestedSmall?.trim() || null;
   // Keyed by the requested artwork so a failure never suppresses a different
   // URL: changing largeKey retries immediately, with no reset-effect flash.
   const [failedLargeKey, setFailedLargeKey] = useState<string | null>(null);
   const largeLoadFailed = failedLargeKey !== null && failedLargeKey === largeKey;
+  const [failedSmallKey, setFailedSmallKey] = useState<string | null>(null);
+  const smallLoadFailed = failedSmallKey !== null && failedSmallKey === requestedSmallKey;
 
   if ((!presence && !rule) || (mode === "paused" && !isDraft)) {
     const emptyStatusLabel =
@@ -219,14 +235,20 @@ export function DiscordPreviewCard({
     );
   }
 
-  const largeSrc = largeLoadFailed
-    ? null
-    : isHttpsLarge
-      ? largeKey
-      : getAuthorizedAssetPreview(largeKey);
+  // Local-first: built-in Tier-2/dashboard CDN art resolves to its bundled
+  // local copy; arbitrary custom HTTPS art passes through unchanged.
+  const largeSrc = largeLoadFailed ? null : resolveLocalFirstPreviewUrl(largeKey);
   const bundledArtworkLabel = isHttpsLarge ? null : authorizedArtworkLabel(largeKey);
-  const smallArtworkLabel = requestedSmall ? authorizedArtworkLabel(requestedSmall) : null;
-  const smallSrc = requestedSmall ? getAuthorizedAssetPreview(requestedSmall) : null;
+  const smallArtworkLabel =
+    requestedSmallKey && !isValidHttpsIconUrl(requestedSmallKey)
+      ? authorizedArtworkLabel(requestedSmallKey)
+      : null;
+  const smallSrc =
+    requestedSmallKey && !smallLoadFailed
+      ? resolveLocalFirstPreviewUrl(requestedSmallKey)
+      : null;
+  const largeIsRemote = largeSrc !== null && largeSrc.startsWith("https://");
+  const smallIsRemote = smallSrc !== null && smallSrc.startsWith("https://");
   const timerVisible =
     showTimer &&
     (presence
@@ -296,22 +318,26 @@ export function DiscordPreviewCard({
                 width={68}
                 height={68}
                 draggable={false}
+                referrerPolicy={largeIsRemote ? "no-referrer" : undefined}
                 onError={() => setFailedLargeKey(largeKey)}
               />
             ) : rule ? (
               <AppIcon
                 profileId={rule.source === "builtin" ? rule.id : undefined}
-                appKey={rule.key}
+                appKey={appKey ?? rule.key}
+                exeName={exeName ?? rule.exeName}
                 name={rule.displayName}
                 category={rule.category}
                 size={68}
               />
             ) : presence ? (
-              // Presence snapshots carry no app key, so the extracted exe icon
-              // is unavailable here; AppIcon degrades to its bundled profile
+              // Presence snapshots carry no app key/exe name, so callers pass
+              // them via props; AppIcon degrades to its bundled profile
               // artwork or a clean monogram instead of a broken image.
               <AppIcon
                 profileId={presence.profileId}
+                appKey={appKey ?? undefined}
+                exeName={exeName ?? undefined}
                 name={presence.displayName}
                 category={presence.category}
                 size={68}
@@ -328,6 +354,8 @@ export function DiscordPreviewCard({
                 width={22}
                 height={22}
                 draggable={false}
+                referrerPolicy={smallIsRemote ? "no-referrer" : undefined}
+                onError={() => setFailedSmallKey(requestedSmallKey)}
               />
             ) : null}
           </div>

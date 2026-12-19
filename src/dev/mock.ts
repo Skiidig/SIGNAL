@@ -17,11 +17,25 @@ import type {
 } from "../lib/types";
 import { DEFAULT_DISCORD_APPLICATION_ID } from "../lib/types";
 import type { UniversalAppDraft } from "../lib/bridge";
+import { resolveAssetForAppId } from "../lib/appArtwork";
 
 /** Mirrors `DiscordConfig::effective_app_id`: custom override or built-in. */
 function effectiveMockAppId(config: Config): string {
   const raw = config.discord.appId?.trim() ?? "";
   return /^\d{17,20}$/.test(raw) ? raw : DEFAULT_DISCORD_APPLICATION_ID;
+}
+
+/** Mirrors `Config::discord_app_id_for(profileId)`. */
+function effectiveMockAppIdForProfile(config: Config, profileId: string): string {
+  const override = config.profileOverrides[profileId]?.discordAppId;
+  if (override) return override;
+  const custom = config.customProfiles.find((item) => item.id === profileId);
+  if (custom?.discordAppId) return custom.discordAppId;
+  const universal = config.universalApps.find(
+    (item) => universalProfileId(item.key) === profileId,
+  );
+  if (universal?.discordAppId) return universal.discordAppId;
+  return effectiveMockAppId(config);
 }
 
 const MINUTE = 60_000;
@@ -389,7 +403,7 @@ function makeSample(): DashboardState {
       amwinDetected: true,
       startupRegistered: false,
       bridgeDirectoryDisplay: "%LOCALAPPDATA%\\SIGNAL\\profiles\\profile-daily\\bridge",
-      version: "2.4.1",
+      version: "2.5.0",
       publicationScope: "Preview / mock build — live Discord publication disabled",
       livePublicationAvailable: false,
       liveConsentGranted: false,
@@ -483,6 +497,7 @@ let revocationClearPending = false;
 let failNextClearRequest = false;
 let failNextConfigSave = false;
 let failNextPreviewSanitize = 0;
+let lastOpenedRelease: string | null = null;
 /** Mode active before an explicit pause. The resume command restores it. */
 let modeBeforePause: DashboardState["selection"]["mode"] | null = null;
 
@@ -502,6 +517,11 @@ export function failNextConfigSaveOnce() {
 /** Test helper: make the next draft-sanitizer call fail without exposing text. */
 export function failNextPreviewSanitizeOnce() {
   failNextPreviewSanitize += 1;
+}
+
+/** Test helper: last release URL opened through the mock browser bridge. */
+export function getMockLastOpenedRelease(): string | null {
+  return lastOpenedRelease;
 }
 
 /** Test helper: inject a full typed DashboardState snapshot (Vitest only). */
@@ -673,8 +693,9 @@ export function resolveEffectiveArtwork(
 
   const key = recommendedArtwork[profileId];
   if (!key) return explicit;
+  const appId = effectiveMockAppIdForProfile(config, profileId);
   return {
-    largeImage: key,
+    largeImage: resolveAssetForAppId(key, appId),
     largeText: displayName,
     smallImage: null,
     smallText: null,
@@ -687,15 +708,29 @@ function mockArtworkFor(
   displayName: string,
 ): PresenceSnapshot["activity"]["assets"] {
   const neutral = config.discord.neutralArtwork;
+  const appId = effectiveMockAppIdForProfile(config, profileId);
   const profileArtwork = resolveEffectiveArtwork(config, profileId, displayName);
   const hasProfile = Boolean(profileArtwork.largeImage || profileArtwork.smallImage);
   const hasNeutral = Boolean(neutral.largeImage || neutral.smallImage);
   const selected = hasProfile ? profileArtwork : hasNeutral ? neutral : undefined;
-  if (!selected || (!selected.largeImage && !selected.smallImage)) return undefined;
+  if (!selected) {
+    return {
+      largeImage: resolveAssetForAppId("signal_neutral", appId),
+    };
+  }
+  if (!selected.largeImage && !selected.smallImage) {
+    return {
+      largeImage: resolveAssetForAppId("signal_neutral", appId),
+    };
+  }
   return {
-    largeImage: selected.largeImage ?? undefined,
+    largeImage: selected.largeImage
+      ? resolveAssetForAppId(selected.largeImage, appId)
+      : undefined,
     largeText: selected.largeText ?? undefined,
-    smallImage: selected.smallImage ?? undefined,
+    smallImage: selected.smallImage
+      ? resolveAssetForAppId(selected.smallImage, appId)
+      : undefined,
     smallText: selected.smallText ?? undefined,
   };
 }
@@ -750,6 +785,7 @@ export function resetMock() {
   failNextClearRequest = false;
   failNextConfigSave = false;
   failNextPreviewSanitize = 0;
+  lastOpenedRelease = null;
   modeBeforePause = null;
   state = makeSample();
   runningObservations = clone(state.running);
@@ -1278,8 +1314,23 @@ export async function mockInvoke(
       return mockCatalog();
     case "get_app_icon":
       return { key: args.key as string, dataUrl: null, width: 0, height: 0 };
-    case "activate_live_publication":
-      throw new Error("Live publication is not available in the sample backend.");
+    case "activate_live_publication": {
+      if (!state.environment.livePublicationAvailable) {
+        throw new Error("Live publication is not available in the sample backend.");
+      }
+      if (state.config.selection.mode === "paused") {
+        throw new Error("Resume presence before going live.");
+      }
+      state.config.discord.mode = "live";
+      state.connection.mode = "live";
+      if (state.connection.state === "mockReady") {
+        state.connection.state = "connecting";
+      }
+      state.connection.appIdConfigured = true;
+      state.connection.connectedAppId = effectiveMockAppId(state.config);
+      notify();
+      return getMockState();
+    }
     case "set_live_consent": {
       if (typeof args.granted !== "boolean") {
         throw new Error("Invalid live consent request.");
@@ -1310,12 +1361,24 @@ export async function mockInvoke(
           .replace(/\{[a-zA-Z]+\}/g, "");
       };
       const activityLabel = redact(args.activityLabel);
+      const rawButtons = Array.isArray(args.buttons) ? args.buttons : [];
+      const buttons = rawButtons
+        .slice(0, 2)
+        .map((button) => {
+          if (!button || typeof button !== "object") return null;
+          const record = button as Record<string, unknown>;
+          const label = redact(record.label);
+          const url = typeof record.url === "string" ? record.url.trim() : "";
+          return label && /^https:\/\//.test(url) ? { label, url } : null;
+        })
+        .filter((button): button is { label: string; url: string } => button !== null);
       return {
         displayName: redact(args.displayName) ?? activityLabel,
         details: redact(args.details) ?? activityLabel,
         state: redact(args.state),
         largeText: redact(args.largeText),
         smallText: redact(args.smallText),
+        buttons,
       };
     }
     case "pause_broadcasting":
@@ -1411,6 +1474,7 @@ export async function mockInvoke(
       const currentVersion = state.environment.version;
       if (!force && !state.config.checkForUpdates) {
         return {
+          available: false,
           status: "unavailable",
           currentVersion,
           latestVersion: null,
@@ -1419,12 +1483,23 @@ export async function mockInvoke(
         };
       }
       return {
+        available: false,
         status: "upToDate",
         currentVersion,
         latestVersion: currentVersion,
         releaseUrl: `https://github.com/Skiidig/SIGNAL/releases/tag/v${currentVersion}`,
         checkedAt: Date.now(),
       };
+    }
+    case "open_release": {
+      const url = typeof args.url === "string" ? args.url : "";
+      if (
+        !/^https:\/\/github\.com\/Skiidig\/SIGNAL\/releases\/[^\s"'<>\\]+$/.test(url)
+      ) {
+        throw new Error("Refusing to open an unapproved release URL.");
+      }
+      lastOpenedRelease = url;
+      return undefined;
     }
     case "open_target": {
       const target = args.target;

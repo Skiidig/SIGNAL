@@ -2,6 +2,56 @@
 
 All notable changes to SIGNAL are recorded here.
 
+## [2.5.0] — 19 December 2026
+
+Resilient discovery, honest live delivery status, local-first icons, and
+end-to-end reliability hardening across Rust and the desktop UI.
+
+### Added
+
+- **Resilient executable matching & bundled list icons.** Added Stage-2
+  normalized stem fallback for channel/version variants (including
+  `T3 Code (Beta).exe` and `gimp-3.0.exe`), tiered candidate process opens,
+  MSIX/indexed registry lookup, local-first preview artwork resolution, and
+  bundled offline list icons for all built-in profiles.
+- **Topbar Go Live CTA & Overview Customize deep link.** Added a topbar
+  "Go live" button with a clear preview banner when live is inactive, and
+  deep-linked Overview's Customize action directly to the matching app in
+  Applications → Running.
+- **Claude terracotta starburst icon.** Replaced the old Anthropic `A\`
+  artwork for `claude-desktop` and `app_claude` with the official terracotta
+  starburst across bundled UI icons and `assets/discord-icons/`.
+
+### Fixed
+
+- **Headless `opencode-cli.exe` daemon & Auto-mode fallback.** Reclassified
+  `opencode-cli.exe` as a desktop service helper (mirroring `opencode-pty.exe`)
+  so orphaned background daemons never anchor an OpenCode session, and updated
+  Auto (`SelectionMode::Foreground`) priority fallback to prefer windowed GUI
+  apps over windowless background processes.
+- **Honest live delivery status & atomic presence sync.** Eliminated the
+  presence/connection emit race in the engine, surfaced the last
+  Discord-acknowledged activity identity (`lastAckedName`), added immediate
+  emission on delivery-state transitions, and updated the topbar (`Live ·
+  Syncing`) and Overview (`Updating Discord status` + separate still-showing
+  note) so rate-limited or queued updates are never reported as already live.
+- **Catalog scan total limit.** Enforced the shared entry limit across Start
+  Menu and Registry scans in `catalog::scan(limit)`.
+- **Custom Discord Application ID icon fallback.** Tier-1 `app_*` Portal
+  keys and `signal_neutral` now fall back to mirrored 512×512 PNGs served
+  from `assets/discord-icons/` via jsDelivr whenever a custom Discord
+  application ID is in effect (globally or per profile). The built-in
+  SIGNAL application ID keeps using Developer Portal keys.
+- **Security, privacy, recap, and accessibility hardening.** Hardened release
+  URL/HTTPS validation and button/artwork redaction, partitioned running vs.
+  catalog observations, fixed recap label/ID coalescing and store I/O, guarded
+  unsaved Applications edits across navigation, and fixed filter-chip
+  accessibility labels.
+- **65-app catalog audit.** Removed a duplicate case-variant OpenCode
+  executable entry, added GIMP 3 (`gimp-3.0.exe`) matching, and aligned the
+  frontend Smart Auto system list with the Rust list for SIGNAL's own
+  executables.
+
 ## [2.4.1] — 18 December 2026
 
 ### Added

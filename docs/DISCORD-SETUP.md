@@ -1,6 +1,6 @@
 # Discord Setup
 
-SIGNAL v2.4.1 works out of the box. The public SIGNAL Discord Application ID
+SIGNAL v2.5.0 works out of the box. The public SIGNAL Discord Application ID
 (`1577898853691293777`) is built in, so Live presence needs no Discord Developer Portal
 application. SIGNAL uses only a public application ID and never asks for a bot token,
 client secret, password, or user token.
@@ -97,11 +97,12 @@ Artwork resolution is deterministic and offline:
 - **Custom profiles:** optional validated HTTPS icon URL (up to 256 characters) or a
   Discord asset key you upload yourself.
 
-If you use a custom Application ID, Discord asset keys resolve under that application, so
-Tier-1 keys must exist on your application for uploaded artwork to render. Tier-2 icons are
-referenced by URL only; SIGNAL never uploads images, downloads logo assets, or reads local
-image files for Discord publication. Missing or invalid artwork falls back to
-`signal_neutral` or is omitted.
+If you use a custom Application ID, Tier-1 `app_*` keys and `signal_neutral`
+automatically fall back to mirrored 512×512 PNGs in `assets/discord-icons/` via jsDelivr
+so custom-ID users do not get blank icons; under the built-in SIGNAL Application ID they
+keep the Developer Portal keys. Tier-2 icons are referenced by URL only; SIGNAL never
+uploads images, downloads logo assets, or reads local image files for Discord publication.
+Missing or invalid artwork falls back to `signal_neutral` or is omitted.
 
 ## 6. Testing
 

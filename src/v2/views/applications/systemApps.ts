@@ -62,6 +62,8 @@ const SYSTEM_EXECUTABLES = new Set([
   "openwith.exe",
   "shellhost.exe",
   "pickerhost.exe",
+  "signal.exe",
+  "signal v2 preview.exe",
 ]);
 
 const SYSTEM_DISPLAY_NAMES = new Set([

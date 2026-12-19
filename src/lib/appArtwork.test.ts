@@ -6,14 +6,24 @@ import { AppIcon } from "../v2/Icons";
 import type { UiRule } from "../v2/types";
 import { getMockState, resolveEffectiveArtwork } from "../dev/mock";
 import {
+  DASHBOARD_ICONS_BASE_URL,
   getAuthorizedAssetPreview,
+  getBundledProfileIconForExe,
+  getProfileIcon,
   isValidButtonLabel,
   isValidHttpsButtonUrl,
   isValidHttpsIconUrl,
   MAX_BUTTON_URL_LENGTH,
   MAX_ICON_URL_LENGTH,
+  resolveAssetForAppId,
   resolveAutoIconUrl,
+  resolveBundledProfileIcon,
+  resolveLocalFirstPreviewUrl,
+  TIER1_CDN_ICON_KEYS,
+  TIER2_ICON_BASE_URL,
+  tier1CdnIconUrl,
 } from "./appArtwork";
+import { DEFAULT_DISCORD_APPLICATION_ID } from "./types";
 import { commands } from "./bridge";
 
 const UNKNOWN_KEYS = ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"];
@@ -171,6 +181,58 @@ describe("built-in artwork defaults and previews", () => {
   });
 });
 
+describe("Tier-1 CDN fallback for custom Discord Application IDs", () => {
+  it("mirrors the Rust Tier-1 key list and maps every key to jsDelivr", () => {
+    expect([...TIER1_CDN_ICON_KEYS]).toHaveLength(14);
+    for (const key of TIER1_CDN_ICON_KEYS) {
+      expect(tier1CdnIconUrl(key), key).toBe(`${TIER2_ICON_BASE_URL}/${key}.png`);
+    }
+    expect(tier1CdnIconUrl("owner_custom_key")).toBeNull();
+    expect(tier1CdnIconUrl("../evil")).toBeNull();
+  });
+
+  it("keeps Portal keys for the built-in app ID and maps them for a custom ID", () => {
+    expect(resolveAssetForAppId("app_opencode", DEFAULT_DISCORD_APPLICATION_ID)).toBe(
+      "app_opencode",
+    );
+    expect(resolveAssetForAppId("signal_neutral", null)).toBe("signal_neutral");
+    expect(resolveAssetForAppId("app_opencode", "123456789012345678")).toBe(
+      `${TIER2_ICON_BASE_URL}/app_opencode.png`,
+    );
+    expect(resolveAssetForAppId("signal_neutral", "123456789012345678")).toBe(
+      `${TIER2_ICON_BASE_URL}/signal_neutral.png`,
+    );
+    expect(resolveAssetForAppId("owner_custom_key", "123456789012345678")).toBe(
+      "owner_custom_key",
+    );
+  });
+
+  it("mock effective artwork resolves CDN URLs under a custom app ID", () => {
+    const state = getMockState();
+    const config = structuredClone(state.config);
+    config.discord.appId = "123456789012345678";
+    expect(resolveEffectiveArtwork(config, "opencode", "OpenCode").largeImage).toBe(
+      `${TIER2_ICON_BASE_URL}/app_opencode.png`,
+    );
+
+    config.profileOverrides.opencode = {
+      enabled: null,
+      priority: null,
+      discordAppId: null,
+      details: null,
+      state: null,
+      showSessionTimer: null,
+      bridgeEnabled: false,
+      artwork: { largeImage: null, largeText: null, smallImage: null, smallText: null },
+      artworkConfigured: true,
+    };
+    expect(resolveEffectiveArtwork(config, "opencode", "OpenCode").largeImage).toBeNull();
+    expect(resolveEffectiveArtwork(config, "vscode", "Visual Studio Code").largeImage).toBe(
+      `${TIER2_ICON_BASE_URL}/app_vscode.png`,
+    );
+  });
+});
+
 describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
   it("accepts 256-char HTTPS URLs and rejects 257-char or non-HTTPS URLs", () => {
     const prefix = "https://example.com/";
@@ -219,6 +281,123 @@ describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
     expect(resolveAutoIconUrl("Unknown Custom Tool", "unknown.exe")).toBeNull();
   });
 
+  it("auto-resolves T3 Code (Beta) to the repo Tier-2 icon, not homarr", () => {
+    const expected = `${TIER2_ICON_BASE_URL}/t3-code.png`;
+    expect(resolveAutoIconUrl("T3 Code", "T3 Code.exe")).toBe(expected);
+    expect(resolveAutoIconUrl("T3 Code (Beta)", "T3 Code (Beta).exe")).toBe(expected);
+    expect(resolveAutoIconUrl("T3 Code", "T3 Code (Beta).exe")).toBe(expected);
+    expect(expected).not.toContain("homarr-labs");
+  });
+
+  it("resolves bundled list icons by exe name when no profile id is attached", () => {
+    expect(getBundledProfileIconForExe("firefox.exe")).toBe("/assets/icons/firefox.png");
+    expect(getBundledProfileIconForExe("WINWORD.EXE")).toBe("/assets/icons/microsoft-word.png");
+    expect(getBundledProfileIconForExe("T3 Code (Beta).exe")).toBe("/assets/icons/t3-code.png");
+    expect(getBundledProfileIconForExe("claude.exe", "Claude Desktop")).toBe(
+      "/assets/icons/claude-desktop.png",
+    );
+    expect(getBundledProfileIconForExe("claude.exe", "Claude Code")).toBe(
+      "/assets/agents/claude-code.png",
+    );
+    expect(getBundledProfileIconForExe("rustrover64.exe")).toBeNull();
+    expect(getBundledProfileIconForExe("unknown-tool.exe")).toBeNull();
+    // An explicit profile id always wins over the exe-derived guess.
+    expect(resolveBundledProfileIcon("zed", "chrome.exe", "Zed")).toBe("/assets/icons/zed.png");
+    expect(resolveBundledProfileIcon(null, "firefox.exe", "Firefox")).toBe(
+      "/assets/icons/firefox.png",
+    );
+  });
+
+  it("resolves every manifest built-in to a non-neutral auto icon (64/64)", () => {
+    // (displayName, primaryExe) for every built-in with a manifest icon;
+    // rustrover is the sole neutral fallback and is excluded by design.
+    const pairs: ReadonlyArray<readonly [string, string]> = [
+      ["OpenCode", "opencode.exe"],
+      ["Codex", "ChatGPT.exe"],
+      ["Codex CLI", "codex.exe"],
+      ["Antigravity", "Antigravity.exe"],
+      ["Command Code", "Command Code.exe"],
+      ["Hermes Agent", "Hermes Agent.exe"],
+      ["DeepSeek Harness", "DeepSeek Harness.exe"],
+      ["Claude Code", "claude.exe"],
+      ["Orca", "Orca.exe"],
+      ["Visual Studio Code", "Code.exe"],
+      ["Blender", "blender.exe"],
+      ["Figma", "Figma.exe"],
+      ["GitHub Desktop", "GitHubDesktop.exe"],
+      ["Comet", "comet.exe"],
+      ["T3 Code", "T3 Code.exe"],
+      ["Claude Desktop", "claude.exe"],
+      ["Cursor", "Cursor.exe"],
+      ["Windsurf", "Windsurf.exe"],
+      ["Visual Studio Code Insiders", "Code - Insiders.exe"],
+      ["Zed", "zed.exe"],
+      ["IntelliJ IDEA", "idea64.exe"],
+      ["WebStorm", "webstorm64.exe"],
+      ["PyCharm", "pycharm64.exe"],
+      ["Android Studio", "studio64.exe"],
+      ["Visual Studio", "devenv.exe"],
+      ["Windows Terminal", "WindowsTerminal.exe"],
+      ["Warp", "warp.exe"],
+      ["Postman", "Postman.exe"],
+      ["Docker Desktop", "Docker Desktop.exe"],
+      ["DBeaver", "dbeaver.exe"],
+      ["Bruno", "Bruno.exe"],
+      ["Sublime Text", "sublime_text.exe"],
+      ["Neovim", "nvim.exe"],
+      ["Adobe Photoshop", "Photoshop.exe"],
+      ["Adobe Illustrator", "Illustrator.exe"],
+      ["Adobe Premiere Pro", "Adobe Premiere Pro.exe"],
+      ["Adobe After Effects", "AfterFX.exe"],
+      ["DaVinci Resolve", "Resolve.exe"],
+      ["AutoCAD", "acad.exe"],
+      ["SketchUp", "SketchUp.exe"],
+      ["Revit", "Revit.exe"],
+      ["Unreal Engine", "UnrealEditor.exe"],
+      ["Unity", "Unity.exe"],
+      ["Aseprite", "Aseprite.exe"],
+      ["Krita", "krita.exe"],
+      ["GIMP", "gimp.exe"],
+      ["OBS Studio", "obs64.exe"],
+      ["FL Studio", "FL64.exe"],
+      ["Ableton Live", "Ableton Live 12 Suite.exe"],
+      ["Audacity", "audacity.exe"],
+      ["Obsidian", "Obsidian.exe"],
+      ["Notion", "Notion.exe"],
+      ["Microsoft Word", "WINWORD.EXE"],
+      ["Microsoft Excel", "EXCEL.EXE"],
+      ["Microsoft PowerPoint", "POWERPNT.EXE"],
+      ["LibreOffice", "soffice.exe"],
+      ["Zen Browser", "zen.exe"],
+      ["Arc", "arc.exe"],
+      ["Google Chrome", "chrome.exe"],
+      ["Brave", "brave.exe"],
+      ["Firefox", "firefox.exe"],
+      ["Microsoft Edge", "msedge.exe"],
+      ["Vivaldi", "vivaldi.exe"],
+      ["Opera", "opera.exe"],
+    ];
+    expect(pairs).toHaveLength(64);
+    for (const [display, exe] of pairs) {
+      const url = resolveAutoIconUrl(display, exe);
+      expect(url, `${display} (${exe})`).not.toBeNull();
+      expect(url, `${display} (${exe})`).toMatch(/^https:\/\//);
+    }
+  });
+
+  it("bundles Tier-2 list icons so built-ins never need text monograms", () => {
+    expect(getProfileIcon("zed")).toBe("/assets/icons/zed.png");
+    expect(getProfileIcon("webstorm")).toBe("/assets/icons/webstorm.png");
+    expect(getProfileIcon("t3-code")).toBe("/assets/icons/t3-code.png");
+    expect(getProfileIcon("visual-studio")).toBe("/assets/icons/visual-studio.png");
+    expect(getProfileIcon("vivaldi")).toBe("/assets/icons/vivaldi.png");
+    // Tier-1 bundled icons are unchanged.
+    expect(getProfileIcon("opencode")).toBe("/assets/agents/opencode.png");
+    expect(getProfileIcon("orca")).toBe("/assets/agents/orca.png");
+    // rustrover has no verified icon anywhere: documented monogram fallback.
+    expect(getProfileIcon("rustrover")).toBeNull();
+  });
+
   it("validates presence button labels (1-32 chars) and HTTPS URLs (max 512 chars)", () => {
     expect(isValidButtonLabel("GitHub")).toBe(true);
     expect(isValidButtonLabel("a".repeat(32))).toBe(true);
@@ -234,5 +413,80 @@ describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
     expect(isValidHttpsButtonUrl(over513)).toBe(false);
     expect(isValidHttpsButtonUrl("http://example.com")).toBe(false);
     expect(isValidHttpsButtonUrl("javascript:alert(1)")).toBe(false);
+  });
+});
+
+describe("resolveLocalFirstPreviewUrl (local-first preview artwork)", () => {
+  it("maps Tier-2 app_* CDN URLs to bundled agent art", () => {
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/app_opencode.png`)).toBe(
+      "/assets/agents/opencode.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/app_codex.png`)).toBe(
+      "/assets/agents/codex-desktop.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/app_vscode.png`)).toBe(
+      "/assets/agents/vscode.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/signal_neutral.png`)).toBe(
+      "/assets/artwork/signal_neutral.png",
+    );
+  });
+
+  it("maps Tier-2 slug CDN URLs to bundled icon art", () => {
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/zen-browser.png`)).toBe(
+      "/assets/icons/zen-browser.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/t3-code.png`)).toBe(
+      "/assets/icons/t3-code.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/chrome.png`)).toBe(
+      "/assets/icons/chrome.png",
+    );
+  });
+
+  it("maps dashboard-icons CDN slugs to bundled local art (incl. renamed slugs)", () => {
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/blender.png`)).toBe(
+      "/assets/agents/blender.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/vscode.png`)).toBe(
+      "/assets/agents/vscode.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/adobe-photoshop.png`)).toBe(
+      "/assets/icons/photoshop.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/google-chrome.png`)).toBe(
+      "/assets/icons/chrome.png",
+    );
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/obs-studio.png`)).toBe(
+      "/assets/icons/obs-studio.png",
+    );
+  });
+
+  it("maps authorized keys and passes through local paths and custom HTTPS URLs", () => {
+    expect(resolveLocalFirstPreviewUrl("app_opencode")).toBe("/assets/agents/opencode.png");
+    expect(resolveLocalFirstPreviewUrl("signal_neutral")).toBe("/assets/artwork/signal_neutral.png");
+    expect(resolveLocalFirstPreviewUrl("/assets/icons/zed.png")).toBe("/assets/icons/zed.png");
+    expect(resolveLocalFirstPreviewUrl("https://example.com/custom/icon.png")).toBe(
+      "https://example.com/custom/icon.png",
+    );
+  });
+
+  it("falls through to the original CDN URL when no local copy exists", () => {
+    const tier2 = `${TIER2_ICON_BASE_URL}/some-future-app.png`;
+    const dashboard = `${DASHBOARD_ICONS_BASE_URL}/slack.png`;
+    expect(resolveLocalFirstPreviewUrl(tier2)).toBe(tier2);
+    expect(resolveLocalFirstPreviewUrl(dashboard)).toBe(dashboard);
+  });
+
+  it("rejects traversal, nested CDN paths, and non-HTTPS values", () => {
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/../evil.png`)).toBeNull();
+    expect(resolveLocalFirstPreviewUrl(`${TIER2_ICON_BASE_URL}/nested/dir/app_opencode.png`)).toBeNull();
+    expect(resolveLocalFirstPreviewUrl(`${DASHBOARD_ICONS_BASE_URL}/../blender.png`)).toBeNull();
+    expect(resolveLocalFirstPreviewUrl("http://example.com/icon.png")).toBeNull();
+    expect(resolveLocalFirstPreviewUrl("javascript:alert(1)")).toBeNull();
+    expect(resolveLocalFirstPreviewUrl("owner_unknown_key")).toBeNull();
+    expect(resolveLocalFirstPreviewUrl("")).toBeNull();
+    expect(resolveLocalFirstPreviewUrl(null)).toBeNull();
+    expect(resolveLocalFirstPreviewUrl(42)).toBeNull();
   });
 });

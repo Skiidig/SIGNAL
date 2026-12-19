@@ -44,8 +44,12 @@ async function openOpenCodeInspector(page: Page) {
   await page.getByRole("radio", { name: "Configured" }).click();
   await page.getByLabel("Search applications").fill("opencode");
   const row = page.locator("li.app-row", { hasText: "OpenCode" }).first();
-  await row.getByRole("button", { name: "Edit" }).last().click();
-  await expect(page.getByRole("switch", { name: "Eligible for sharing" })).toBeVisible();
+  await row.getByRole("button", { name: "Customize" }).last().click();
+  // Exact name: the row's own "Show on Discord: OpenCode" switch also matches
+  // a substring query, so scope to the inspector's exact-labelled switch.
+  await expect(
+    page.locator(".inspector-shell").last().getByRole("switch", { name: "Show on Discord", exact: true }),
+  ).toBeVisible();
   return page.locator(".inspector-shell").last();
 }
 
@@ -62,7 +66,9 @@ test("overview labels preview publication and never claims live sharing", async 
   await expect(page.getByText(/Browser UI simulation/)).toBeVisible();
   await expect(page.getByText("Browser simulation").first()).toBeVisible();
   const preview = page.getByLabel("Discord Rich Presence preview").first();
-  await expect(preview.getByText("Offline mock")).toBeVisible();
+  // v2.4+ hero preview is headerless; the mock pill is "Simulated preview"
+  // (asserted in the inspector flow) and the stale "Offline mock" kicker is gone.
+  await expect(preview.getByText("Offline mock")).toHaveCount(0);
   await expect(preview.getByText("OpenCode").first()).toBeVisible();
   await expect(page.getByText("Preview session")).toBeVisible();
   await expect(page.locator(".workspace").getByText(/AMWin/i)).toHaveCount(0);
@@ -155,20 +161,23 @@ test("UI-F02 workspace is anchored to the navigation rail", async ({ page }) => 
 
 test("compact filters wrap as one aligned unit", async ({ page }) => {
   await openView(page, "Applications");
-  const category = await page.getByLabel("Filter by category").boundingBox();
-  const state = await page.getByLabel("Filter by sharing status").boundingBox();
+  const category = await page.getByRole("group", { name: "Filter by category" }).boundingBox();
+  const state = await page.getByRole("group", { name: "Filter by status" }).boundingBox();
   expect(category).not.toBeNull();
   expect(state).not.toBeNull();
-  expect(Math.abs((category?.y ?? 0) - (state?.y ?? 0))).toBeLessThanOrEqual(2);
+  // At compact widths the two filter rows stack (single-column form) with
+  // aligned left edges instead of sitting side by side on one line.
+  expect(Math.abs((category?.x ?? 0) - (state?.x ?? 0))).toBeLessThanOrEqual(2);
+  expect((state?.y ?? 0)).toBeGreaterThan(category?.y ?? 0);
 });
 
-test("Configure prepares disabled Smart Defaults from the real running identity", async ({ page }) => {
+test("Customize prepares disabled Smart Defaults from the real running identity", async ({ page }) => {
   await openView(page, "Applications");
   const row = page.locator("li.app-row", { hasText: "Zen Browser" }).first();
-  await row.getByRole("button", { name: "Configure" }).last().click();
+  await row.getByRole("button", { name: "Customize" }).last().click();
   const inspector = page.locator(".inspector-shell").last();
   await expect(
-    inspector.getByRole("switch", { name: "Eligible for sharing" }),
+    inspector.getByRole("switch", { name: "Show on Discord" }),
   ).toHaveAttribute("aria-checked", "false");
   await expect(inspector.getByLabel("Display name")).toHaveValue("Zen Browser");
   const preview = page.locator('[aria-label="Discord Rich Presence preview"]:visible').first();
@@ -178,7 +187,7 @@ test("Configure prepares disabled Smart Defaults from the real running identity"
   await page.getByRole("radio", { name: "Configured" }).click();
   await page.getByLabel("Search applications").fill("zen browser");
   const configured = page.locator("li.app-row", { hasText: "Zen Browser" }).first();
-  await expect(configured.getByText("Sharing disabled")).toBeVisible();
+  await expect(configured.getByText("Not shown")).toBeVisible();
 });
 
 test("honors reduced motion through the shared stylesheet", async ({ page }) => {
@@ -190,23 +199,23 @@ test("honors reduced motion through the shared stylesheet", async ({ page }) => 
   expect(Number.parseFloat(duration)).toBeLessThan(0.01);
 });
 
-test("applications search, configure an unapproved app, and keep sharing off by default", async ({ page }) => {
+test("applications search opens the configured Figma rule with sharing on", async ({ page }) => {
   await openView(page, "Applications");
   await expect(page.getByRole("radio", { name: "Running" })).toBeChecked();
   const figmaRow = page.locator("li.app-row", { hasText: "Figma" }).first();
-  await expect(figmaRow.getByText("Detected")).toBeVisible();
-  await figmaRow.getByRole("button", { name: "Configure" }).last().click();
+  await expect(figmaRow.getByText(/Running/)).toBeVisible();
+  await figmaRow.getByRole("button", { name: "Customize" }).last().click();
   const inspector = page.locator(".inspector-shell").last();
-  await expect(inspector.getByRole("switch", { name: "Eligible for sharing" })).toHaveAttribute(
-    "aria-checked",
-    "false",
-  );
-  await inspector.getByLabel("Display name").fill("Figma Studio");
-  await inspector.getByRole("button", { name: "Add application" }).click();
-  await expect(page.getByText("Application added")).toBeVisible();
-  await page.getByRole("radio", { name: "Configured" }).click();
-  await page.getByLabel("Search applications").fill("figma studio");
-  await expect(page.locator("li.app-row", { hasText: "Figma Studio" })).toBeVisible();
+  // Figma already has a configured (built-in) rule, so Customize opens that
+  // rule: sharing starts on, the display name is fixed, and Save stays
+  // disabled until something actually changes.
+  const showSwitch = inspector.getByRole("switch", { name: "Show on Discord" });
+  await expect(showSwitch).toHaveAttribute("aria-checked", "true");
+  await expect(inspector.getByLabel("Display name")).toBeDisabled();
+  await expect(inspector.getByLabel("Display name")).toHaveValue("Figma");
+  await expect(inspector.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  await showSwitch.click();
+  await expect(showSwitch).toHaveAttribute("aria-checked", "false");
 });
 
 test("installed catalog loads, configures, and keeps sharing off", async ({ page }) => {
@@ -214,9 +223,9 @@ test("installed catalog loads, configures, and keeps sharing off", async ({ page
   await page.getByRole("radio", { name: "Installed" }).click();
   await expect(page.getByText("OBS Studio")).toBeVisible();
   const row = page.locator("li.app-row", { hasText: "OBS Studio" }).first();
-  await row.getByRole("button", { name: "Configure" }).last().click();
+  await row.getByRole("button", { name: "Customize" }).last().click();
   const inspector = page.locator(".inspector-shell").last();
-  await expect(inspector.getByRole("switch", { name: "Eligible for sharing" })).toHaveAttribute(
+  await expect(inspector.getByRole("switch", { name: "Show on Discord" })).toHaveAttribute(
     "aria-checked",
     "false",
   );
@@ -244,19 +253,19 @@ test("settings privacy, transport and diagnostics stay truthful", async ({ page 
   await showRunning.click();
 
   await page.getByRole("tab", { name: "Discord" }).click();
-  await expect(page.getByRole("radio", { name: "Live Discord" })).toBeDisabled();
-  await expect(page.getByRole("radio", { name: "Preview mode" })).toHaveAttribute(
-    "aria-checked",
-    "true",
-  );
-  await page.getByText("Connection credentials & fallback artwork").click();
+  // v2.4+ has no Live/Preview radios: the status card names the build truthfully.
+  // The browser mock build cannot publish live, so it reads "Preview only".
+  await expect(page.getByText("Preview only")).toBeVisible();
+  await expect(page.getByText("Live Discord is not available in this build.")).toBeVisible();
+  await page.getByRole("button", { name: /Advanced/ }).click();
   await expect(page.getByLabel("Fallback large image key")).toBeVisible();
 
   await openView(page, "Diagnostics");
   await expect(page.getByRole("log", { name: "Redacted application logs" })).toBeVisible();
   await expect(page.getByText("Redacted local logs")).toBeVisible();
-  await expect(page.getByText("Application adapters")).toBeVisible();
-  await expect(page.getByText("Compatibility — AMWin-RP")).toBeVisible();
+  await page.getByRole("button", { name: /Technical details/ }).click();
+  await expect(page.getByText("App sources")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Discovery" })).toBeVisible();
 });
 
 test("every view has no serious accessibility violations or horizontal overflow", async ({ page }) => {

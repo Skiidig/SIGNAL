@@ -4,7 +4,7 @@ import { URL as NodeURL } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, TopbarStatusPill } from "./App";
 import { DiscordPreviewCard } from "./v2/DiscordPreviewCard";
 import type { DashboardState } from "./lib/types";
 import * as browserMock from "./dev/mock";
@@ -224,6 +224,112 @@ describe("SIGNAL production UI contract", () => {
     expect(screen.getByText(/Attempt 2/)).toBeInTheDocument();
   });
 
+  it("opens Applications on Running with the clicked app selected from Overview", async () => {
+    const user = await renderApp();
+
+    // Configured running app: row click goes to Running with it selected.
+    const openApps = screen.getByRole("list", { name: "Open apps" });
+    const codeRow = within(openApps).getByText("OpenCode").closest("li") as HTMLElement;
+    await user.click(codeRow.querySelector(".app-row-trigger") as HTMLElement);
+    await screen.findByRole("heading", { level: 1, name: "Applications" });
+    expect(screen.getByRole("radio", { name: "Running" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.queryByText("Select an app")).not.toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Show on Discord" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Display name")).toHaveValue("OpenCode"));
+
+    // Unconfigured running app: Customize goes to Running with a draft
+    // inspector open directly (never the empty "Select an app" state).
+    await openView(user, "Overview");
+    const openAppsAgain = screen.getByRole("list", { name: "Open apps" });
+    const appleRow = within(openAppsAgain).getByText("Apple Music").closest("li") as HTMLElement;
+    await user.click(within(appleRow).getByRole("button", { name: "Customize" }));
+    await screen.findByRole("heading", { level: 1, name: "Applications" });
+    expect(screen.getByRole("radio", { name: "Running" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.queryByText("Select an app")).not.toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Show on Discord" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Display name")).toHaveValue("Apple Music"),
+    );
+    expect(getMockState().config.universalApps).toHaveLength(0);
+  });
+
+  it("shows Go live in the topbar and preview banner when live is off and hides it once live", async () => {
+    setMockSnapshot(
+      buildFxSnapshot((draft) => {
+        draft.config.experience.onboardingCompleted = true;
+        draft.environment.livePublicationAvailable = true;
+        draft.config.discord.mode = "mock";
+        draft.connection.mode = "mock";
+        draft.connection.state = "mockReady";
+        draft.configIssues = [
+          {
+            field: "discord.mode",
+            message:
+              "Startup always uses simulated transport. Live publication requires a separately authorized build and fresh session activation.",
+            severity: "warning",
+          },
+        ];
+      }),
+    );
+    const user = await renderApp();
+
+    expect(
+      screen.getByText("Preview mode — your Discord status isn't live yet."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Startup always uses simulated transport/)).not.toBeInTheDocument();
+    // Topbar CTA + inline banner CTA, both wired to activateLivePublication.
+    expect(screen.getAllByRole("button", { name: "Go live" })).toHaveLength(2);
+    expect(screen.getByText("Browser simulation")).toBeInTheDocument();
+
+    // The banner's subtle link still lands on the full Discord settings home.
+    await user.click(screen.getByRole("button", { name: "Open Settings → Discord" }));
+    await screen.findByRole("heading", { level: 1, name: "Settings" });
+    expect(screen.getByRole("tab", { name: "Discord" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Go live for this session" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Auto-connect on launch" })).toBeInTheDocument();
+
+    await openView(user, "Overview");
+    await user.click(screen.getAllByRole("button", { name: "Go live" })[0]);
+    await waitFor(() => expect(getMockState().config.discord.mode).toBe("live"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Go live" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/your Discord status isn't live yet/)).not.toBeInTheDocument();
+  });
+
+  it("keeps honest preview messaging without a Go live action when live is unavailable in this build", async () => {
+    setMockSnapshot(
+      buildFxSnapshot((draft) => {
+        draft.config.experience.onboardingCompleted = true;
+        draft.environment.livePublicationAvailable = false;
+        draft.configIssues = [
+          {
+            field: "discord.mode",
+            message:
+              "Startup always uses simulated transport. Live publication requires a separately authorized build and fresh session activation.",
+            severity: "warning",
+          },
+        ];
+      }),
+    );
+    await renderApp();
+
+    expect(
+      screen.getByText("Preview mode — live Discord isn't available in this build."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Go live" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Startup always uses simulated transport/)).not.toBeInTheDocument();
+  });
+
   it("requires real ready state for Connected and unpaused matching evidence for Delivered", async () => {
     await renderApp();
 
@@ -274,6 +380,30 @@ describe("SIGNAL production UI contract", () => {
     });
     expect(screen.queryByText("Live · Delivered")).not.toBeInTheDocument();
     expect(screen.getByText("Broadcasting paused")).toBeInTheDocument();
+  });
+
+  it("topbar pill shows Live · Syncing while a live update is pending and Live · Connected when delivered", () => {
+    const pending = liveReadyFixture({ delivered: true });
+    pending.connection.queued = true;
+    pending.connection.rateLimited = true;
+    pending.connection.publicationPending = true;
+    pending.connection.lastAckedName = "Claude Desktop";
+    const { rerender } = render(<TopbarStatusPill state={pending} devPreview={false} />);
+    expect(screen.getByText("Live · Syncing")).toBeInTheDocument();
+    expect(screen.queryByText("Live · Connected")).not.toBeInTheDocument();
+
+    // Rate-limited alone (no queued/publicationPending flags) is still syncing.
+    const rateLimitedOnly = liveReadyFixture({ delivered: true });
+    rateLimitedOnly.connection.rateLimited = true;
+    rerender(<TopbarStatusPill state={rateLimitedOnly} devPreview={false} />);
+    expect(screen.getByText("Live · Syncing")).toBeInTheDocument();
+    expect(screen.queryByText("Live · Connected")).not.toBeInTheDocument();
+
+    rerender(
+      <TopbarStatusPill state={liveReadyFixture({ delivered: true })} devPreview={false} />,
+    );
+    expect(screen.getByText("Live · Connected")).toBeInTheDocument();
+    expect(screen.queryByText("Live · Syncing")).not.toBeInTheDocument();
   });
 
   it("pauses and resumes broadcasting with native null selection/presence and preserved anchors", async () => {
@@ -395,7 +525,7 @@ describe("SIGNAL production UI contract", () => {
     expect(saved.displayName).toBe("Zen Browser");
     expect(saved.category).toBe("browser");
     expect(saved.activityLabel).toBe("Browsing the web");
-    expect(saved.artwork.largeImage).toBe("signal_neutral");
+    expect(saved.artwork.largeImage).toBeNull();
     expect(saved.enabled).toBe(false);
   });
 
@@ -453,7 +583,12 @@ describe("SIGNAL production UI contract", () => {
 
   it("redacts display name and artwork tooltip text in the draft preview", async () => {
     const user = await renderApp();
-    await openConfiguredOpenCode(user);
+    // Built-in display names are not editable; use an editable universal
+    // draft (Zen Browser from Running) to exercise name redaction.
+    await openView(user, "Applications");
+    const row = screen.getByText("Zen Browser").closest("li") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Customize" }));
+    await screen.findByRole("switch", { name: "Show on Discord" });
     const name = screen.getByLabelText("Display name");
     await user.clear(name);
     await user.type(name, 'C:\\Fixture Root\\SyntheticProject\\display.txt');
@@ -1314,5 +1449,119 @@ describe("SIGNAL production UI contract", () => {
     const after = readClock();
     expect(after).not.toBe(before);
     expect(toSeconds(after) - toSeconds(before)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps a URL-backed Tier-2 built-in automatic on save and shows its executables (P0 #2/#3)", async () => {
+    setMockSnapshot(
+      buildFxSnapshot((draft) => {
+        const opencode = draft.detected.find((item) => item.profileId === "opencode")!;
+        draft.detected.push({
+          ...opencode,
+          profileId: "firefox",
+          displayName: "Firefox",
+          category: "browser",
+          recommendedArtworkKey:
+            "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons/firefox.png",
+          appKey: null,
+          source: "builtin",
+          running: false,
+          processCount: 0,
+          sessionStartMs: null,
+          foreground: false,
+          bridgeSupported: false,
+          bridgeEnabled: false,
+          bridgeStatus: "disabled",
+          priority: 10,
+        });
+      }),
+    );
+    const user = await renderApp();
+    await openView(user, "Applications");
+    await user.click(screen.getByRole("radio", { name: "Configured" }));
+    await user.type(screen.getByLabelText("Search applications"), "firefox");
+    const row = screen
+      .getAllByText("Firefox")
+      .map((node) => node.closest("li"))
+      .find(Boolean) as HTMLElement;
+    await user.click(row.querySelector(".app-row-trigger") as HTMLElement);
+    await screen.findByRole("switch", { name: "Show on Discord" });
+
+    expect(screen.getByLabelText("Display name")).toHaveValue("Firefox");
+    expect(screen.getByLabelText("Display name")).toBeDisabled();
+    expect(screen.getByLabelText("Artwork source")).toHaveValue("automatic");
+    await user.click(screen.getByText("Advanced & technical details"));
+    expect(screen.getByText("firefox.exe")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Activity details"), { target: { value: "Browsing" } });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(getMockState().config.profileOverrides["firefox"]?.details).toBe("Browsing"),
+    );
+    const override = getMockState().config.profileOverrides["firefox"];
+    expect(override?.artwork.largeImage).toBeNull();
+    expect(override?.iconUrl ?? null).toBeNull();
+    expect(override?.artworkConfigured).toBe(false);
+  });
+
+  it("guards sidebar and Alt+ navigation while Applications edits are unsaved (P1 #16)", async () => {
+    const user = await renderApp();
+    await openConfiguredOpenCode(user);
+    const details = screen.getByLabelText("Activity details");
+    fireEvent.change(details, { target: { value: "Unsaved sidebar edit" } });
+
+    fireEvent.keyDown(window, { key: "1", altKey: true });
+    expect(screen.getByRole("heading", { level: 1, name: "Applications" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Overview/ }));
+    expect(screen.getByRole("heading", { level: 1, name: "Applications" })).toBeInTheDocument();
+    expect(details).toHaveValue("Unsaved sidebar edit");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled(),
+    );
+    await user.click(screen.getByRole("button", { name: /^Overview/ }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+  });
+
+  it("ignores Alt+ view switching while a modal dialog is open (P1 #16)", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const intro = await screen.findByRole("dialog", { name: /Your activity. Your presence./ });
+    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "2", altKey: true });
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Applications" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(intro).getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(intro).not.toBeInTheDocument());
+    fireEvent.keyDown(window, { key: "2", altKey: true });
+    await screen.findByRole("heading", { level: 1, name: "Applications" });
+  });
+
+  it("resyncs inspector priority after Configured move buttons (P1 #16)", async () => {
+    await mockInvoke("set_selection_mode", { mode: "priority" });
+    const user = await renderApp();
+    await openView(user, "Applications");
+    await user.click(screen.getByRole("radio", { name: "Configured" }));
+    const row = screen
+      .getAllByText("OpenCode")
+      .map((node) => node.closest("li"))
+      .find(Boolean) as HTMLElement;
+    await user.click(row.querySelector(".app-row-trigger") as HTMLElement);
+    await screen.findByRole("switch", { name: "Show on Discord" });
+    await user.click(screen.getByText("Advanced & technical details"));
+    const priority = screen.getByLabelText("Selection priority");
+    expect(priority).toHaveValue(100);
+
+    await user.click(screen.getByRole("button", { name: "Move OpenCode down" }));
+    await waitFor(() => {
+      const expected = getMockState().detected.find((item) => item.profileId === "opencode")!.priority;
+      expect(expected).not.toBe(100);
+      expect(priority).toHaveValue(expected);
+    });
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
 });

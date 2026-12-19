@@ -19,7 +19,7 @@ describe("Smart Presence Defaults", () => {
     expect(result.activityLabel).toBe("Browsing the web");
     expect(result.details).toBe("");
     expect(result.priority).toBe(10);
-    expect(result.artwork.largeImage).toBe("signal_neutral");
+    expect(result.artwork.largeImage).toBeNull();
   });
 
   it("maps editors, creative tools and packaged messaging apps", () => {
@@ -74,7 +74,7 @@ describe("Smart Presence Defaults", () => {
     expect(result.category).toBe("other");
     expect(result.activityLabel).toBe("Using application");
     expect(result.artwork).toEqual({
-      largeImage: "signal_neutral",
+      largeImage: null,
       largeText: null,
       smallImage: null,
       smallText: null,
@@ -119,7 +119,7 @@ describe("Smart Presence Defaults", () => {
     expect(draft.category).toBe("browser");
     expect(draft.activityLabel).toBe("Browsing the web");
     expect(draft.details).toBe("");
-    expect(draft.artwork.largeImage).toBe("signal_neutral");
+    expect(draft.artwork.largeImage).toBeNull();
     expect(getMockState().config.universalApps).toHaveLength(0);
     for (const spy of Object.values(callbacks)) {
       expect(spy).not.toHaveBeenCalled();

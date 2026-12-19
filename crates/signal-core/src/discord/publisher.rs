@@ -164,6 +164,10 @@ pub struct PublisherStatus {
     pub publication_pending: bool,
     /// Last transport acknowledgement, for diagnostics only.
     pub last_ack_at: Option<i64>,
+    /// Display identity of the last acknowledged activity (its dynamic name,
+    /// falling back to details), while Discord may still hold it. `None`
+    /// before the first acknowledgement and once a clear is acknowledged.
+    pub last_acked_name: Option<String>,
     /// The cause of the outstanding clear, when one exists.
     pub clear_cause: Option<ClearCause>,
     /// Whether the undocumented dynamic title has been acknowledged or was
@@ -318,16 +322,29 @@ impl<T: DiscordTransport> Publisher<T> {
                 return;
             }
         }
-        if self.state == PublisherState::Error {
-            self.state = PublisherState::Idle;
-            self.last_error = None;
-        }
-
         let next = DesiredActivity {
             app_id: app_id.to_string(),
             activity,
             serial: self.next_serial(),
         };
+        // A fatal Error is terminal for this intent: repeated identical
+        // submissions (the engine resubmits on every discovery tick) must
+        // not clear it and drive a fresh connection attempt each time, or
+        // the retries burn Discord's connection budget. Only a changed
+        // intent — or an explicit force_reconnect / invalidate, both of
+        // which drop the retained desired intent — leaves Error.
+        if self.state == PublisherState::Error
+            && self
+                .desired
+                .as_ref()
+                .is_some_and(|desired| desired.same_intent(&next))
+        {
+            return;
+        }
+        if self.state == PublisherState::Error {
+            self.state = PublisherState::Idle;
+            self.last_error = None;
+        }
         if let Some(desired) = &self.desired {
             if desired.same_intent(&next)
                 && self.last_ack_epoch == self.session_epoch
@@ -639,6 +656,14 @@ impl<T: DiscordTransport> Publisher<T> {
         let orphaned_remote =
             self.remote_may_hold && self.desired.is_none() && self.clear_request.is_none();
         let disconnected_intent = self.desired.is_some() && self.connected_app.is_none();
+        let last_acked_name = if self.remote_may_hold {
+            self.last_acked
+                .as_ref()
+                .and_then(|acked| acked.activity.as_ref())
+                .and_then(|activity| activity.name.clone().or_else(|| activity.details.clone()))
+        } else {
+            None
+        };
         PublisherStatus {
             state: self.state,
             desired_app_id: self.desired.as_ref().map(|desired| desired.app_id.clone()),
@@ -659,6 +684,7 @@ impl<T: DiscordTransport> Publisher<T> {
             clear_noop_at: self.clear_noop_at,
             publication_pending: queued || clear_pending || orphaned_remote || disconnected_intent,
             last_ack_at: self.last_ack_at,
+            last_acked_name,
             clear_cause: self.clear_request.as_ref().map(|request| request.cause),
             dynamic_name: self.dynamic_name,
         }
@@ -733,7 +759,14 @@ impl<T: DiscordTransport> Publisher<T> {
                     let Some(_permit) = self.publication.begin(revision) else {
                         return;
                     };
-                    let _ = self.transport.send_activity(self.pid, None, now_ms);
+                    // Only an acknowledged clear releases the old identity's
+                    // remote truth. A failed clear keeps `remote_may_hold`
+                    // (and the acknowledged name) so the dashboard never
+                    // claims the old presence is gone when it may remain.
+                    if self.transport.send_activity(self.pid, None, now_ms).is_ok() {
+                        self.remote_may_hold = false;
+                        self.remote_app = None;
+                    }
                 }
                 self.drop_connection(now_ms);
             }
@@ -1097,6 +1130,102 @@ mod tests {
             Some("cc")
         );
         assert!(!publisher.status().publication_pending);
+    }
+
+    #[test]
+    fn last_acked_name_tracks_acknowledged_identity_through_rate_limit_and_clear() {
+        let mut publisher = publisher(0);
+        publisher.set_activity(APP_A, Some(named_activity("Claude Desktop", "AI chat")), 0);
+        assert_eq!(
+            publisher.status().last_acked_name.as_deref(),
+            Some("Claude Desktop")
+        );
+
+        // The OpenCode update is coalesced behind the four-second gap.
+        publisher.set_activity(
+            APP_A,
+            Some(named_activity("OpenCode", "AI coding agent")),
+            1_000,
+        );
+        let pending = publisher.status();
+        assert!(pending.rate_limited, "update is waiting out the rate gap");
+        assert!(pending.queued);
+        assert!(pending.publication_pending);
+        assert_eq!(
+            pending.last_acked_name.as_deref(),
+            Some("Claude Desktop"),
+            "Discord still shows the last acknowledged identity while pending"
+        );
+
+        publisher.tick(4_000);
+        let sent = publisher.status();
+        assert_eq!(sent.last_acked_name.as_deref(), Some("OpenCode"));
+        assert!(!sent.rate_limited);
+        assert!(!sent.queued);
+
+        publisher.clear(ClearCause::User, 8_000);
+        let cleared = publisher.status();
+        assert!(!cleared.clear_pending);
+        assert_eq!(
+            cleared.last_acked_name, None,
+            "an acknowledged clear releases the acknowledged identity"
+        );
+    }
+
+    #[test]
+    fn client_id_switch_releases_acknowledged_name_only_when_old_clear_succeeds() {
+        // Successful clear on the old identity: the acknowledged name is
+        // released immediately, even though the replacement is rate-limited.
+        let mut succeeding = publisher(0);
+        succeeding.set_activity(APP_A, Some(named_activity("Claude Desktop", "AI chat")), 0);
+        succeeding.set_activity(
+            APP_B,
+            Some(named_activity("OpenCode", "AI coding agent")),
+            1_000,
+        );
+        let pending = succeeding.status();
+        assert_eq!(pending.connected_app_id.as_deref(), Some(APP_B));
+        assert!(pending.rate_limited);
+        assert_eq!(pending.last_acked_name, None);
+        assert!(succeeding
+            .transport_mut()
+            .sends
+            .iter()
+            .any(|(_, activity)| activity.is_none()));
+        succeeding.tick(4_000);
+        assert_eq!(
+            succeeding.status().last_acked_name.as_deref(),
+            Some("OpenCode")
+        );
+
+        // Failed clear on the old identity: the acknowledged name is kept
+        // until a replacement activity is actually acknowledged.
+        let mut failing = publisher(0);
+        failing.set_activity(APP_A, Some(named_activity("Claude Desktop", "AI chat")), 0);
+        failing.transport_mut().send_failures_remaining = 1;
+        failing.set_activity(
+            APP_B,
+            Some(named_activity("OpenCode", "AI coding agent")),
+            1_000,
+        );
+        let pending = failing.status();
+        assert_eq!(pending.connected_app_id.as_deref(), Some(APP_B));
+        assert!(pending.rate_limited);
+        assert_eq!(
+            pending.last_acked_name.as_deref(),
+            Some("Claude Desktop"),
+            "a failed clear must not pretend the old identity is gone"
+        );
+        assert!(!failing
+            .transport_mut()
+            .sends
+            .iter()
+            .any(|(_, activity)| activity.is_none()));
+        failing.tick(4_000);
+        assert_eq!(
+            failing.status().last_acked_name.as_deref(),
+            Some("OpenCode")
+        );
     }
 
     #[test]
@@ -1555,6 +1684,83 @@ mod tests {
         publisher.tick(120_000);
         assert!(publisher.transport_mut().connects.is_empty());
         assert_eq!(publisher.status().state, PublisherState::Error);
+    }
+
+    #[test]
+    fn fatal_error_is_not_cleared_by_repeated_identical_intent() {
+        let mut publisher = publisher(0);
+        publisher.transport_mut().fatal_connect = true;
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        assert_eq!(publisher.status().state, PublisherState::Error);
+        let attempts_after_fatal = publisher
+            .connection_budget
+            .attempts
+            .get(APP_A)
+            .map(|queue| queue.len());
+        assert_eq!(attempts_after_fatal, Some(1));
+
+        // The engine resubmits the same intent on every discovery tick
+        // (~2 s). Each repeat must stay in Error without a new connect
+        // attempt, so the connection budget is never burned.
+        for now_ms in [2_000, 4_000, 6_000, 60_000] {
+            publisher.set_activity(APP_A, Some(activity("aa")), now_ms);
+            assert_eq!(
+                publisher.status().state,
+                PublisherState::Error,
+                "identical intent at {now_ms} ms must not clear a fatal Error"
+            );
+            assert!(publisher.transport_mut().connects.is_empty());
+            assert!(publisher.transport_mut().sends.is_empty());
+        }
+        assert_eq!(
+            publisher
+                .connection_budget
+                .attempts
+                .get(APP_A)
+                .map(|queue| queue.len()),
+            attempts_after_fatal,
+            "repeated identical intents must not record connection attempts"
+        );
+
+        // A changed intent leaves Error and retries.
+        publisher.transport_mut().fatal_connect = false;
+        publisher.set_activity(APP_A, Some(activity("bb")), 62_000);
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        assert_eq!(publisher.transport_mut().connects, vec![APP_A.to_string()]);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+    }
+
+    #[test]
+    fn fatal_error_recovers_on_force_reconnect_with_the_same_intent() {
+        let mut publisher = publisher(0);
+        publisher.transport_mut().fatal_connect = true;
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        publisher.set_activity(APP_A, Some(activity("aa")), 2_000);
+        assert_eq!(publisher.status().state, PublisherState::Error);
+
+        publisher.transport_mut().fatal_connect = false;
+        publisher.force_reconnect(10_000);
+        assert_eq!(publisher.status().state, PublisherState::Idle);
+        publisher.set_activity(APP_A, Some(activity("aa")), 10_000);
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
+    }
+
+    #[test]
+    fn fatal_error_recovers_after_invalidate_with_the_same_intent() {
+        let mut publisher = publisher(0);
+        publisher.transport_mut().fatal_connect = true;
+        publisher.set_activity(APP_A, Some(activity("aa")), 0);
+        assert_eq!(publisher.status().state, PublisherState::Error);
+
+        // invalidate() retains the terminal Error state but drops the
+        // retained intent, so the next submission is a fresh attempt.
+        publisher.invalidate();
+        assert_eq!(publisher.status().state, PublisherState::Error);
+        publisher.transport_mut().fatal_connect = false;
+        publisher.set_activity(APP_A, Some(activity("aa")), 10_000);
+        assert_eq!(publisher.status().state, PublisherState::Ready);
+        assert_eq!(publisher.transport_mut().sends.len(), 1);
     }
 
     #[test]

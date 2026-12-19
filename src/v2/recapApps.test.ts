@@ -103,6 +103,40 @@ describe("resolveRecapIcon", () => {
     const resolved = resolveRecapIcon("removed-app", "Removed App", [], []);
     expect(resolved.profileId).toBe("removed-app");
     expect(resolved.appKey).toBeUndefined();
+    expect(resolved.exeName).toBeUndefined();
     expect(resolved.category).toBe("other");
+  });
+
+  it("resolves exeName from the matched rule for bundled-icon fallback", () => {
+    const zen = rule({
+      id: "u-zenfixture",
+      key: "exe:zen.exe#mozilla-corporation",
+      displayName: "Zen Browser",
+      exeNames: ["zen.exe"],
+      exeName: "zen.exe",
+      category: "browser",
+      source: "universal",
+    });
+    const resolved = resolveRecapIcon("u-zenfixture", "Zen Browser", [zen], []);
+    expect(resolved.appKey).toBe("exe:zen.exe#mozilla-corporation");
+    expect(resolved.exeName).toBe("zen.exe");
+  });
+
+  it("resolves exeName from a running app when no rule matches", () => {
+    const resolved = resolveRecapIcon(
+      "some-legacy-id",
+      "Firefox",
+      [],
+      [
+        running({
+          key: "exe:firefox.exe",
+          displayName: "Firefox",
+          exeName: "firefox.exe",
+          profileId: null,
+        }),
+      ],
+    );
+    expect(resolved.appKey).toBe("exe:firefox.exe");
+    expect(resolved.exeName).toBe("firefox.exe");
   });
 });

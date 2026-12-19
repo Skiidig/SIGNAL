@@ -173,6 +173,13 @@ impl PowerPhase {
     /// A resume delivered while recorded `Awake` (suspend broadcast missed
     /// or never delivered) still reconnects, because `force_reconnect`
     /// drops retained intent and can never replay stale activity.
+    ///
+    /// Wake broadcasts arrive as `ResumeAutomatic` first and
+    /// `ResumeSuspend` second. The automatic resume already reconnected and
+    /// returned the phase to `Awake`, so the trailing `ResumeSuspend` is a
+    /// duplicate follow-up: emitting a second reconnect would only burn
+    /// Discord's connection budget. A `ResumeSuspend` observed while
+    /// `Suspended` (automatic broadcast missed) still reconnects.
     pub(crate) fn transition(&mut self, event: PowerEvent) -> Option<PowerAction> {
         match (*self, event) {
             (PowerPhase::Ending, _) => None,
@@ -181,6 +188,7 @@ impl PowerPhase {
                 Some(PowerAction::NoteSuspend)
             }
             (PowerPhase::Suspended, PowerEvent::Suspend) => None,
+            (PowerPhase::Awake, PowerEvent::ResumeSuspend) => None,
             (_, PowerEvent::ResumeAutomatic | PowerEvent::ResumeSuspend) => {
                 *self = PowerPhase::Awake;
                 Some(PowerAction::ReconnectAfterResume)
@@ -598,24 +606,57 @@ mod tests {
             Some(PowerAction::ReconnectAfterResume)
         );
         assert_eq!(phase, PowerPhase::Awake);
+        // The trailing ResumeSuspend of the same wake cycle is a duplicate
+        // follow-up while already Awake: no second reconnect.
+        assert_eq!(phase.transition(PowerEvent::ResumeSuspend), None);
+        assert_eq!(phase, PowerPhase::Awake);
     }
 
     #[test]
-    fn power_resume_variants_reconnect_from_any_awake_phase() {
-        // Covers a missed suspend broadcast: resume still resets the
-        // connection (force_reconnect can never replay stale activity).
+    fn power_resume_automatic_then_resume_suspend_emits_only_one_reconnect() {
+        // Full Windows wake order from Suspended: Automatic (reconnect),
+        // then Suspend (duplicate, suppressed).
+        let mut phase = PowerPhase::Suspended;
+        assert_eq!(
+            phase.transition(PowerEvent::ResumeAutomatic),
+            Some(PowerAction::ReconnectAfterResume)
+        );
+        assert_eq!(phase.transition(PowerEvent::ResumeSuspend), None);
+        assert_eq!(phase, PowerPhase::Awake);
+
+        // Missed suspend broadcast: Automatic from Awake still reconnects
+        // exactly once, and the trailing Suspend follow-up is suppressed.
+        let mut phase = PowerPhase::Awake;
+        assert_eq!(
+            phase.transition(PowerEvent::ResumeAutomatic),
+            Some(PowerAction::ReconnectAfterResume)
+        );
+        assert_eq!(phase.transition(PowerEvent::ResumeSuspend), None);
+        assert_eq!(phase, PowerPhase::Awake);
+    }
+
+    #[test]
+    fn power_resume_variants_reconnect_from_suspended_and_automatic_from_awake() {
+        // Covers a missed suspend broadcast: the automatic resume still
+        // resets the connection (force_reconnect can never replay stale
+        // activity). From Suspended, either resume variant reconnects; from
+        // Awake only ResumeAutomatic does — ResumeSuspend while Awake is
+        // the duplicate trailing wake broadcast handled above.
         for resume in [PowerEvent::ResumeAutomatic, PowerEvent::ResumeSuspend] {
-            let mut phase = PowerPhase::Awake;
-            assert_eq!(
-                phase.transition(resume),
-                Some(PowerAction::ReconnectAfterResume)
-            );
             let mut phase = PowerPhase::Suspended;
             assert_eq!(
                 phase.transition(resume),
                 Some(PowerAction::ReconnectAfterResume)
             );
         }
+        let mut phase = PowerPhase::Awake;
+        assert_eq!(
+            phase.transition(PowerEvent::ResumeAutomatic),
+            Some(PowerAction::ReconnectAfterResume)
+        );
+        let mut phase = PowerPhase::Awake;
+        assert_eq!(phase.transition(PowerEvent::ResumeSuspend), None);
+        assert_eq!(phase, PowerPhase::Awake);
     }
 
     #[test]

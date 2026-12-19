@@ -115,6 +115,7 @@ pub const HELPER_PROCESS_NAMES: &[&str] = &[
     "gpu-process.exe",
     "utility.exe",
     "opencode-pty.exe",
+    "opencode-cli.exe",
 ];
 
 pub fn normalize_exe_name(name: &str) -> String {

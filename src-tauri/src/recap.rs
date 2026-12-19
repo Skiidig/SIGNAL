@@ -22,14 +22,23 @@ pub struct RecapStore {
     recap: ActivityRecap,
     dirty: bool,
     last_flush: Instant,
+    /// The file existed but could not be read at load (transient I/O
+    /// error, not corruption and not absence). Its contents are unknown,
+    /// so saving is refused rather than overwriting a file that was
+    /// never backed up; the in-memory store keeps working.
+    preserve_unread_file: bool,
 }
 
 impl RecapStore {
     /// Loads the store without creating anything. A missing file starts
     /// empty; a corrupt/oversized/unsupported file is preserved beside
     /// the original (returned for logging) and the store starts empty.
+    /// A transient open/read I/O error is different: nothing was read,
+    /// so nothing is backed up and the store refuses to overwrite the
+    /// unread file on flush (see `preserve_unread_file`).
     pub fn load(path: &Path) -> (Self, Option<PathBuf>) {
         let mut recovered_from = None;
+        let mut preserve_unread_file = false;
         let recap = match std::fs::File::open(path).and_then(|file| {
             let mut bytes = Vec::new();
             file.take(MAX_RECAP_BYTES + 1).read_to_end(&mut bytes)?;
@@ -51,7 +60,7 @@ impl RecapStore {
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => ActivityRecap::new(),
             Err(_) => {
-                recovered_from = backup_corrupt(path);
+                preserve_unread_file = true;
                 ActivityRecap::new()
             }
         };
@@ -61,24 +70,29 @@ impl RecapStore {
                 recap,
                 dirty: false,
                 last_flush: Instant::now(),
+                preserve_unread_file,
             },
             recovered_from,
         )
     }
 
     pub fn record(&mut self, date: &str, app_id: &str, label: &str, seconds: u64) {
+        // `ActivityRecap::record` normalizes `auto-<hex>` ids to their
+        // `u-<hex>` spelling; mirror that here or dirty detection would
+        // miss every auto-recorded second.
+        let key = signal_core::recap::normalize_recap_app_id(app_id.trim());
         let before = self
             .recap
             .days
             .get(date)
-            .and_then(|d| d.apps.get(app_id))
+            .and_then(|d| d.apps.get(&key))
             .map(|a| a.seconds);
         self.recap.record(date, app_id, label, seconds);
         let after = self
             .recap
             .days
             .get(date)
-            .and_then(|d| d.apps.get(app_id))
+            .and_then(|d| d.apps.get(&key))
             .map(|a| a.seconds);
         if after != before {
             self.dirty = true;
@@ -112,12 +126,34 @@ impl RecapStore {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&self.recap)
-            .map_err(|_| "recap serialization failed".to_string())?;
-        atomic_write(&self.path, &bytes)?;
-        self.dirty = false;
-        self.last_flush = Instant::now();
-        Ok(())
+        // Every failure path refreshes `last_flush` first: callers flush
+        // on a tight engine tick, and retrying a failing write at tick
+        // rate (2 Hz) instead of backing off to `FLUSH_INTERVAL` would
+        // be a retry storm against a broken disk path.
+        if self.preserve_unread_file {
+            self.last_flush = Instant::now();
+            return Err(
+                "recap file could not be read at startup; refusing to overwrite it".to_string(),
+            );
+        }
+        let bytes = match serde_json::to_vec_pretty(&self.recap) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.last_flush = Instant::now();
+                return Err("recap serialization failed".to_string());
+            }
+        };
+        match atomic_write(&self.path, &bytes) {
+            Ok(()) => {
+                self.dirty = false;
+                self.last_flush = Instant::now();
+                Ok(())
+            }
+            Err(error) => {
+                self.last_flush = Instant::now();
+                Err(error)
+            }
+        }
     }
 }
 
@@ -152,6 +188,9 @@ fn sanitize_loaded(recap: &mut ActivityRecap) {
     if let Some(latest) = recap.days.keys().last().cloned() {
         recap.prune_through(&latest);
     }
+    // History recorded under both `auto-<hex>` and `u-<hex>` spellings
+    // of one app coalesces into the canonical `u-` row.
+    recap.coalesce_auto_ids();
 }
 
 fn backup_corrupt(path: &Path) -> Option<PathBuf> {
@@ -324,6 +363,87 @@ mod tests {
         );
         store.flush().unwrap();
         assert!(path.exists());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn load_coalesces_auto_and_u_rows_and_marks_auto_records_dirty() {
+        let path = temp_path("coalesce");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"days":{"2026-12-16":{"totalSeconds":999,"apps":{
+                "auto-0123456789abcdef":{"label":"Some App (old)","seconds":600},
+                "u-0123456789abcdef":{"label":"Some App","seconds":300}}}}}"#,
+        )
+        .unwrap();
+        let (mut store, recovered) = RecapStore::load(&path);
+        assert!(recovered.is_none());
+        let view = store.view("2026-12-16");
+        assert_eq!(view.apps_last7.len(), 1);
+        assert_eq!(view.apps_last7[0].app_id, "u-0123456789abcdef");
+        assert_eq!(view.apps_last7[0].seconds, 900);
+        assert_eq!(view.apps_last7[0].label, "Some App");
+        assert_eq!(view.today_seconds, 900);
+        // Seconds recorded under the auto spelling still dirty the store
+        // (dirty detection mirrors core's ID normalization) and persist.
+        store.record("2026-12-16", "auto-0123456789abcdef", "Some App", 60);
+        store.flush().unwrap();
+        let (loaded, _) = RecapStore::load(&path);
+        assert_eq!(loaded.view("2026-12-16").today_seconds, 960);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn transient_read_error_never_backs_up_or_overwrites_the_unread_file() {
+        let path = temp_path("unread");
+        // A directory where the file belongs: open/read fails with a
+        // non-NotFound I/O error, unlike a merely corrupt file.
+        std::fs::create_dir(&path).unwrap();
+        let (mut store, recovered) = RecapStore::load(&path);
+        assert!(
+            recovered.is_none(),
+            "transient I/O errors are not corruption"
+        );
+        let data_dir = path.parent().unwrap();
+        assert!(
+            !std::fs::read_dir(data_dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("activity-recap.corrupt-")),
+            "no backup may be taken of an unread file"
+        );
+        // The in-memory store keeps working...
+        store.record("2026-12-16", "opencode", "OpenCode", 600);
+        assert_eq!(store.view("2026-12-16").today_seconds, 600);
+        // ...but flushing refuses to overwrite the unread file.
+        assert!(store.flush().is_err());
+        assert!(path.is_dir(), "the unread path must be left untouched");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn flush_failure_backs_off_instead_of_retrying_every_tick() {
+        // Parent chain passes through a regular file, so every write
+        // fails at directory creation.
+        let path = temp_path("blocked");
+        let blocker = path.parent().unwrap().parent().unwrap().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let blocked_path = blocker.join("data").join("activity-recap.json");
+        let (mut store, _) = RecapStore::load(&blocked_path);
+        store.record("2026-12-16", "opencode", "OpenCode", 60);
+        store.last_flush = Instant::now() - Duration::from_secs(600);
+        let attempt_at = Instant::now();
+        assert!(store.flush_if_due().is_err());
+        assert!(
+            store.last_flush >= attempt_at,
+            "a failed flush must restart the debounce window"
+        );
+        // The next engine tick must not retry: not due, so a no-op Ok.
+        assert!(store.flush_if_due().is_ok());
+        assert!(!blocked_path.exists());
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 

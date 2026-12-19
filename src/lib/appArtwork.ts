@@ -1,4 +1,54 @@
+import { DEFAULT_DISCORD_APPLICATION_ID } from "./types";
+
 const NEUTRAL_ARTWORK_URL = "/assets/artwork/signal_neutral.png";
+
+/** Must match `signal_core::icon::TIER2_ICON_BASE_URL`. */
+export const TIER2_ICON_BASE_URL =
+  "https://cdn.jsdelivr.net/gh/Skiidig/SIGNAL@main/assets/discord-icons";
+
+/** Tier-1 Portal keys (plus neutral) mirrored in assets/discord-icons/. */
+export const TIER1_CDN_ICON_KEYS = [
+  "app_opencode",
+  "app_codex",
+  "app_antigravity",
+  "app_command_code",
+  "app_hermes",
+  "app_deepseek",
+  "app_claude",
+  "app_orca",
+  "app_vscode",
+  "app_blender",
+  "app_figma",
+  "app_github_desktop",
+  "app_comet",
+  "signal_neutral",
+] as const;
+
+const TIER1_CDN_KEY_SET = new Set<string>(TIER1_CDN_ICON_KEYS);
+
+export function tier1CdnIconUrl(assetKey: unknown): string | null {
+  if (typeof assetKey !== "string") return null;
+  const key = assetKey.trim();
+  return TIER1_CDN_KEY_SET.has(key) ? `${TIER2_ICON_BASE_URL}/${key}.png` : null;
+}
+
+/**
+ * Mirror `signal_core::icon::resolve_asset_for_app_id`: built-in app ID keeps
+ * Tier-1 Portal keys; a custom app ID maps them (and `signal_neutral`) to the
+ * mirrored jsDelivr CDN PNG so custom-ID users do not get blank icons.
+ */
+export function resolveAssetForAppId(
+  assetKey: string,
+  appId: string | null | undefined,
+): string {
+  const trimmed = typeof appId === "string" ? appId.trim() : "";
+  const custom = trimmed.length > 0 && trimmed !== DEFAULT_DISCORD_APPLICATION_ID;
+  if (custom) {
+    const url = tier1CdnIconUrl(assetKey);
+    if (url) return url;
+  }
+  return assetKey;
+}
 
 // Known asset keys may resolve only to a bundled local PNG. Unknown keys stay
 // null; a Discord key is never treated as a URL, path, or remote resource.
@@ -34,6 +84,58 @@ const profileIcons = new Map([
   ["figma", "/assets/agents/figma.png"],
   ["github-desktop", "/assets/agents/github-desktop.png"],
   ["comet", "/assets/agents/comet.png"],
+  // Tier-2 built-ins: bundled 128px copies emitted by
+  // scripts/build-discord-icons.py (offline-safe list icons).
+  ["t3-code", "/assets/icons/t3-code.png"],
+  ["claude-desktop", "/assets/icons/claude-desktop.png"],
+  ["cursor", "/assets/icons/cursor.png"],
+  ["windsurf", "/assets/icons/windsurf.png"],
+  ["vscode-insiders", "/assets/icons/vscode-insiders.png"],
+  ["zed", "/assets/icons/zed.png"],
+  ["intellij-idea", "/assets/icons/intellij-idea.png"],
+  ["webstorm", "/assets/icons/webstorm.png"],
+  ["pycharm", "/assets/icons/pycharm.png"],
+  ["android-studio", "/assets/icons/android-studio.png"],
+  ["visual-studio", "/assets/icons/visual-studio.png"],
+  ["windows-terminal", "/assets/icons/windows-terminal.png"],
+  ["warp", "/assets/icons/warp.png"],
+  ["postman", "/assets/icons/postman.png"],
+  ["docker-desktop", "/assets/icons/docker-desktop.png"],
+  ["dbeaver", "/assets/icons/dbeaver.png"],
+  ["bruno", "/assets/icons/bruno.png"],
+  ["sublime-text", "/assets/icons/sublime-text.png"],
+  ["neovim", "/assets/icons/neovim.png"],
+  ["photoshop", "/assets/icons/photoshop.png"],
+  ["illustrator", "/assets/icons/illustrator.png"],
+  ["premiere-pro", "/assets/icons/premiere-pro.png"],
+  ["after-effects", "/assets/icons/after-effects.png"],
+  ["davinci-resolve", "/assets/icons/davinci-resolve.png"],
+  ["autocad", "/assets/icons/autocad.png"],
+  ["sketchup", "/assets/icons/sketchup.png"],
+  ["revit", "/assets/icons/revit.png"],
+  ["unreal-engine", "/assets/icons/unreal-engine.png"],
+  ["unity", "/assets/icons/unity.png"],
+  ["aseprite", "/assets/icons/aseprite.png"],
+  ["krita", "/assets/icons/krita.png"],
+  ["gimp", "/assets/icons/gimp.png"],
+  ["obs-studio", "/assets/icons/obs-studio.png"],
+  ["fl-studio", "/assets/icons/fl-studio.png"],
+  ["ableton-live", "/assets/icons/ableton-live.png"],
+  ["audacity", "/assets/icons/audacity.png"],
+  ["obsidian", "/assets/icons/obsidian.png"],
+  ["notion", "/assets/icons/notion.png"],
+  ["microsoft-word", "/assets/icons/microsoft-word.png"],
+  ["microsoft-excel", "/assets/icons/microsoft-excel.png"],
+  ["microsoft-powerpoint", "/assets/icons/microsoft-powerpoint.png"],
+  ["libreoffice", "/assets/icons/libreoffice.png"],
+  ["zen-browser", "/assets/icons/zen-browser.png"],
+  ["arc", "/assets/icons/arc.png"],
+  ["chrome", "/assets/icons/chrome.png"],
+  ["brave", "/assets/icons/brave.png"],
+  ["firefox", "/assets/icons/firefox.png"],
+  ["microsoft-edge", "/assets/icons/microsoft-edge.png"],
+  ["vivaldi", "/assets/icons/vivaldi.png"],
+  ["opera", "/assets/icons/opera.png"],
 ]);
 
 // Discord keys are identifiers. Only a known bundled asset can become a URL.
@@ -66,6 +168,146 @@ export const AUTHORIZED_ARTWORK_KEYS = Object.keys(AUTHORIZED_ARTWORK_LABELS).fi
 // Local dashboard UI icons for built-in profiles (transparent RGBA PNGs).
 export function getProfileIcon(profileId: unknown): string | null {
   return typeof profileId === "string" ? (profileIcons.get(profileId.trim()) ?? null) : null;
+}
+
+/**
+ * Built-in profile id by lowercased exe basename. Mirrors the primary
+ * executable of every `BUILTIN_PROFILES` entry in
+ * `crates/signal-core/src/registry.rs` (plus known aliases). Lets list rows
+ * resolve a bundled icon even when no rule/profileId is attached — e.g.
+ * Installed-tab catalog entries, which carry only a canonical app key.
+ */
+export const BUILTIN_PROFILE_ID_BY_EXE = new Map<string, string>([
+  ["opencode.exe", "opencode"],
+  ["opencode-desktop.exe", "opencode"],
+  ["chatgpt.exe", "codex-desktop"],
+  ["codex.exe", "codex-cli"],
+  ["antigravity.exe", "antigravity"],
+  ["command code.exe", "commandcode"],
+  ["hermes agent.exe", "hermes"],
+  ["deepseek harness.exe", "deepseek-harness"],
+  ["claude.exe", "claude-code"],
+  ["orca.exe", "orca"],
+  ["code.exe", "vscode"],
+  ["code - insiders.exe", "vscode-insiders"],
+  ["blender.exe", "blender"],
+  ["figma.exe", "figma"],
+  ["githubdesktop.exe", "github-desktop"],
+  ["comet.exe", "comet"],
+  ["t3 code.exe", "t3-code"],
+  ["t3 code (beta).exe", "t3-code"],
+  ["cursor.exe", "cursor"],
+  ["windsurf.exe", "windsurf"],
+  ["zed.exe", "zed"],
+  ["idea64.exe", "intellij-idea"],
+  ["webstorm64.exe", "webstorm"],
+  ["pycharm64.exe", "pycharm"],
+  ["rustrover64.exe", "rustrover"],
+  ["studio64.exe", "android-studio"],
+  ["devenv.exe", "visual-studio"],
+  ["windowsterminal.exe", "windows-terminal"],
+  ["warp.exe", "warp"],
+  ["postman.exe", "postman"],
+  ["docker desktop.exe", "docker-desktop"],
+  ["dbeaver.exe", "dbeaver"],
+  ["bruno.exe", "bruno"],
+  ["sublime_text.exe", "sublime-text"],
+  ["nvim.exe", "neovim"],
+  ["neovide.exe", "neovim"],
+  ["photoshop.exe", "photoshop"],
+  ["illustrator.exe", "illustrator"],
+  ["adobe premiere pro.exe", "premiere-pro"],
+  ["afterfx.exe", "after-effects"],
+  ["resolve.exe", "davinci-resolve"],
+  ["acad.exe", "autocad"],
+  ["sketchup.exe", "sketchup"],
+  ["revit.exe", "revit"],
+  ["unrealeditor.exe", "unreal-engine"],
+  ["unity.exe", "unity"],
+  ["aseprite.exe", "aseprite"],
+  ["krita.exe", "krita"],
+  ["gimp.exe", "gimp"],
+  ["gimp-2.10.exe", "gimp"],
+  ["gimp-3.0.exe", "gimp"],
+  ["obs64.exe", "obs-studio"],
+  ["fl64.exe", "fl-studio"],
+  ["fl.exe", "fl-studio"],
+  ["ableton live 12 suite.exe", "ableton-live"],
+  ["ableton live 11 suite.exe", "ableton-live"],
+  ["audacity.exe", "audacity"],
+  ["obsidian.exe", "obsidian"],
+  ["notion.exe", "notion"],
+  ["winword.exe", "microsoft-word"],
+  ["excel.exe", "microsoft-excel"],
+  ["powerpnt.exe", "microsoft-powerpoint"],
+  ["soffice.exe", "libreoffice"],
+  ["zen.exe", "zen-browser"],
+  ["arc.exe", "arc"],
+  ["chrome.exe", "chrome"],
+  ["brave.exe", "brave"],
+  ["firefox.exe", "firefox"],
+  ["msedge.exe", "microsoft-edge"],
+  ["vivaldi.exe", "vivaldi"],
+  ["opera.exe", "opera"],
+]);
+
+const BUILTIN_EXES_BY_PROFILE_ID: ReadonlyMap<string, readonly string[]> = (() => {
+  const reverse = new Map<string, string[]>();
+  for (const [exe, profileId] of BUILTIN_PROFILE_ID_BY_EXE) {
+    const names = reverse.get(profileId) ?? [];
+    if (!names.includes(exe)) names.push(exe);
+    reverse.set(profileId, names);
+  }
+  return reverse;
+})();
+
+/** Known executable basenames (lowercased) owned by a built-in profile. */
+export function getBuiltinExeNamesByProfileId(profileId: unknown): string[] {
+  if (typeof profileId !== "string") return [];
+  return [...(BUILTIN_EXES_BY_PROFILE_ID.get(profileId.trim()) ?? [])];
+}
+
+export const builtinExeNamesForProfile = getBuiltinExeNamesByProfileId;
+export const getBuiltInExeNamesByProfileId = getBuiltinExeNamesByProfileId;
+
+/** Built-in profile id owning an executable basename/path, or null. */
+export function getBuiltinProfileIdForExe(exeName: unknown): string | null {
+  if (typeof exeName !== "string") return null;
+  const exe = exeName.trim().toLowerCase().split(/[\\/]/).pop() ?? "";
+  return BUILTIN_PROFILE_ID_BY_EXE.get(exe) ?? null;
+}
+
+export const builtinProfileIdForExe = getBuiltinProfileIdForExe;
+export const getBuiltInProfileIdForExe = getBuiltinProfileIdForExe;
+export const getBuiltinProfileIdByExe = getBuiltinProfileIdForExe;
+
+/** Bundled list icon for an exe basename (and display name, for the shared
+ * `claude.exe` stem). Returns null when the exe maps to no bundled icon —
+ * including `rustrover`, which has no verified icon anywhere. */
+export function getBundledProfileIconForExe(
+  exeName: unknown,
+  displayName?: unknown,
+): string | null {
+  if (typeof exeName !== "string") return null;
+  const exe = exeName.trim().toLowerCase();
+  if (
+    exe === "claude.exe" &&
+    typeof displayName === "string" &&
+    /desktop/i.test(displayName)
+  ) {
+    return getProfileIcon("claude-desktop");
+  }
+  const profileId = BUILTIN_PROFILE_ID_BY_EXE.get(exe);
+  return profileId ? getProfileIcon(profileId) : null;
+}
+
+/** Bundled icon for a list row: by profile id first, then by exe name. */
+export function resolveBundledProfileIcon(
+  profileId: unknown,
+  exeName: unknown,
+  displayName?: unknown,
+): string | null {
+  return getProfileIcon(profileId) ?? getBundledProfileIconForExe(exeName, displayName);
 }
 
 export const MAX_ICON_URL_LENGTH = 256;
@@ -253,6 +495,68 @@ const CURATED_PREFIX_SLUGS: ReadonlyArray<readonly [string, string]> = [
   ["whatsapp-", "whatsapp"],
 ];
 
+/**
+ * Curated Tier-2 repo icons (`assets/discord-icons/<id>.png`) for known apps
+ * that are not covered by the homarr dashboard-icons pack. These resolve to
+ * the SIGNAL repository CDN instead of the homarr CDN.
+ */
+const CURATED_TIER2_ICON_IDS = new Map<string, string>([
+  ["t3-code", "t3-code"],
+  ["t3-code-beta", "t3-code"],
+  ["visual-studio", "visual-studio"],
+  ["devenv", "visual-studio"],
+  ["bruno", "bruno"],
+  ["aseprite", "aseprite"],
+  ["fl-studio", "fl-studio"],
+  ["fl64", "fl-studio"],
+  ["fl", "fl-studio"],
+  ["ableton-live", "ableton-live"],
+  ["ableton", "ableton-live"],
+  ["audacity", "audacity"],
+  ["microsoft-word", "microsoft-word"],
+  ["winword", "microsoft-word"],
+  ["microsoft-excel", "microsoft-excel"],
+  ["excel", "microsoft-excel"],
+  ["microsoft-powerpoint", "microsoft-powerpoint"],
+  ["powerpnt", "microsoft-powerpoint"],
+  ["libreoffice", "libreoffice"],
+  ["soffice", "libreoffice"],
+  ["vivaldi", "vivaldi"],
+]);
+
+const CURATED_TIER2_ICON_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["t3-code-", "t3-code"],
+  ["ableton-live-", "ableton-live"],
+];
+
+/**
+ * Curated Tier-1 CDN icon keys for known apps not covered by the homarr
+ * dashboard-icons pack. Normalized app/exe identifiers map to mirrored
+ * `app_*.png` asset keys served from the Tier-2 repo CDN.
+ */
+const CURATED_TIER1_ICON_KEYS = new Map<string, string>([
+  ["command-code", "app_command_code"],
+  ["commandcode", "app_command_code"],
+  ["hermes-agent", "app_hermes"],
+  ["hermes", "app_hermes"],
+  ["orca", "app_orca"],
+  ["comet", "app_comet"],
+]);
+
+function lookupTier1IconKey(normalized: string): string | null {
+  return CURATED_TIER1_ICON_KEYS.get(normalized) ?? null;
+}
+
+function lookupTier2IconId(normalized: string): string | null {
+  if (!normalized) return null;
+  const direct = CURATED_TIER2_ICON_IDS.get(normalized);
+  if (direct) return direct;
+  for (const [prefix, id] of CURATED_TIER2_ICON_PREFIXES) {
+    if (normalized.startsWith(prefix)) return id;
+  }
+  return null;
+}
+
 function normalizeIconSlug(raw: string): string {
   const lower = raw.trim().toLowerCase().replace(/\.exe$/, "");
   return lower.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -270,14 +574,102 @@ function lookupAutoIconSlug(normalized: string): string | null {
 
 /**
  * Resolves the auto-detected CDN icon URL for a known app/executable name,
- * mirroring `signal_core::icon::resolve_auto_icon_slug`. Returns `null` when
- * no curated slug matches (caller falls back to neutral artwork).
+ * mirroring `signal_core::icon::resolve_app_icon`. Curated Tier-2 repo icons
+ * resolve to `TIER2_ICON_BASE_URL`, curated Tier-1 keys resolve to their
+ * mirrored repo CDN PNG, and curated homarr slugs resolve to the
+ * dashboard-icons CDN. Returns `null` when nothing matches (caller falls back
+ * to neutral artwork).
  */
 export function resolveAutoIconUrl(appName: string, exeName: string): string | null {
+  const tier2Id =
+    lookupTier2IconId(normalizeIconSlug(appName)) ??
+    lookupTier2IconId(normalizeIconSlug(exeName));
+  if (tier2Id) return `${TIER2_ICON_BASE_URL}/${tier2Id}.png`;
+  const tier1Key =
+    lookupTier1IconKey(normalizeIconSlug(appName)) ??
+    lookupTier1IconKey(normalizeIconSlug(exeName));
+  if (tier1Key) {
+    const url = tier1CdnIconUrl(tier1Key);
+    if (url) return url;
+  }
   const slug =
     lookupAutoIconSlug(normalizeIconSlug(appName)) ??
     lookupAutoIconSlug(normalizeIconSlug(exeName));
   return slug ? `${DASHBOARD_ICONS_BASE_URL}/${slug}.png` : null;
+}
+
+// Reverse lookup for dashboard-icons slugs: slug -> canonical app/exe names
+// that curated-map to it, in insertion order. Lets a homarr slug such as
+// `adobe-photoshop` or `google-chrome` resolve to its bundled local PNG
+// (`photoshop`, `chrome`) instead of the CDN original.
+const AUTO_SLUG_CANONICALS = new Map<string, string[]>();
+for (const [canonical, slug] of CURATED_AUTO_ICON_SLUGS) {
+  const existing = AUTO_SLUG_CANONICALS.get(slug);
+  if (existing) existing.push(canonical);
+  else AUTO_SLUG_CANONICALS.set(slug, [canonical]);
+}
+
+function localPathForIconSlug(slug: string): string | null {
+  const direct = getProfileIcon(slug) ?? bundledArtwork.get(slug) ?? null;
+  if (direct) return direct;
+  for (const canonical of AUTO_SLUG_CANONICALS.get(slug) ?? []) {
+    const local = getProfileIcon(canonical) ?? bundledArtwork.get(canonical) ?? null;
+    if (local) return local;
+  }
+  const tier2Id = lookupTier2IconId(slug);
+  if (tier2Id) {
+    const local = getProfileIcon(tier2Id) ?? bundledArtwork.get(tier2Id) ?? null;
+    if (local) return local;
+  }
+  const tier1Key = lookupTier1IconKey(slug);
+  return tier1Key ? (bundledArtwork.get(tier1Key) ?? null) : null;
+}
+
+/**
+ * Local-first preview resolver for artwork URLs shown in the desktop UI
+ * (Discord preview card, icon-URL field thumbnails). Built-in art served from
+ * the Tier-2 repo CDN (`TIER2_ICON_BASE_URL/<id|app_*>.png`) or the bundled
+ * dashboard-icons CDN (`DASHBOARD_ICONS_BASE_URL/<slug>.png`) is mapped to its
+ * bundled local copy under `/assets/{agents,icons,artwork}/` whenever one
+ * exists, so Preview/offline mode never depends on jsDelivr (and never shows
+ * stale CDN art). Authorized bundled keys map the same way, already-local
+ * `/assets/` paths pass through, and arbitrary valid HTTPS URLs (a user's own
+ * custom icon) pass through unchanged. CDN ids with no local copy fall through
+ * to their original URL; anything else (non-HTTPS, path traversal, nested CDN
+ * paths) resolves to `null` so callers fall back to a bundled icon/monogram.
+ */
+export function resolveLocalFirstPreviewUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const tier2Prefix = `${TIER2_ICON_BASE_URL}/`;
+  if (trimmed.startsWith(tier2Prefix)) {
+    const match = /^([a-z0-9][a-z0-9_-]*)\.png$/i.exec(trimmed.slice(tier2Prefix.length));
+    if (!match) return null;
+    const id = match[1]!.toLowerCase();
+    return bundledArtwork.get(id) ?? localPathForIconSlug(id) ?? trimmed;
+  }
+
+  const dashboardPrefix = `${DASHBOARD_ICONS_BASE_URL}/`;
+  if (trimmed.startsWith(dashboardPrefix)) {
+    const match = /^([a-z0-9][a-z0-9-]*)\.png$/i.exec(trimmed.slice(dashboardPrefix.length));
+    if (!match) return null;
+    const slug = match[1]!.toLowerCase();
+    return localPathForIconSlug(slug) ?? trimmed;
+  }
+
+  const authorized = getAuthorizedAssetPreview(trimmed);
+  if (authorized) return authorized;
+  if (
+    trimmed.startsWith("/assets/") &&
+    !trimmed.includes("..") &&
+    !trimmed.includes("\\") &&
+    !/[?#]/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return isValidHttpsIconUrl(trimmed) ? trimmed : null;
 }
 
 export const MAX_BUTTON_LABEL_LENGTH = 32;

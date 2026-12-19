@@ -14,6 +14,7 @@ import { Button, EmptyState, IconButton, Segmented } from "../Primitives";
 import { formatDuration } from "./Recap";
 import { groupRecapAppsByLabel, resolveRecapIcon } from "../recapApps";
 import { isSystemNoiseApp } from "./applications/systemApps";
+import { findRuleForRunning } from "./applications/types";
 import "../../styles/overview-wave3.css";
 
 type QuickMode = "auto" | "pinned" | "paused";
@@ -129,8 +130,7 @@ export function Overview({
 
   const [showHiddenApps, setShowHiddenApps] = useState(false);
   const mutedKeys = new Set(settings.mutedApps ?? []);
-  const ruleForRunning = (app: UiRunningApp) =>
-    rules.find((r) => r.key === app.key || r.id === app.profileId) ?? null;
+  const ruleForRunning = (app: UiRunningApp) => findRuleForRunning(rules, app);
   // Match the Applications Running tab: system noise (Discord itself, shell
   // helpers) stays out unless the user has a rule for it.
   const visibleRunning = sortedRunning.filter(
@@ -155,6 +155,19 @@ export function Overview({
     trace.reason.trim().length > 0 &&
     settings.selectionMode !== "paused" &&
     Boolean(activeRule || presence);
+  const delivered = isActivityDelivered(connection, presence, settings.selectionMode, false);
+  const isPendingDelivery =
+    isLiveMode && Boolean(presence) && settings.selectionMode !== "paused" && !delivered;
+  const pendingTitle = presence ? (presence.activity.name ?? presence.displayName) : null;
+  const trimmedLastAckedName = connection?.lastAckedName?.trim();
+  const lastAckedName = trimmedLastAckedName ? trimmedLastAckedName : null;
+  const pendingDeliveryNote =
+    isPendingDelivery &&
+    lastAckedName &&
+    pendingTitle &&
+    lastAckedName !== pendingTitle
+      ? `Discord still showing ${lastAckedName} · waiting for update`
+      : null;
 
   return (
     <div className="overview-grid">
@@ -164,11 +177,16 @@ export function Overview({
           <div className="now-head">
             <div className="now-head-copy">
               <h2 id="overview-now-heading" className="now-title">
-                Now showing on Discord
+                {isPendingDelivery ? "Updating Discord status" : "Now showing on Discord"}
               </h2>
               {showReason ? (
                 <p className="now-sub">
                   <span>{trace.reason}</span>
+                </p>
+              ) : null}
+              {pendingDeliveryNote ? (
+                <p className="now-sub">
+                  <span>{pendingDeliveryNote}</span>
                 </p>
               ) : null}
             </div>
@@ -182,6 +200,8 @@ export function Overview({
             <div className="now-preview">
               <DiscordPreviewCard
                 presence={presence}
+                appKey={activeRule?.key ?? trace.selectedRunning?.key ?? null}
+                exeName={activeRule?.exeName ?? trace.selectedRunning?.exeName ?? null}
                 connection={connection}
                 startMs={activeStartMs}
                 mode={settings.selectionMode}
@@ -286,6 +306,7 @@ export function Overview({
                       <AppIcon
                         profileId={icon.profileId}
                         appKey={icon.appKey}
+                        exeName={icon.exeName}
                         name={app.label}
                         category={icon.category}
                         size={24}
@@ -413,6 +434,7 @@ export function Overview({
                     <AppIcon
                       profileId={rule?.id}
                       appKey={rule?.key ?? app.key}
+                      exeName={app.exeName}
                       name={displayName}
                       category={rule?.category ?? app.category}
                       size={32}

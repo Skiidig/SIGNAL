@@ -47,35 +47,43 @@ pub fn redact_sensitive(input: &str) -> String {
     let mut i = 0usize;
 
     while i < chars.len() {
-        if starts_windows_path(&chars, i) || starts_with_at(&chars, i, "file://") {
+        if starts_windows_path(&chars, i)
+            || starts_with_at_case_insensitive(&chars, i, "file://")
+        {
             out.push_str("[path hidden]");
             // A double quote cannot occur in a Windows filename. An opening
             // quote directly before the path gives us a reliable end marker.
             // Otherwise even whitespace and punctuation may be in the path.
             i = if i > 0 && chars[i - 1] == '"' {
-                chars[i..]
-                    .iter()
-                    .position(|&ch| ch == '"')
-                    .map_or(chars.len(), |end| i + end)
+                quoted_path_end(&chars, i)
             } else {
                 chars.len()
             };
             continue;
         }
 
-        // POSIX home paths: /Users/name or /home/name
+        // POSIX home paths: /Users/name or /home/name (case-insensitive).
         if chars[i] == '/'
-            && (starts_with_at(&chars, i, "/Users/") || starts_with_at(&chars, i, "/home/"))
+            && (starts_with_at_case_insensitive(&chars, i, "/Users/")
+                || starts_with_at_case_insensitive(&chars, i, "/home/"))
         {
             out.push_str("[path hidden]");
-            i += 1;
-            while i < chars.len()
-                && !chars[i].is_whitespace()
-                && chars[i] != '"'
-                && chars[i] != '\''
-            {
-                i += 1;
-            }
+            // A quoted POSIX path may contain spaces
+            // (`"/Users/alice/My Project/secret.txt"`): consume up to the
+            // closing quote. Unquoted paths stop at whitespace / quotes.
+            i = if i > 0 && chars[i - 1] == '"' {
+                quoted_path_end(&chars, i)
+            } else {
+                let mut end = i + 1;
+                while end < chars.len()
+                    && !chars[end].is_whitespace()
+                    && chars[end] != '"'
+                    && chars[end] != '\''
+                {
+                    end += 1;
+                }
+                end
+            };
             continue;
         }
 
@@ -90,20 +98,39 @@ fn starts_windows_path(chars: &[char], index: usize) -> bool {
     let rest = &chars[index..];
     // Drive-letter, UNC and extended-length paths. Recognize forward-slash
     // UNC spellings too, without treating the slashes of URLs as UNC.
-    matches!(rest, [drive, ':', '\\' | '/', ..] if drive.is_ascii_alphabetic())
+    // A drive letter must start a token: when the letter before `:/` is
+    // preceded by another alphanumeric (the `s` in `https:/`, the `e` in
+    // `file:/`) it is a URL scheme, not a drive. Without this boundary every
+    // `https://` URL would be misredacted as a Windows path.
+    let at_token_boundary =
+        index == 0 || !chars[index - 1].is_ascii_alphanumeric();
+    (at_token_boundary
+        && matches!(rest, [drive, ':', '\\' | '/', ..] if drive.is_ascii_alphabetic()))
         || rest.starts_with(&['\\', '\\'])
         || (matches!(rest, ['/', '/', host, ..] if !host.is_whitespace())
             && (index == 0 || !matches!(chars[index - 1], ':' | '/')))
 }
 
-fn starts_with_at(chars: &[char], index: usize, needle: &str) -> bool {
+fn starts_with_at_case_insensitive(chars: &[char], index: usize, needle: &str) -> bool {
     let Some(slice) = chars.get(index..) else {
         return false;
     };
-    let mut iter = slice.iter();
-    needle
-        .chars()
-        .all(|expected| iter.next() == Some(&expected))
+    if slice.len() < needle.chars().count() {
+        return false;
+    }
+    slice
+        .iter()
+        .zip(needle.chars())
+        .all(|(actual, expected)| actual.eq_ignore_ascii_case(&expected))
+}
+
+/// Index of the closing `"` for a quoted path starting at `start` (the quote
+/// itself is left for the caller to emit), or end-of-input when unclosed.
+fn quoted_path_end(chars: &[char], start: usize) -> usize {
+    chars[start..]
+        .iter()
+        .position(|&ch| ch == '"')
+        .map_or(chars.len(), |end| start + end)
 }
 
 /// Detect Discord-token-shaped runs (three dot-separated base64url chunks) and
@@ -114,14 +141,54 @@ fn redact_token_shapes(input: &str) -> String {
     for word in input.split_inclusive(|c: char| c.is_whitespace()) {
         let trimmed = word.trim_end();
         let suffix = &word[trimmed.len()..];
-        if looks_like_token(trimmed) {
-            out.push_str("[redacted]");
-        } else {
-            out.push_str(trimmed);
-        }
+        out.push_str(&redact_token_subsegments(trimmed));
         out.push_str(suffix);
     }
     out
+}
+
+/// Redact token-shaped sub-segments inside a whitespace-delimited word. A
+/// secret is often glued to a label or URL with one of `= : ? & /`, e.g.
+/// `token=<secret>`, `auth:mfa.<...>`, or
+/// `https://host/cb?token=<secret>&next=home`. Splitting on those delimiters
+/// (and preserving them) isolates the secret piece so it can be replaced
+/// without discarding the surrounding, harmless text.
+fn redact_token_subsegments(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut start = 0usize;
+    for (index, ch) in word.char_indices() {
+        if matches!(ch, '=' | ':' | '?' | '&' | '/') {
+            out.push_str(&redact_token_piece(&word[start..index]));
+            out.push(ch);
+            start = index + ch.len_utf8();
+        }
+    }
+    out.push_str(&redact_token_piece(&word[start..]));
+    out
+}
+
+fn redact_token_piece(piece: &str) -> String {
+    if piece.is_empty() {
+        return String::new();
+    }
+    // `looks_like_token` trims wrapping punctuation; preserve that wrapping
+    // around the `[redacted]` marker instead of swallowing it.
+    let is_wrap = |c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']');
+    let leading_len = piece.len() - piece.trim_start_matches(is_wrap).len();
+    let trailing_len = piece.len() - piece.trim_end_matches(is_wrap).len();
+    if leading_len >= piece.len() || trailing_len >= piece.len() - leading_len {
+        return piece.to_string();
+    }
+    let core = &piece[leading_len..piece.len() - trailing_len];
+    if looks_like_token(core) {
+        format!(
+            "{}[redacted]{}",
+            &piece[..leading_len],
+            &piece[piece.len() - trailing_len..]
+        )
+    } else {
+        piece.to_string()
+    }
 }
 
 fn looks_like_token(word: &str) -> bool {
@@ -266,6 +333,11 @@ mod tests {
     #[test]
     fn leaves_normal_text_alone() {
         assert_eq!(redact_sensitive("Agent session"), "Agent session");
+        // A URL scheme is not a drive-letter path.
+        assert_eq!(
+            redact_sensitive("https://cdn.example.com/icons/app.png"),
+            "https://cdn.example.com/icons/app.png"
+        );
         assert_eq!(
             redact_sensitive("Review // comments and documentation"),
             "Review // comments and documentation"
@@ -278,6 +350,76 @@ mod tests {
         let value = redact_sensitive(token);
         assert!(value.contains("[redacted]"));
         assert!(!value.contains("abcdefghijklmnopqrstuvwx"));
+    }
+
+    #[test]
+    fn redacts_case_insensitive_file_and_posix_home_paths() {
+        for (raw, leaked) in [
+            ("FILE:///C:/Users/alice/secret.txt", "alice"),
+            ("File:///home/alice/secret.txt", "alice"),
+            ("fIlE://server/share/secret.txt", "secret"),
+            ("/USERS/alice/work/secret.txt", "alice"),
+            ("/users/alice/work/secret.txt", "alice"),
+            ("/UsErS/alice/work/secret.txt", "alice"),
+            ("/HOME/alice/work/secret.txt", "alice"),
+            ("/Home/alice/work/secret.txt", "alice"),
+        ] {
+            let value = redact_sensitive(raw);
+            assert!(value.contains("[path hidden]"), "raw: {raw} -> {value}");
+            assert!(!value.contains(leaked), "raw: {raw} -> {value}");
+        }
+    }
+
+    #[test]
+    fn redacts_quoted_posix_paths_with_spaces() {
+        assert_eq!(
+            redact_sensitive(r#"Opening "/Users/alice/My Project/secret.txt" now"#),
+            r#"Opening "[path hidden]" now"#
+        );
+        assert_eq!(
+            redact_sensitive(r#"Opening "/home/alice/My Project/secret.txt" now"#),
+            r#"Opening "[path hidden]" now"#
+        );
+        assert_eq!(
+            redact_sensitive(r#"Opening "/HOME/alice/My Project/secret.txt""#),
+            r#"Opening "[path hidden]""#
+        );
+        // Unquoted POSIX paths still stop at whitespace, leaving later words.
+        assert_eq!(
+            redact_sensitive("/Users/alice/My Project/secret.txt done"),
+            "[path hidden] Project/secret.txt done"
+        );
+    }
+
+    #[test]
+    fn redacts_token_subsegments_glued_to_labels_and_urls() {
+        let secret = "abcdefghijklmnopqrstuvwx.abcdef.abcdefghijklmnopqrstuvwxyz123";
+        let mfa = format!("mfa.{}", "a".repeat(84));
+
+        let token_eq = redact_sensitive(&format!("token={secret}"));
+        assert_eq!(token_eq, "token=[redacted]");
+        assert!(!token_eq.contains("abcdefghijklmnopqrstuvwx"));
+
+        let auth = redact_sensitive(&format!("auth:{mfa}"));
+        assert!(auth.contains("[redacted]"), "auth:mfa leaked: {auth}");
+        assert!(!auth.contains(&"a".repeat(84)), "auth:mfa leaked: {auth}");
+
+        let query = redact_sensitive(&format!(
+            "https://example.com/cb?token={secret}&next=home"
+        ));
+        assert!(!query.contains("abcdefghijklmnopqrstuvwx"), "query leaked: {query}");
+        assert!(query.contains("[redacted]"), "query: {query}");
+        assert!(query.contains("next=home"), "query surroundings lost: {query}");
+
+        let path_piece = redact_sensitive(&format!("https://example.com/{secret}/open"));
+        assert!(!path_piece.contains("abcdefghijklmnopqrstuvwx"), "path leaked: {path_piece}");
+        assert!(path_piece.contains("[redacted]"), "path: {path_piece}");
+
+        // Ordinary delimiter-bearing text is left alone.
+        assert_eq!(
+            redact_sensitive("mode=strict auth:optional steps=1/2"),
+            "mode=strict auth:optional steps=1/2"
+        );
     }
 
     #[test]

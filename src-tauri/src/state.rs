@@ -394,6 +394,10 @@ pub struct ConnectionInfo {
     pub publication_pending: bool,
     /// Whether the undocumented dynamic activity title has been acknowledged.
     pub dynamic_name: DynamicNameStatus,
+    /// Display identity of the last acknowledged activity, while Discord may
+    /// still hold it. Omitted from the wire until one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_acked_name: Option<String>,
 }
 
 impl ConnectionInfo {
@@ -418,6 +422,7 @@ impl ConnectionInfo {
             clear_noop_at: None,
             publication_pending: false,
             dynamic_name: DynamicNameStatus::Unknown,
+            last_acked_name: None,
         }
     }
 }
@@ -754,6 +759,97 @@ pub struct AppObservation {
     pub package_family: Option<String>,
 }
 
+/// Bounded ceiling for installed-catalog observations. A scan may return
+/// well over this many entries; only the newest scan batch is retained.
+const MAX_CATALOG_OBSERVATIONS: usize = 600;
+/// Bounded ceiling for running-app observations. Discovery snapshots
+/// carry at most 60 running apps, so this retains recently closed apps
+/// for "Add app" without growing without bound.
+const MAX_RUNNING_OBSERVATIONS: usize = 256;
+
+/// Identity observations partitioned by source. Running-app observations
+/// (engine discovery) and installed-catalog observations (scan) used to
+/// share one 600-entry map, so scanning Installed apps could fill the
+/// cap and silently drop every newly opened app's observation — breaking
+/// "Add app" and native exe icon extraction for running apps. The
+/// partitions are capped independently: catalog inserts only ever evict
+/// catalog entries, and a running observation always lands (evicting
+/// only older running entries). Lookups prefer the running row, which
+/// is the fresher observation for its key.
+#[derive(Default)]
+struct ObservationStore {
+    running: BTreeMap<String, AppObservation>,
+    catalog: BTreeMap<String, AppObservation>,
+}
+
+impl ObservationStore {
+    fn get(&self, key: &str) -> Option<&AppObservation> {
+        self.running.get(key).or_else(|| self.catalog.get(key))
+    }
+
+    fn note_running<I>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = AppObservation>,
+    {
+        let mut batch: Vec<AppObservation> = Vec::new();
+        for item in items {
+            if !item.key.is_empty() {
+                batch.push(item);
+            }
+        }
+        let protected: std::collections::BTreeSet<String> =
+            batch.iter().map(|item| item.key.clone()).collect();
+        for item in batch {
+            // Running is the fresher source for its key.
+            self.catalog.remove(&item.key);
+            self.running.insert(item.key.clone(), item);
+        }
+        evict_overflow(&mut self.running, MAX_RUNNING_OBSERVATIONS, &protected);
+    }
+
+    fn note_catalog<I>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = AppObservation>,
+    {
+        let mut batch: Vec<AppObservation> = Vec::new();
+        for item in items {
+            // Never downgrade a live running observation with scan data.
+            if !item.key.is_empty() && !self.running.contains_key(&item.key) {
+                batch.push(item);
+            }
+        }
+        let protected: std::collections::BTreeSet<String> =
+            batch.iter().map(|item| item.key.clone()).collect();
+        for item in batch {
+            self.catalog.insert(item.key.clone(), item);
+        }
+        evict_overflow(&mut self.catalog, MAX_CATALOG_OBSERVATIONS, &protected);
+    }
+}
+
+/// Evicts down to `cap`, preferring keys outside the just-noted batch so
+/// the newest observations survive; only if the batch alone exceeds the
+/// cap does it evict batch keys (smallest first, deterministically).
+fn evict_overflow(
+    map: &mut BTreeMap<String, AppObservation>,
+    cap: usize,
+    protected: &std::collections::BTreeSet<String>,
+) {
+    while map.len() > cap {
+        let victim = map
+            .keys()
+            .find(|key| !protected.contains(*key))
+            .cloned()
+            .or_else(|| map.keys().next().cloned());
+        match victim {
+            Some(key) => {
+                map.remove(&key);
+            }
+            None => break,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CatalogCache {
     pub result: Option<signal_core::universal::InstalledCatalog>,
@@ -791,8 +887,11 @@ pub struct AppState {
     /// second-launch show events queue one build, never two.
     window_recreate: Mutex<()>,
     /// Local identity observations used to add an application without accepting
-    /// a path from the frontend. Never serialized.
-    observations: Mutex<std::collections::BTreeMap<String, AppObservation>>,
+    /// a path from the frontend. Never serialized. Running-app and
+    /// installed-catalog observations are partitioned (see
+    /// `ObservationStore`) so a large catalog scan can never evict the
+    /// live observations an "Add app" or icon lookup depends on.
+    observations: Mutex<ObservationStore>,
     catalog: Mutex<CatalogCache>,
     catalog_scan: Mutex<()>,
     icons: Mutex<crate::platform::icons::IconCache>,
@@ -806,6 +905,11 @@ pub struct AppState {
     /// Cross-version publisher lease outcome for this process, recorded by
     /// the runtime wiring after acquisition. False until acquired.
     publisher_lease_held: AtomicBool,
+    /// Process-lifetime holder for the lease guard. The startup guard is
+    /// adopted here by the runtime wiring; when startup was contended the
+    /// slot stays empty so `enable_live_session` can retry acquisition
+    /// once the other instance exits.
+    publisher_lease_slot: Arc<Mutex<crate::platform::instance::PublisherLeaseSlot>>,
     /// Latest competing-V1 observation from discovery snapshots. Starts
     /// false (unknown) and is refreshed by the engine each snapshot;
     /// withholding also requires the lease check in `owns_runtime`.
@@ -897,7 +1001,11 @@ impl AppState {
             loaded_config.discord.mode = effective_mode;
             issues.push(ConfigIssue {
                 field: "discord.mode".into(),
-                message: "Startup always uses simulated transport. Live publication requires a separately authorized build and fresh session activation.".into(),
+                message: if signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
+                    "Preview mode — your Discord status isn't live yet. Go live for this session from the top bar or Settings → Discord.".into()
+                } else {
+                    "Preview mode — live Discord isn't available in this build.".into()
+                },
                 severity: signal_core::config::IssueSeverity::Warning,
             });
         }
@@ -1000,13 +1108,16 @@ impl AppState {
             engine_tx: OnceLock::new(),
             window_hidden: AtomicBool::new(false),
             window_recreate: Mutex::new(()),
-            observations: Mutex::new(std::collections::BTreeMap::new()),
+            observations: Mutex::new(ObservationStore::default()),
             catalog: Mutex::new(CatalogCache::default()),
             catalog_scan: Mutex::new(()),
             icons: Mutex::new(crate::platform::icons::IconCache::default()),
             paused: AtomicBool::new(paused),
             live_armed: AtomicBool::new(false),
             publisher_lease_held: AtomicBool::new(publisher_lease_held),
+            publisher_lease_slot: Arc::new(Mutex::new(
+                crate::platform::instance::PublisherLeaseSlot::new(None),
+            )),
             competing_publisher: AtomicBool::new(false),
             discovery_observed: AtomicBool::new(false),
             consent: Mutex::new(consent_loaded.consent),
@@ -1549,6 +1660,10 @@ impl AppState {
     /// Explicit owner action for this process only. A saved config, restart or
     /// command that carries `mode=live` cannot do this on its own.
     pub fn enable_live_session(&self) -> Result<DashboardState, Vec<ConfigIssue>> {
+        // A startup-contended instance holds no lease yet: retry once per
+        // explicit arming attempt so it can go live after the other
+        // instance exits, instead of withholding for the process lifetime.
+        self.retry_publisher_lease();
         if let Some(message) = live_activation_blocker(
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
             Some(self.config().discord.effective_app_id()),
@@ -1562,6 +1677,7 @@ impl AppState {
             }]);
         }
         let _write = self.lock_config_write();
+        self.retry_publisher_lease();
         let mut config = self.config();
         if let Some(message) = live_activation_blocker(
             signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED,
@@ -1583,6 +1699,42 @@ impl AppState {
                 self.live_armed.store(false, Ordering::SeqCst);
                 Err(issues)
             }
+        }
+    }
+
+    /// Adopts the startup-acquired publisher lease guard so it is held for
+    /// the process lifetime inside this state (and later retries see it).
+    pub(crate) fn adopt_publisher_lease(
+        &self,
+        guard: crate::platform::instance::PublisherLeaseGuard,
+    ) {
+        self.publisher_lease_slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .adopt(guard);
+        self.publisher_lease_held.store(true, Ordering::SeqCst);
+        self.sync_publisher_environment();
+    }
+
+    /// Retries publisher-lease acquisition when startup was contended.
+    /// Returns whether the lease is held afterwards. A successful retry
+    /// flips the recorded ownership and refreshes the environment
+    /// snapshot; a still-contended retry changes nothing.
+    fn retry_publisher_lease(&self) -> bool {
+        if self.publisher_lease_held.load(Ordering::SeqCst) {
+            return true;
+        }
+        let acquired = self
+            .publisher_lease_slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .try_acquire();
+        if acquired {
+            self.publisher_lease_held.store(true, Ordering::SeqCst);
+            self.sync_publisher_environment();
+            true
+        } else {
+            false
         }
     }
 
@@ -1834,19 +1986,27 @@ impl AppState {
     where
         I: IntoIterator<Item = AppObservation>,
     {
-        let mut observations = self
-            .observations
+        // Engine discovery passes live running apps: these observations
+        // are protected from catalog-scan pressure (see
+        // `ObservationStore`) so "Add app" and icon extraction keep
+        // resolving for apps opened at any time.
+        self.observations
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for item in items {
-            if item.key.is_empty() {
-                continue;
-            }
-            if observations.len() >= 600 && !observations.contains_key(&item.key) {
-                continue;
-            }
-            observations.insert(item.key.clone(), item);
-        }
+            .unwrap_or_else(|error| error.into_inner())
+            .note_running(items);
+    }
+
+    /// Catalog counterpart of `note_observations`, used only by the
+    /// installed-apps scan inside this module. Kept separate so scan
+    /// volume can never starve running-app observations.
+    fn note_catalog_observations<I>(&self, items: I)
+    where
+        I: IntoIterator<Item = AppObservation>,
+    {
+        self.observations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .note_catalog(items);
     }
 
     pub fn observation(&self, key: &str) -> Option<AppObservation> {
@@ -1898,7 +2058,7 @@ impl AppState {
             now_ms(),
             limit,
         );
-        self.note_observations(result.entries.iter().map(|entry| AppObservation {
+        self.note_catalog_observations(result.entries.iter().map(|entry| AppObservation {
             key: entry.key.clone(),
             display_name: entry.display_name.clone(),
             exe_name: entry.exe_name.clone(),
@@ -2234,6 +2394,74 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn observation_fixture(key: &str) -> AppObservation {
+        AppObservation {
+            key: key.to_string(),
+            display_name: key.to_string(),
+            exe_name: format!("{key}.exe"),
+            exe_path: format!(r"C:\Apps\{key}.exe"),
+            company: "ACME".to_string(),
+            package_family: None,
+        }
+    }
+
+    #[test]
+    fn catalog_scan_overflow_evicts_only_catalog_entries() {
+        let mut store = ObservationStore::default();
+        store.note_catalog((0..700).map(|i| observation_fixture(&format!("cat{i}"))));
+        assert_eq!(store.catalog.len(), MAX_CATALOG_OBSERVATIONS);
+        // The newest scan batch survives; the oldest catalog rows go.
+        assert!(store.get("cat699").is_some());
+        assert!(store.get("cat0").is_none());
+        // A batch larger than the cap keeps the last cap entries only.
+        store.note_catalog((0..900).map(|i| observation_fixture(&format!("big{i}"))));
+        assert_eq!(store.catalog.len(), MAX_CATALOG_OBSERVATIONS);
+        assert!(store.get("big899").is_some());
+        assert!(store.get("cat699").is_none());
+    }
+
+    #[test]
+    fn running_observations_survive_a_full_catalog() {
+        let mut store = ObservationStore::default();
+        store.note_catalog((0..700).map(|i| observation_fixture(&format!("cat{i}"))));
+        // A newly opened app observed after the scan must not be dropped.
+        store.note_running([observation_fixture("live-app")]);
+        let live = store.get("live-app").expect("running observation kept");
+        assert_eq!(live.exe_path, r"C:\Apps\live-app.exe");
+        // Running observations shadow catalog rows for the same key, and
+        // a later catalog row never downgrades the fresher running one.
+        let mut stale = observation_fixture("live-app");
+        stale.exe_path = r"C:\Stale\live-app.exe".to_string();
+        store.note_catalog([stale]);
+        assert_eq!(
+            store.get("live-app").unwrap().exe_path,
+            r"C:\Apps\live-app.exe"
+        );
+        // Empty keys are ignored in both partitions.
+        store.note_running([observation_fixture("")]);
+        store.note_catalog([observation_fixture("")]);
+        assert!(store.get("").is_none());
+    }
+
+    #[test]
+    fn catalog_scan_cannot_starve_running_app_observations() {
+        let (dir, paths) = bootstrap_fixture("observation-partition", DurableConsent::default());
+        let state = AppState::bootstrap(bootstrap_test_app(), paths, None, false).unwrap();
+        state.note_catalog_observations(
+            (0..700).map(|i| observation_fixture(&format!("exe:cat{i}.exe"))),
+        );
+        // Engine discovery notes the just-opened app afterwards; with the
+        // old shared 600-entry cap this insert was silently dropped.
+        state.note_observations([observation_fixture("exe:live.exe")]);
+        let live = state
+            .observation("exe:live.exe")
+            .expect("live observation must resolve after a catalog scan");
+        assert_eq!(live.exe_path, r"C:\Apps\exe:live.exe.exe");
+        assert!(state.observation("exe:cat699.exe").is_some());
+        assert!(state.observation("exe:cat0.exe").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn earlier_clear_completion_cannot_remove_a_new_handoff() {
         let mut handoff = ClearHandoff::default();
@@ -2519,6 +2747,58 @@ mod tests {
             expected
         );
         assert_eq!(state.evaluate_automatic_connection_intent(), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enable_live_session_retries_the_publisher_lease_once_the_holder_exits() {
+        use crate::lifecycle::PublisherLeaseOutcome;
+        use crate::platform::instance::{
+            try_acquire_named, unique_test_publisher_lease_name, PublisherLeaseSlot,
+        };
+
+        let granted = DurableConsent::granted_for("111111111111111111", 100);
+        let (dir, paths) = bootstrap_fixture("bootstrap-lease-retry", granted);
+        // Startup-contended: no lease held, and an isolated test mutex name
+        // so a real running SIGNAL instance cannot affect this test.
+        let state = AppState::bootstrap(bootstrap_test_app(), paths.clone(), None, false).unwrap();
+        let name = unique_test_publisher_lease_name();
+        *state
+            .publisher_lease_slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            PublisherLeaseSlot::with_name(&name, None);
+
+        let holder = match try_acquire_named(&name) {
+            PublisherLeaseOutcome::Acquired(guard) => guard,
+            PublisherLeaseOutcome::HeldByOther => panic!("holder acquisition must succeed"),
+        };
+        assert!(!state.publisher_lease_held.load(Ordering::SeqCst));
+        assert!(state.enable_live_session().is_err());
+        assert!(!state.is_live_armed());
+        assert!(!state.owns_runtime());
+
+        // The other instance exits: the next explicit arming attempt
+        // retries acquisition and may go live.
+        drop(holder);
+        if signal_core::capabilities::LIVE_PUBLICATION_AUTHORIZED {
+            state.enable_live_session().unwrap();
+            assert!(state.is_live_armed());
+        } else {
+            // The retry still acquires the lease before the compile
+            // capability blocker rejects arming in this build flavour.
+            assert!(state.enable_live_session().is_err());
+            assert!(!state.is_live_armed());
+        }
+        assert!(state.publisher_lease_held.load(Ordering::SeqCst));
+        assert!(state
+            .publisher_lease_slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .try_acquire());
+        assert!(state.owns_runtime());
+        assert!(state.dashboard().environment.publisher_lease_held);
+        assert!(state.dashboard().environment.owns_runtime);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -56,6 +56,7 @@ export function resolveRecapIcon(
   return {
     profileId: rule?.source === "builtin" ? rule.id : (rule?.id ?? running?.profileId ?? appId),
     appKey,
+    exeName: rule?.exeName || running?.exeName || undefined,
     category: rule?.category ?? running?.category ?? ("other" as const),
   };
 }

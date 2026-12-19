@@ -25,6 +25,13 @@ describe("system noise apps", () => {
     expect(isSystemNoiseApp({ displayName: "Task Manager", exeName: "Taskmgr.exe" })).toBe(true);
   });
 
+  it("hides SIGNAL itself to match the Rust Smart Auto system list", () => {
+    expect(isSystemNoiseApp({ displayName: "SIGNAL", exeName: "signal.exe" })).toBe(true);
+    expect(
+      isSystemNoiseApp({ displayName: "SIGNAL V2 Preview", exeName: "SIGNAL V2 Preview.exe" }),
+    ).toBe(true);
+  });
+
   it("does not hide regular user applications", () => {
     expect(isSystemNoiseApp({ displayName: "OpenCode", exeName: "opencode-desktop.exe" })).toBe(
       false,

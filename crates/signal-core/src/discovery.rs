@@ -154,15 +154,17 @@ impl DiscoverySnapshot {
         let groups = all_grouped
             .into_iter()
             .map(|(profile_id, all_processes)| {
-                let mut processes = windowed_grouped
+                let anchored = windowed_grouped
                     .remove(&profile_id)
-                    .filter(|anchored| !anchored.is_empty())
-                    .unwrap_or(all_processes);
+                    .filter(|anchored| !anchored.is_empty());
+                let has_window = anchored.is_some();
+                let mut processes = anchored.unwrap_or(all_processes);
                 processes.sort();
                 processes.dedup();
                 ProfileProcesses {
                     profile_id,
                     processes,
+                    has_window,
                 }
             })
             .collect();
@@ -500,6 +502,122 @@ mod tests {
     }
 
     #[test]
+    fn orphan_opencode_cli_daemon_alone_is_never_detected_or_shown() {
+        let snapshot = DiscoverySnapshot {
+            taken_at_ms: 10_000,
+            processes: vec![process(
+                100,
+                999,
+                "opencode-cli.exe",
+                r"C:\Users\user\AppData\Roaming\rune-opencode.stable\cli\2.6.0-x64\opencode-cli.exe",
+                1_000,
+            )],
+            ..Default::default()
+        };
+        let reg = registry();
+        let (groups, fg, _) = snapshot.group(&reg);
+        assert!(
+            groups.is_empty(),
+            "orphan opencode-cli helper must not create a profile group"
+        );
+        assert!(fg.is_none());
+        let running = crate::universal::running_apps(&snapshot, &reg, std::process::id(), 60);
+        assert!(
+            running.is_empty(),
+            "orphan opencode-cli helper must not appear in running apps"
+        );
+        assert!(crate::identity::is_helper_process("opencode-cli.exe"));
+    }
+
+    #[test]
+    fn child_opencode_cli_folds_into_desktop_without_dragging_session_anchor() {
+        let cli_start = 1_000;
+        let desktop_start = 5_000;
+        let snapshot = DiscoverySnapshot {
+            taken_at_ms: 50_000,
+            processes: vec![
+                // Older orphaned daemon: must never anchor the session.
+                process(
+                    100,
+                    999,
+                    "opencode-cli.exe",
+                    r"C:\Users\user\AppData\Roaming\rune-opencode.stable\cli\2.6.0-x64\opencode-cli.exe",
+                    cli_start,
+                ),
+                windowed(process(
+                    200,
+                    1,
+                    "OpenCode.exe",
+                    r"C:\Users\user\AppData\Local\Programs\ai.opencode.desktop\OpenCode.exe",
+                    desktop_start,
+                )),
+                // Child service process under the desktop root.
+                process(
+                    201,
+                    200,
+                    "opencode-cli.exe",
+                    r"C:\Users\user\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe",
+                    desktop_start + 500,
+                ),
+            ],
+            foreground_pid: Some(200),
+            ..Default::default()
+        };
+        let reg = registry();
+        let (groups, fg, _) = snapshot.group(&reg);
+        assert_eq!(fg.as_deref(), Some("opencode"));
+        let group = groups
+            .iter()
+            .find(|group| group.profile_id == "opencode")
+            .expect("one opencode group");
+        assert!(group.has_window, "windowed desktop anchors the group");
+        let mut tracker = crate::session::SessionTracker::default();
+        tracker.update(&groups, 50_000);
+        assert_eq!(
+            tracker.get("opencode").unwrap().start_ms,
+            desktop_start,
+            "session must anchor on the desktop window, not an older opencode-cli daemon"
+        );
+        let running = crate::universal::running_apps(&snapshot, &reg, std::process::id(), 60);
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].profile_id.as_deref(), Some("opencode"));
+        assert_eq!(running[0].session_start_ms, Some(desktop_start));
+        // Child opencode-cli.exe (201) folds into the desktop process count,
+        // while the orphan daemon (100) does not.
+        assert_eq!(running[0].process_count, 2);
+    }
+
+    #[test]
+    fn group_has_window_reflects_the_windowed_anchor() {
+        let reg = registry();
+        let snapshot = DiscoverySnapshot {
+            taken_at_ms: 50_000,
+            processes: vec![
+                windowed(process(1, 0, "Code.exe", r"C:\vscode\Code.exe", 1_000)),
+                process(
+                    2,
+                    999,
+                    "codex.exe",
+                    r"C:\Users\user\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.exe",
+                    2_000,
+                ),
+            ],
+            ..Default::default()
+        };
+        let (groups, _, _) = snapshot.group(&reg);
+        assert!(groups
+            .iter()
+            .find(|group| group.profile_id == "vscode")
+            .unwrap()
+            .has_window);
+        assert!(!groups
+            .iter()
+            .find(|group| group.profile_id == "codex-cli")
+            .unwrap()
+            .has_window);
+    }
+
+    #[test]
     fn desktop_termination_and_relaunch_resets_session_despite_surviving_pty_helper() {
         let reg = registry();
         let mut tracker = crate::session::SessionTracker::new(4_000);
@@ -736,6 +854,11 @@ mod tests {
                         category: p.category,
                         priority: p.priority,
                         session_start_ms: s.start_ms,
+                        has_window: groups
+                            .iter()
+                            .find(|group| group.profile_id == s.profile_id)
+                            .map(|group| group.has_window)
+                            .unwrap_or(false),
                     })
                 })
                 .collect();
@@ -902,6 +1025,7 @@ mod tests {
                     category: profile.category,
                     priority: profile.priority,
                     session_start_ms: session.start_ms,
+                    has_window: false,
                 })
             })
             .collect()

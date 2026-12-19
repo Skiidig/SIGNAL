@@ -1408,27 +1408,6 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         config.diagnostics.retain_entries = retain;
     }
 
-    if config.selection.mode == SelectionMode::Pinned {
-        let valid_pin = config
-            .selection
-            .pinned_profile_id
-            .as_deref()
-            .map(|id| {
-                BUILTIN_PROFILE_IDS.contains(&id)
-                    || config.custom_profiles.iter().any(|p| p.id == id)
-                    || config.universal_apps.iter().any(|p| p.profile_id() == id)
-            })
-            .unwrap_or(false);
-        if !valid_pin {
-            config.selection.mode = SelectionMode::Foreground;
-            config.selection.pinned_profile_id = None;
-            issues.push(ConfigIssue::warning(
-                "selection",
-                "pinned profile was missing; selection policy was reset",
-            ));
-        }
-    }
-
     let mut cleaned_overrides = BTreeMap::new();
     for (id, mut over) in std::mem::take(&mut config.profile_overrides) {
         if !BUILTIN_PROFILE_IDS.contains(&id.as_str()) {
@@ -1474,7 +1453,7 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             .process_names
             .into_iter()
             .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty())
+            .filter(|name| is_valid_process_name(name))
             .take(10)
             .collect();
         if profile.process_names.is_empty() {
@@ -1491,14 +1470,22 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
             .path_contains
             .into_iter()
             .map(|fragment| fragment.trim().to_string())
-            .filter(|fragment| !fragment.is_empty())
+            .filter(|fragment| {
+                !fragment.is_empty()
+                    && fragment.chars().count() <= 260
+                    && !fragment.contains('\0')
+            })
             .take(5)
             .collect();
         profile.exclude_path_contains = profile
             .exclude_path_contains
             .into_iter()
             .map(|fragment| fragment.trim().to_string())
-            .filter(|fragment| !fragment.is_empty())
+            .filter(|fragment| {
+                !fragment.is_empty()
+                    && fragment.chars().count() <= 260
+                    && !fragment.contains('\0')
+            })
             .take(5)
             .collect();
         profile.priority = profile.priority.clamp(MIN_PRIORITY, MAX_PRIORITY);
@@ -1546,11 +1533,16 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
         }
         app.display_name = crate::privacy::sanitize_single_line(&app.display_name, 64)
             .unwrap_or_else(|| crate::identity::friendly_name(&app.key, "", ""));
+        let mut seen_exe_names = BTreeSet::new();
         app.exe_names = app
             .exe_names
             .into_iter()
             .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty() && is_valid_process_name(name))
+            .filter(|name| {
+                is_valid_process_name(name)
+                    && name.ends_with(".exe")
+                    && seen_exe_names.insert(name.clone())
+            })
             .take(3)
             .collect();
         if app.exe_names.is_empty() {
@@ -1590,6 +1582,31 @@ pub fn sanitize_config(mut config: Config) -> (Config, Vec<ConfigIssue>) {
     }
     universal.truncate(MAX_UNIVERSAL_APPS);
     config.universal_apps = universal;
+
+    // Pinned validation runs last, against the sanitized and truncated
+    // custom/universal lists: a pin to a profile that was dropped above
+    // (invalid id, no usable executable name, or past the cap) resets to
+    // Foreground instead of pointing at a profile that no longer exists.
+    if config.selection.mode == SelectionMode::Pinned {
+        let valid_pin = config
+            .selection
+            .pinned_profile_id
+            .as_deref()
+            .map(|id| {
+                BUILTIN_PROFILE_IDS.contains(&id)
+                    || config.custom_profiles.iter().any(|p| p.id == id)
+                    || config.universal_apps.iter().any(|p| p.profile_id() == id)
+            })
+            .unwrap_or(false);
+        if !valid_pin {
+            config.selection.mode = SelectionMode::Foreground;
+            config.selection.pinned_profile_id = None;
+            issues.push(ConfigIssue::warning(
+                "selection",
+                "pinned profile was missing; selection policy was reset",
+            ));
+        }
+    }
 
     if !(10..=60).contains(&config.discovery.max_running_apps) {
         config.discovery.max_running_apps = config.discovery.max_running_apps.clamp(10, 60);
@@ -3022,6 +3039,130 @@ mod tests {
         assert!(warnings
             .iter()
             .any(|issue| issue.field == "autoShowOverrides"));
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn sanitize_filters_custom_process_names_with_is_valid_process_name() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "mixed-names".into(),
+            display_name: "Mixed".into(),
+            process_names: vec![
+                "good.exe".into(),
+                r"C:\bad\evil.exe".into(),
+                "*.exe".into(),
+                "bad\0name.exe".into(),
+                "TOOL".into(),
+                " ".into(),
+            ],
+            ..Default::default()
+        });
+        assert!(!validate_config(&config).is_empty());
+        let (sanitized, _) = sanitize_config(config);
+        assert_eq!(
+            sanitized.custom_profiles[0].process_names,
+            vec!["good.exe".to_string(), "tool".to_string()],
+            "only validate-clean names survive, lowercased"
+        );
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn sanitize_enforces_length_and_nul_checks_on_custom_path_fragments() {
+        let mut config = Config::default();
+        config.custom_profiles.push(CustomProfile {
+            id: "path-frags".into(),
+            display_name: "Paths".into(),
+            process_names: vec!["paths.exe".into()],
+            path_contains: vec![
+                r"\custom\ok".into(),
+                "x".repeat(261),
+                "bad\0fragment".into(),
+            ],
+            exclude_path_contains: vec![
+                "y".repeat(261),
+                "nul\0here".into(),
+                r"\exclude\ok".into(),
+            ],
+            ..Default::default()
+        });
+        let (sanitized, _) = sanitize_config(config);
+        let profile = &sanitized.custom_profiles[0];
+        assert_eq!(profile.path_contains, vec![r"\custom\ok".to_string()]);
+        assert_eq!(
+            profile.exclude_path_contains,
+            vec![r"\exclude\ok".to_string()]
+        );
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn sanitize_enforces_exe_suffix_and_dedupes_universal_exe_names() {
+        let mut config = Config::default();
+        config.universal_apps.push(UniversalApp {
+            key: "exe:studio.exe#acme".into(),
+            display_name: "Studio".into(),
+            exe_names: vec![
+                "Studio.EXE".into(),
+                "studio.exe".into(),
+                "no-extension".into(),
+                r"bad\path.exe".into(),
+                "tool.exe".into(),
+            ],
+            enabled: true,
+            ..Default::default()
+        });
+        assert!(!validate_config(&config).is_empty());
+        let (sanitized, _) = sanitize_config(config);
+        assert_eq!(
+            sanitized.universal_apps[0].exe_names,
+            vec!["studio.exe".to_string(), "tool.exe".to_string()]
+        );
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn pinned_to_a_dropped_custom_profile_resets_after_sanitization() {
+        let mut config = Config::default();
+        // Every process name is invalid, so the profile itself is dropped
+        // during sanitization and the pin must not survive it.
+        config.custom_profiles.push(CustomProfile {
+            id: "doomed".into(),
+            display_name: "Doomed".into(),
+            process_names: vec![r"C:\bad\only.exe".into()],
+            ..Default::default()
+        });
+        config.selection.mode = SelectionMode::Pinned;
+        config.selection.pinned_profile_id = Some("doomed".into());
+        let (sanitized, issues) = sanitize_config(config);
+        assert!(sanitized.custom_profiles.is_empty());
+        assert_eq!(sanitized.selection.mode, SelectionMode::Foreground);
+        assert!(sanitized.selection.pinned_profile_id.is_none());
+        assert!(issues.iter().any(|issue| issue.field == "selection"));
+        assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn pinned_beyond_the_universal_cap_resets_after_truncation() {
+        let mut config = Config::default();
+        for index in 0..=MAX_UNIVERSAL_APPS {
+            config.universal_apps.push(UniversalApp {
+                key: format!("exe:app{index}.exe"),
+                display_name: format!("App {index}"),
+                exe_names: vec![format!("app{index}.exe")],
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        // The last entry sits past MAX_UNIVERSAL_APPS and is truncated away.
+        let overflow_id = config.universal_apps.last().unwrap().profile_id();
+        config.selection.mode = SelectionMode::Pinned;
+        config.selection.pinned_profile_id = Some(overflow_id);
+        let (sanitized, _) = sanitize_config(config);
+        assert_eq!(sanitized.universal_apps.len(), MAX_UNIVERSAL_APPS);
+        assert_eq!(sanitized.selection.mode, SelectionMode::Foreground);
+        assert!(sanitized.selection.pinned_profile_id.is_none());
         assert!(validate_config(&sanitized).is_empty());
     }
 }

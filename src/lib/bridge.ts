@@ -84,6 +84,7 @@ export const commands = {
     state: string | null;
     largeText: string | null;
     smallText: string | null;
+    buttons?: Array<{ label: string; url: string }> | null;
   }) => invokeCommand<PreviewText>("sanitize_activity_preview", input),
   activateLivePublication: () =>
     invokeCommand<DashboardState>("activate_live_publication"),
@@ -99,6 +100,7 @@ export const commands = {
   clearActivityRecap: () => invokeCommand<ActivityRecapView>("clear_activity_recap"),
   checkForUpdates: (force = false) =>
     invokeCommand<UpdateCheckResult>("check_for_updates", { force }),
+  openRelease: (url: string) => invokeCommand<void>("open_release", { url }),
   openTarget: (target: "portal" | "bridge" | "logs") =>
     invokeCommand<void>("open_target", { target }),
   quit: () => invokeCommand<void>("quit_app"),

@@ -15,6 +15,9 @@ pub struct Candidate {
     pub category: Category,
     pub priority: i32,
     pub session_start_ms: i64,
+    /// True when the profile is anchored by a windowed/foreground GUI tree.
+    #[serde(default)]
+    pub has_window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +133,7 @@ impl Arbiter {
                             "Foreground application",
                         ))
                     } else if input.fallback_to_priority {
-                        best_overall(&input.candidates).map(|candidate| {
+                        best_foreground_fallback(&input.candidates).map(|candidate| {
                             (
                                 candidate,
                                 SelectionSource::Priority,
@@ -141,7 +144,7 @@ impl Arbiter {
                         None
                     }
                 } else if input.fallback_to_priority {
-                    best_overall(&input.candidates).map(|candidate| {
+                    best_foreground_fallback(&input.candidates).map(|candidate| {
                         (
                             candidate,
                             SelectionSource::Priority,
@@ -251,6 +254,20 @@ fn best_overall(candidates: &[Candidate]) -> Option<&Candidate> {
     })
 }
 
+/// Auto-mode (`SelectionMode::Foreground`) fallback ranking. A windowed GUI
+/// app always beats a windowless background process, regardless of priority,
+/// so a headless daemon cannot hijack Auto over the app on screen. Within
+/// each window class the ordinary priority order applies.
+fn best_foreground_fallback(candidates: &[Candidate]) -> Option<&Candidate> {
+    candidates.iter().max_by(|a, b| {
+        a.has_window
+            .cmp(&b.has_window)
+            .then_with(|| a.priority.cmp(&b.priority))
+            .then_with(|| a.session_start_ms.cmp(&b.session_start_ms))
+            .then_with(|| b.profile_id.cmp(&a.profile_id))
+    })
+}
+
 fn best_agent(candidates: &[Candidate]) -> Option<&Candidate> {
     let agents: Vec<&Candidate> = candidates
         .iter()
@@ -289,6 +306,14 @@ mod tests {
             category,
             priority,
             session_start_ms: start,
+            has_window: false,
+        }
+    }
+
+    fn windowed_candidate(id: &str, category: Category, priority: i32, start: i64) -> Candidate {
+        Candidate {
+            has_window: true,
+            ..candidate(id, category, priority, start)
         }
     }
 
@@ -579,6 +604,83 @@ mod tests {
         let decision = arbiter.evaluate(&base);
         assert_eq!(decision.profile_id.as_deref(), Some("opencode"));
         assert_eq!(decision.source, SelectionSource::Priority);
+    }
+
+    #[test]
+    fn foreground_fallback_prefers_windowed_gui_over_windowless_higher_priority() {
+        // Claude Desktop: windowed GUI, priority 35. OpenCode CLI daemon:
+        // windowless, priority 100. Auto with no foreground app must keep the
+        // GUI app instead of letting the daemon hijack the presence.
+        let mut arbiter = Arbiter::new();
+        let base = input(
+            SelectionMode::Foreground,
+            vec![
+                windowed_candidate("claude-desktop", Category::Agent, 35, 1_000),
+                candidate("opencode", Category::Agent, 100, 2_000),
+            ],
+        );
+        let decision = arbiter.evaluate(&base);
+        assert_eq!(decision.profile_id.as_deref(), Some("claude-desktop"));
+        assert_eq!(decision.source, SelectionSource::Priority);
+
+        // Same guarantee for a higher-priority windowed agent (T3 Code, 82).
+        let mut arbiter = Arbiter::new();
+        let base = input(
+            SelectionMode::Foreground,
+            vec![
+                windowed_candidate("t3-code", Category::Agent, 82, 1_000),
+                candidate("opencode", Category::Agent, 100, 2_000),
+            ],
+        );
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("t3-code")
+        );
+    }
+
+    #[test]
+    fn foreground_fallback_without_any_windowed_candidate_uses_priority() {
+        let mut arbiter = Arbiter::new();
+        let base = input(
+            SelectionMode::Foreground,
+            vec![
+                candidate("codex-cli", Category::Agent, 96, 1_000),
+                candidate("opencode", Category::Agent, 100, 2_000),
+            ],
+        );
+        let decision = arbiter.evaluate(&base);
+        assert_eq!(decision.profile_id.as_deref(), Some("opencode"));
+        assert_eq!(decision.source, SelectionSource::Priority);
+    }
+
+    #[test]
+    fn priority_and_active_agent_modes_keep_strict_priority_over_windowed() {
+        // Explicit Priority mode: priority order is unchanged, windowless wins.
+        let mut arbiter = Arbiter::new();
+        let base = input(
+            SelectionMode::Priority,
+            vec![
+                windowed_candidate("claude-desktop", Category::Agent, 35, 1_000),
+                candidate("opencode", Category::Agent, 100, 2_000),
+            ],
+        );
+        assert_eq!(
+            arbiter.evaluate(&base).profile_id.as_deref(),
+            Some("opencode")
+        );
+
+        // ActiveAgent mode: highest-priority agent wins regardless of windows.
+        let mut arbiter = Arbiter::new();
+        let base = input(
+            SelectionMode::ActiveAgent,
+            vec![
+                windowed_candidate("claude-desktop", Category::Agent, 35, 1_000),
+                candidate("opencode", Category::Agent, 100, 2_000),
+            ],
+        );
+        let decision = arbiter.evaluate(&base);
+        assert_eq!(decision.profile_id.as_deref(), Some("opencode"));
+        assert_eq!(decision.source, SelectionSource::ActiveAgent);
     }
 
     #[test]

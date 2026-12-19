@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Category } from "../lib/types";
-import { getProfileIcon } from "../lib/appArtwork";
+import { resolveBundledProfileIcon } from "../lib/appArtwork";
 import { commands } from "../lib/bridge";
 
 export type IconName =
@@ -326,17 +326,23 @@ function loadNativeIcon(appKey: string): Promise<string | null> {
 export function AppIcon({
   profileId,
   appKey,
+  exeName,
   name,
   category,
   size = 32,
 }: {
   profileId?: string | null;
   appKey?: string | null;
+  exeName?: string | null;
   name: string;
   category: Category;
   size?: number;
 }) {
-  const bundled = profileId ? getProfileIcon(profileId) : null;
+  const bundled = resolveBundledProfileIcon(profileId, exeName, name);
+  // Keyed by the failing src so a different icon retries immediately, while a
+  // broken image (missing bundled file, undecodable native data) degrades to
+  // the monogram below instead of rendering a broken-image box.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [nativeSrc, setNativeSrc] = useState<string | null>(() => {
     if (!appKey) return null;
     const cached = readNativeIcon(appKey);
@@ -379,10 +385,18 @@ export function AppIcon({
 
   const src = bundled ?? nativeSrc;
 
-  if (src) {
+  if (src && failedSrc !== src) {
     return (
       <span className="app-icon-box" style={{ width: size, height: size }}>
-        <img src={src} alt="" className="app-icon-img" width={size} height={size} draggable={false} />
+        <img
+          src={src}
+          alt=""
+          className="app-icon-img"
+          width={size}
+          height={size}
+          draggable={false}
+          onError={() => setFailedSrc(src)}
+        />
       </span>
     );
   }
