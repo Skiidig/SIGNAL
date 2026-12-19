@@ -2,6 +2,37 @@
 
 All notable changes to SIGNAL are recorded here.
 
+## [2.6.0] — 19 December 2026
+
+Opt-in Rich Window Context, adversarial verification coverage, and privacy hardening.
+
+### Added
+
+- **Opt-in Rich Window Context extractor suite.** Added pure, fail-closed
+  window-title extractors for the VS Code family, JetBrains IDEs, Blender,
+  Creative Suites, AI coding agents (T3 Code, Claude Desktop, OpenCode, Codex),
+  and Dev Browsers, with Settings → Privacy controls. Rich window context is
+  off by default (`richContextEnabled: false`); when explicitly enabled, only
+  the active foreground window title for the selected application is read in
+  memory and reduced to allowlisted, redacted derived fields. Sensitive
+  filenames, token-shaped names (including `<token>.ext`), absolute paths,
+  emails, AI chat titles/prompts, private/Incognito/InPrivate windows, and
+  non-allowlisted browser tabs fall back to generic L1 labels.
+- **v2.6 verification suites and fixtures.** Added adversarial
+  arbitration/publisher state-machine fuzz tests, 65-profile icon/registry
+  consistency tests and latency micro-benchmarks, Playwright E2E edge-state
+  and rich-context specs, and anonymized named-pipe test fixtures.
+
+### Fixed
+
+- **Redaction and icon URL validation hardening.** Hardened `safe_basename`
+  to reject token-shaped stems with file extensions before truncation, and
+  added frontend loopback/private-IP HTTPS icon URL validation parity with the
+  Rust validator (rejecting `localhost`, `.local`, loopback, and private
+  IPv4/IPv6 ranges upfront in the desktop UI).
+- **Frontend CSS/TS hygiene cleanup.** Cleaned up dashboard stylesheet and
+  TypeScript hygiene findings without changing behavior.
+
 ## [2.5.0] — 19 December 2026
 
 Resilient discovery, honest live delivery status, local-first icons, and

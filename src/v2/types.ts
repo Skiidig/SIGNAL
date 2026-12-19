@@ -11,14 +11,11 @@ import type {
   Category,
   ConnectionInfo,
   DashboardState,
-  DetectedApp,
   IdentityConfidence,
   LogLevel,
   PresenceButton,
-  RunningApp,
   SelectionMode,
   SelectionSource,
-  UniversalApp,
 } from "../lib/types";
 import type { ShownStatus } from "./autoShow";
 
@@ -84,6 +81,10 @@ export interface UiSettings {
   showModelNames: boolean;
   showReasoning: boolean;
   showTaskState: boolean;
+  richContextEnabled: boolean;
+  showProjectName: boolean;
+  showFileName: boolean;
+  showActivityDetail: boolean;
   switchDebounceMs: number;
   fallbackToPriority: boolean;
   /** Canonical idle/AFK pause gate (`config.idleDetection`). */
@@ -151,12 +152,6 @@ export interface UiCatalogEntry {
   sourceLabel: string;
 }
 
-export interface UiToast {
-  id: number;
-  tone: "default" | "accent" | "warn" | "danger";
-  message: string;
-}
-
 export interface UiModel {
   state: DashboardState;
   rules: UiRule[];
@@ -165,5 +160,3 @@ export interface UiModel {
   trace: UiTrace;
   connection: ConnectionInfo;
 }
-
-export type { AppSource, Category, DetectedApp, RunningApp, UniversalApp };

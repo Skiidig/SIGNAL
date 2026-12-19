@@ -288,12 +288,6 @@
   padding: var(--space-4);
 }
 
-@media (min-width: 1680px) {
-  .apps-layout .apps-inspector-inline-preview {
-    display: none;
-  }
-}
-
 .apps-layout .disclosure-meta {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

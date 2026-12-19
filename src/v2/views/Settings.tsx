@@ -755,9 +755,10 @@ export function SettingsView({
             </div>
 
             <p className="settings-summary-line">
-              Discovery, session timing, and recap history stay on this device. Window titles,
-              prompts, and files are never read; only the selected application, your text, and
-              authorized artwork are shared while live is on.
+              Discovery, session timing, and recap stay on this device. Window titles are never
+              read unless you opt in below — parsing stays 100% local with fail-closed redaction
+              (never logged or saved). Only the selected application, your text, and authorized
+              artwork are shared while live is on.
             </p>
 
             <div className="settings-section">
@@ -832,6 +833,61 @@ export function SettingsView({
                   onChange={(checked) =>
                     onUpdateSettings((d) => {
                       d.showTaskState = checked;
+                    })
+                  }
+                />
+              </div>
+            </section>
+
+            <section className="settings-section" aria-labelledby="settings-rich-context-heading">
+              <div className="settings-section-head">
+                <h3 id="settings-rich-context-heading" className="settings-section-title">
+                  Rich window context
+                </h3>
+              </div>
+              <SwitchRow
+                label="Read active window titles"
+                description="Off by default. When on, SIGNAL parses the foreground window title locally in memory (never logged or saved) and automatically strips secrets, private browser tabs, and AI prompts."
+                checked={settings.richContextEnabled}
+                onChange={(checked) =>
+                  onUpdateSettings((d) => {
+                    d.richContextEnabled = checked;
+                  })
+                }
+              />
+              <div
+                className={`settings-child-group ${!settings.richContextEnabled ? "is-disabled" : ""}`.trim()}
+              >
+                <SwitchRow
+                  label="Show project or workspace name"
+                  description="Parsed from the window title when rich context is on; never inferred."
+                  checked={settings.showProjectName}
+                  disabled={!settings.richContextEnabled}
+                  onChange={(checked) =>
+                    onUpdateSettings((d) => {
+                      d.showProjectName = checked;
+                    })
+                  }
+                />
+                <SwitchRow
+                  label="Show active file or document"
+                  description="Parsed from the window title when rich context is on; never inferred."
+                  checked={settings.showFileName}
+                  disabled={!settings.richContextEnabled}
+                  onChange={(checked) =>
+                    onUpdateSettings((d) => {
+                      d.showFileName = checked;
+                    })
+                  }
+                />
+                <SwitchRow
+                  label="Show activity detail"
+                  description="Parsed from the window title when rich context is on; never inferred."
+                  checked={settings.showActivityDetail}
+                  disabled={!settings.richContextEnabled}
+                  onChange={(checked) =>
+                    onUpdateSettings((d) => {
+                      d.showActivityDetail = checked;
                     })
                   }
                 />

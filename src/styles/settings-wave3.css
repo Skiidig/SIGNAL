@@ -208,13 +208,6 @@
   padding-top: 0;
 }
 
-.settings-layout .update-row-meta {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
 /* ==========================================================================
    Diagnostics
    ========================================================================== */
@@ -402,10 +395,6 @@
 
 .workspace.view-recap .recap-layout {
   max-width: none;
-}
-
-.workspace.view-recap .recap-panel {
-  gap: var(--space-4);
 }
 
 .workspace.view-recap .recap-total {

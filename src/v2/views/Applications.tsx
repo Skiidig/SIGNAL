@@ -46,18 +46,10 @@ const CATEGORY_OPTIONS: Array<{ value: CategoryFilter; label: string }> = [
   { value: "other", label: "Other" },
 ];
 
-function ruleForRunning(rules: UiRule[], app: UiRunningApp): UiRule | null {
-  return findRuleForRunning(rules, app);
-}
-
 function isRuleRunning(rules: UiRule[], runningApps: UiRunningApp[], ruleId: string): boolean {
   const rule = rules.find((candidate) => candidate.id === ruleId);
   if (rule?.running) return true;
   return runningApps.some((app) => findRuleForRunning(rules, app)?.id === ruleId);
-}
-
-export function ruleForInstalled(rules: UiRule[], entry: UiCatalogEntry): UiRule | null {
-  return findRuleForInstalled(rules, entry);
 }
 
 export function areRulesEqual(a: UiRule | null, b: UiRule | null): boolean {
@@ -625,7 +617,7 @@ export function ApplicationsView({
   const filteredRunningBase = useMemo(
     () =>
       runningApps.filter((app) => {
-        const rule = ruleForRunning(rules, app);
+        const rule = findRuleForRunning(rules, app);
         const name = rule?.displayName ?? app.displayName;
         if (!matchesCategoryFilter(category, rule?.category ?? app.category)) return false;
         const effective = runningAppStatus(rule, app);
@@ -645,7 +637,7 @@ export function ApplicationsView({
   const defaultRunningBase = useMemo(() => {
     if (needle) return filteredRunningBase;
     return filteredRunningBase.filter((app) => {
-      const rule = ruleForRunning(rules, app);
+      const rule = findRuleForRunning(rules, app);
       return Boolean(rule) || !isSystemNoiseApp(app);
     });
   }, [filteredRunningBase, needle, rules]);
@@ -653,7 +645,7 @@ export function ApplicationsView({
   const noiseHiddenCount = useMemo(() => {
     if (needle) return 0;
     return filteredRunningBase.reduce((count, app) => {
-      const rule = ruleForRunning(rules, app);
+      const rule = findRuleForRunning(rules, app);
       return !rule && isSystemNoiseApp(app) ? count + 1 : count;
     }, 0);
   }, [filteredRunningBase, needle, rules]);
@@ -661,7 +653,7 @@ export function ApplicationsView({
   const runningTabCount = useMemo(
     () =>
       runningApps.filter((app) => {
-        const rule = ruleForRunning(rules, app);
+        const rule = findRuleForRunning(rules, app);
         return Boolean(rule) || !isSystemNoiseApp(app);
       }).length,
     [rules, runningApps],
@@ -670,7 +662,7 @@ export function ApplicationsView({
   const hiddenRunningApps = useMemo(
     () =>
       defaultRunningBase.filter((app) => {
-        const rule = ruleForRunning(rules, app);
+        const rule = findRuleForRunning(rules, app);
         return !rule && mutedAppKeys.has(app.key);
       }),
     [defaultRunningBase, mutedAppKeys, rules],
@@ -684,7 +676,7 @@ export function ApplicationsView({
   const filteredInstalled = useMemo(
     () =>
       catalog.filter((entry) => {
-        const rule = ruleForInstalled(rules, entry);
+        const rule = findRuleForInstalled(rules, entry);
         if (!matchesCategoryFilter(category, installedCategory(rule, entry))) return false;
         const effective = installedAppStatus(rule, entry, smartSettings);
         if (!matchesStatusFilter(status, classifyAppStatus(effective))) return false;
@@ -734,7 +726,7 @@ export function ApplicationsView({
     if (tab === "running") {
       return runningApps
         .map((app) => {
-          const rule = ruleForRunning(rules, app);
+          const rule = findRuleForRunning(rules, app);
           const name = (rule?.displayName ?? app.displayName).toLowerCase();
           const effective = runningAppStatus(rule, app);
           return {
@@ -755,7 +747,7 @@ export function ApplicationsView({
     }
     if (tab === "installed") {
       return catalog.map((entry) => {
-        const rule = ruleForInstalled(rules, entry);
+        const rule = findRuleForInstalled(rules, entry);
         const effective = installedAppStatus(rule, entry, smartSettings);
         return {
           category: installedCategory(rule, entry),

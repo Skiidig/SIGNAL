@@ -19,7 +19,7 @@ use crate::state::{AppState, ConnectionInfo, EngineMsg, SelectionInfo, Timestamp
 use signal_core::activity::PresenceSnapshot;
 use signal_core::arbitration::{Arbiter, ArbitrationInput, Candidate};
 use signal_core::bridge::{parse_bridge_report, BridgeError, BridgeMetadata, BridgeStatus};
-use signal_core::config::{AutoShowMode, Config, LogLevel, TransportMode};
+use signal_core::config::{AutoShowMode, Config, LogLevel, PrivacyConfig, TransportMode};
 use signal_core::discord::publisher::{
     ClearCause, Publisher, PublisherState, PublisherStatus, ShutdownClear,
 };
@@ -798,6 +798,23 @@ impl EngineLoop {
             {
                 let real_app_id = self.config.discord_app_id_for(profile_id);
                 let metadata = bridge_metadata.get(profile_id);
+                // Re-evaluated on every snapshot (the monitor ticks while
+                // steady), so switching files/projects inside the same
+                // foreground app yields a fresh capture each time. The
+                // title stays in this transient local only: it is passed
+                // to the builder and dropped, never stored in
+                // `EngineLoop`/`AppState` and never logged at any level.
+                // Changed extracted context changes the built activity,
+                // which `last_presence`/`Publisher` already diff against
+                // the previous publish (identical activities dedupe).
+                let captured_title = capture_opt_in_window_title(
+                    &self.config.privacy,
+                    profile_id,
+                    external_foreground.as_deref(),
+                    snapshot.foreground_pid,
+                    own_pid,
+                    crate::platform::window_enum::capture_window_title_for_pid,
+                );
                 let build = build_presence(BuildInput {
                     profile,
                     session_start_ms: session.start_ms,
@@ -809,6 +826,7 @@ impl EngineLoop {
                         != DynamicNameStatus::Unsupported,
                     source: decision.source,
                     now_ms: now,
+                    window_title: captured_title.as_deref(),
                 });
                 match build {
                     Ok(built) => {
@@ -1174,6 +1192,38 @@ fn delivery_state_changed(previous: &ConnectionInfo, next: &ConnectionInfo) -> b
         || previous.last_acked_name != next.last_acked_name
 }
 
+/// Opt-in gate for foreground window-title capture.
+///
+/// Returns `None` *without invoking `capture_fn`* unless every condition
+/// holds: rich context is enabled, at least one granular context flag is
+/// enabled, the selected profile is the external foreground app, and the
+/// foreground PID is present and not SIGNAL's own PID. Only then is
+/// `capture_fn(foreground_pid)` invoked (exactly once). The returned title
+/// is transient caller-owned data: this helper never stores or logs it.
+fn capture_opt_in_window_title<F>(
+    privacy: &PrivacyConfig,
+    selected_profile_id: &str,
+    external_foreground: Option<&str>,
+    foreground_pid: Option<u32>,
+    own_pid: u32,
+    capture_fn: F,
+) -> Option<String>
+where
+    F: FnOnce(u32) -> Option<String>,
+{
+    if !privacy.rich_context_enabled || !privacy.to_context_privacy().any_enabled() {
+        return None;
+    }
+    if external_foreground != Some(selected_profile_id) {
+        return None;
+    }
+    let foreground_pid = foreground_pid?;
+    if foreground_pid == own_pid {
+        return None;
+    }
+    capture_fn(foreground_pid)
+}
+
 fn publication_inputs_changed(previous: &Config, next: &Config) -> bool {
     previous.discord != next.discord
         || previous.auto_show_mode != next.auto_show_mode
@@ -1537,6 +1587,237 @@ mod tests {
         let mut artwork = base.clone();
         artwork.discord.neutral_artwork.large_image = Some("signal_neutral".into());
         assert!(publication_inputs_changed(&base, &artwork));
+    }
+
+    fn rich_context_privacy() -> PrivacyConfig {
+        PrivacyConfig {
+            rich_context_enabled: true,
+            show_project_name: true,
+            show_file_name: true,
+            show_activity_detail: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn opt_in_title_capture_never_invokes_capture_when_gates_fail() {
+        use std::cell::Cell;
+
+        const OWN_PID: u32 = 999;
+        const FOREGROUND_PID: u32 = 4242;
+
+        // Master switch off (granular flags on must not matter).
+        let calls = Cell::new(0usize);
+        let mut privacy = rich_context_privacy();
+        privacy.rich_context_enabled = false;
+        let result = capture_opt_in_window_title(
+            &privacy,
+            "vscode",
+            Some("vscode"),
+            Some(FOREGROUND_PID),
+            OWN_PID,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("must not be captured".to_string())
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(calls.get(), 0, "rich_context_enabled=false must not capture");
+
+        // Master switch on, but every granular sub-flag off.
+        let calls = Cell::new(0usize);
+        let mut privacy = rich_context_privacy();
+        privacy.show_project_name = false;
+        privacy.show_file_name = false;
+        privacy.show_activity_detail = false;
+        let result = capture_opt_in_window_title(
+            &privacy,
+            "vscode",
+            Some("vscode"),
+            Some(FOREGROUND_PID),
+            OWN_PID,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("must not be captured".to_string())
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(calls.get(), 0, "no granular flag enabled must not capture");
+
+        // Foreground is SIGNAL itself.
+        let calls = Cell::new(0usize);
+        let result = capture_opt_in_window_title(
+            &rich_context_privacy(),
+            "vscode",
+            Some("vscode"),
+            Some(OWN_PID),
+            OWN_PID,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("must not be captured".to_string())
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(calls.get(), 0, "own PID must not capture");
+
+        // Selected profile is not the external foreground app.
+        let calls = Cell::new(0usize);
+        let result = capture_opt_in_window_title(
+            &rich_context_privacy(),
+            "vscode",
+            Some("blender"),
+            Some(FOREGROUND_PID),
+            OWN_PID,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("must not be captured".to_string())
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(calls.get(), 0, "non-foreground selection must not capture");
+
+        // No foreground PID / no external foreground at all.
+        for (foreground, pid) in [(Some("vscode"), None), (None, Some(FOREGROUND_PID))] {
+            let calls = Cell::new(0usize);
+            let result = capture_opt_in_window_title(
+                &rich_context_privacy(),
+                "vscode",
+                foreground,
+                pid,
+                OWN_PID,
+                |_pid| {
+                    calls.set(calls.get() + 1);
+                    Some("must not be captured".to_string())
+                },
+            );
+            assert_eq!(result, None);
+            assert_eq!(calls.get(), 0, "missing foreground must not capture");
+        }
+    }
+
+    #[test]
+    fn opt_in_title_capture_invokes_capture_once_when_all_gates_hold() {
+        use std::cell::Cell;
+
+        let calls = Cell::new(0usize);
+        let seen_pid = Cell::new(0u32);
+        let result = capture_opt_in_window_title(
+            &rich_context_privacy(),
+            "vscode",
+            Some("vscode"),
+            Some(4242),
+            999,
+            |pid| {
+                calls.set(calls.get() + 1);
+                seen_pid.set(pid);
+                Some("main.rs - signal - Visual Studio Code".to_string())
+            },
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(seen_pid.get(), 4242);
+        assert_eq!(
+            result.as_deref(),
+            Some("main.rs - signal - Visual Studio Code")
+        );
+    }
+
+    #[test]
+    fn same_app_title_change_reevaluates_each_snapshot_without_storing_titles() {
+        use std::cell::Cell;
+
+        // Staying in the same foreground app (same profile_id and
+        // foreground_pid) across snapshots must re-evaluate the capture
+        // every time: no caching keyed on the app identity.
+        let calls = Cell::new(0usize);
+        let first = capture_opt_in_window_title(
+            &rich_context_privacy(),
+            "vscode",
+            Some("vscode"),
+            Some(4242),
+            999,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("main.rs - signal - Visual Studio Code".to_string())
+            },
+        );
+        let second = capture_opt_in_window_title(
+            &rich_context_privacy(),
+            "vscode",
+            Some("vscode"),
+            Some(4242),
+            999,
+            |_pid| {
+                calls.set(calls.get() + 1);
+                Some("lib.rs - signal - Visual Studio Code".to_string())
+            },
+        );
+        assert_eq!(calls.get(), 2, "each snapshot re-invokes the capture");
+        assert_ne!(
+            first.as_deref(),
+            second.as_deref(),
+            "different titles in the same app must reach BuildInput distinctly"
+        );
+        assert_eq!(
+            first.as_deref(),
+            Some("main.rs - signal - Visual Studio Code")
+        );
+        assert_eq!(
+            second.as_deref(),
+            Some("lib.rs - signal - Visual Studio Code")
+        );
+
+        // Toggling the master switch or any granular flag is a publication
+        // input change, so a privacy edit rebuilds under the new policy.
+        let base = Config::default();
+        for mutate in [
+            (|next: &mut Config| next.privacy.rich_context_enabled = true) as fn(&mut Config),
+            |next: &mut Config| next.privacy.show_project_name = true,
+            |next: &mut Config| next.privacy.show_file_name = true,
+            |next: &mut Config| next.privacy.show_activity_detail = true,
+        ] {
+            let mut next = base.clone();
+            mutate(&mut next);
+            assert!(publication_inputs_changed(&base, &next));
+        }
+        assert!(!publication_inputs_changed(&base, &base));
+
+        // The `last_presence` timestamp-preservation predicate in
+        // `apply_discovery` compares the built activity (never a stored
+        // raw title): identical activities preserve the timestamp, while
+        // a changed extracted context (here, changed details) does not,
+        // so the new snapshot is published/emitted instead of deduped.
+        let snapshot_with = |details: &str| PresenceSnapshot {
+            profile_id: "vscode".to_string(),
+            display_name: "Visual Studio Code".to_string(),
+            category: Category::Development,
+            capability: CapabilityLevel::L2,
+            activity: signal_core::activity::Activity {
+                details: Some(details.to_string()),
+                ..Default::default()
+            },
+            discord_app_id: Some("123456789012345678".to_string()),
+            source: SelectionSource::Foreground,
+            session_start_ms: 1_000,
+            updated_at_ms: 2_000,
+            model: None,
+            reasoning: None,
+        };
+        let preserves_timestamp = |previous: &PresenceSnapshot, next: &PresenceSnapshot| {
+            previous.profile_id == next.profile_id
+                && previous.display_name == next.display_name
+                && previous.activity == next.activity
+                && previous.discord_app_id == next.discord_app_id
+                && previous.source == next.source
+                && previous.capability == next.capability
+        };
+        let previous = snapshot_with("Editing main.rs");
+        let unchanged = snapshot_with("Editing main.rs");
+        let changed = snapshot_with("Editing lib.rs");
+        assert!(preserves_timestamp(&previous, &unchanged));
+        assert!(
+            !preserves_timestamp(&previous, &changed),
+            "a same-app context change must be detected as a new activity"
+        );
     }
 
     #[test]

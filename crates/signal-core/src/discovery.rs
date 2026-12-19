@@ -461,6 +461,7 @@ mod tests {
             allow_dynamic_name: true,
             source: crate::model::SelectionSource::Foreground,
             now_ms: now,
+            window_title: None,
         })
         .unwrap();
         assert_eq!(built.snapshot.session_start_ms, desktop_start);
@@ -970,6 +971,7 @@ mod tests {
             allow_dynamic_name: true,
             source: crate::model::SelectionSource::Pinned,
             now_ms: base + 48_000,
+            window_title: None,
         })
         .unwrap();
         publisher.set_activity(

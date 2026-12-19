@@ -412,6 +412,20 @@ pub struct PrivacyConfig {
     pub show_task_state: bool,
     /// Master switch for reading any bridge metadata.
     pub allow_bridge_metadata: bool,
+    /// Opt-in master switch for reading the active foreground window title
+    /// locally to extract rich context. Off by default.
+    #[serde(default)]
+    pub rich_context_enabled: bool,
+    /// Allow emitting workspace, project, or repository names from rich context.
+    #[serde(default)]
+    pub show_project_name: bool,
+    /// Allow emitting active file or document basenames (never full paths).
+    #[serde(default)]
+    pub show_file_name: bool,
+    /// Allow emitting non-sensitive activity/sub-state details (e.g. Rendering,
+    /// Localhost port, Reading docs).
+    #[serde(default)]
+    pub show_activity_detail: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -421,6 +435,26 @@ impl Default for PrivacyConfig {
             show_reasoning: false,
             show_task_state: false,
             allow_bridge_metadata: true,
+            rich_context_enabled: false,
+            show_project_name: false,
+            show_file_name: false,
+            show_activity_detail: false,
+        }
+    }
+}
+
+impl PrivacyConfig {
+    /// Derive the fail-closed [`crate::context::ContextPrivacy`] for rich
+    /// context extraction. Always returns `ContextPrivacy::strict()` whenever
+    /// `rich_context_enabled` is false.
+    pub const fn to_context_privacy(&self) -> crate::context::ContextPrivacy {
+        if !self.rich_context_enabled {
+            return crate::context::ContextPrivacy::strict();
+        }
+        crate::context::ContextPrivacy {
+            show_project_name: self.show_project_name,
+            show_file_name: self.show_file_name,
+            show_activity_detail: self.show_activity_detail,
         }
     }
 }
@@ -3164,5 +3198,50 @@ mod tests {
         assert_eq!(sanitized.selection.mode, SelectionMode::Foreground);
         assert!(sanitized.selection.pinned_profile_id.is_none());
         assert!(validate_config(&sanitized).is_empty());
+    }
+
+    #[test]
+    fn legacy_privacy_config_defaults_rich_context_off_and_fail_closed() {
+        let legacy_json = r#"{
+            "showModelNames": true,
+            "showReasoning": false,
+            "showTaskState": true,
+            "allowBridgeMetadata": true
+        }"#;
+        let privacy: PrivacyConfig = serde_json::from_str(legacy_json).expect("legacy privacy JSON");
+        assert!(!privacy.rich_context_enabled);
+        assert!(!privacy.show_project_name);
+        assert!(!privacy.show_file_name);
+        assert!(!privacy.show_activity_detail);
+        assert_eq!(
+            privacy.to_context_privacy(),
+            crate::context::ContextPrivacy::strict()
+        );
+
+        let gated = PrivacyConfig {
+            rich_context_enabled: false,
+            show_project_name: true,
+            show_file_name: true,
+            show_activity_detail: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            gated.to_context_privacy(),
+            crate::context::ContextPrivacy::strict(),
+            "master switch off must override granular flags"
+        );
+
+        let enabled = PrivacyConfig {
+            rich_context_enabled: true,
+            show_project_name: true,
+            show_file_name: false,
+            show_activity_detail: true,
+            ..Default::default()
+        };
+        let derived = enabled.to_context_privacy();
+        assert!(derived.any_enabled());
+        assert!(derived.show_project_name);
+        assert!(!derived.show_file_name);
+        assert!(derived.show_activity_detail);
     }
 }

@@ -478,7 +478,7 @@ mod tests {
         let own = r"D:\GitHub\SIGNAL\Development\V21-Sandbox\build-live\target\release\signal.exe";
         // Frozen V1 at its own install path, case-insensitive exe name.
         assert!(competing_v1_publisher_present(
-            &[entry(46, "SIGNAL.EXE", r"D:\Skidig\SIGNAL\signal.exe")],
+            &[entry(46, "SIGNAL.EXE", r"D:\Old\SIGNAL\signal.exe")],
             42,
             Some(own)
         ));
@@ -490,7 +490,7 @@ mod tests {
         ));
         // Unknown own path still counts any other signal.exe.
         assert!(competing_v1_publisher_present(
-            &[entry(46, "signal.exe", r"D:\Skidig\SIGNAL\signal.exe")],
+            &[entry(46, "signal.exe", r"D:\Old\SIGNAL\signal.exe")],
             42,
             None
         ));

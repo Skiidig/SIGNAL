@@ -10,6 +10,7 @@ use crate::bridge::BridgeMetadata;
 use crate::config::{
     is_valid_button_label, is_valid_button_url, ArtworkConfig, PrivacyConfig, MAX_PRESENCE_BUTTONS,
 };
+use crate::context::{ContextInput, ContextRegistry, RichContext};
 use crate::icon::{
     is_valid_icon_url, resolve_app_icon, resolve_asset_for_app_id, DEFAULT_SIGNAL_ASSET_KEY,
 };
@@ -54,19 +55,33 @@ pub struct BuildInput<'a> {
     pub allow_dynamic_name: bool,
     pub source: SelectionSource,
     pub now_ms: i64,
+    /// Optional foreground window title captured only when rich context is
+    /// explicitly enabled. Ignored when `privacy.rich_context_enabled` is false.
+    pub window_title: Option<&'a str>,
 }
 
 pub fn build_presence(input: BuildInput<'_>) -> Result<PresenceBuild, BuildError> {
     let metadata = input
         .metadata
         .filter(|meta| input.privacy.allow_bridge_metadata && meta.is_fresh(input.now_ms));
-    let available_capability = metadata
+    let bridge_capability = metadata
         .map(BridgeMetadata::available_capability)
         .unwrap_or(CapabilityLevel::L1);
+    // Rich context is extracted only behind the explicit master switch plus
+    // at least one granular flag and a captured window title. When any gate
+    // is closed this is `None` and the build below is the v2.5 behavior.
+    let rich_context = extract_rich_context(&input);
+    let rich_capability = rich_context
+        .as_ref()
+        .map(|context| context.capability)
+        .unwrap_or(CapabilityLevel::L1);
+    // Verified L3 bridge metadata is never downgraded by L2 rich context,
+    // while verified L2 rich context upgrades an L1 (or bridge-L1) build.
+    let available_capability = bridge_capability.max(rich_capability);
     let metadata_used = metadata.is_some();
 
     let (mut activity, snapshot_display_name, snapshot_model, snapshot_reasoning) =
-        build_activity(&input, metadata);
+        build_activity(&input, metadata, rich_context.as_ref());
 
     if activity.name.is_some() {
         // Mirror the verified SIG-008 probe: the dynamic title was confirmed
@@ -109,10 +124,60 @@ pub fn build_presence(input: BuildInput<'_>) -> Result<PresenceBuild, BuildError
     })
 }
 
+/// Extract privacy-safe rich context from the foreground window title.
+///
+/// Returns `None` unless the owner explicitly enabled rich context, at
+/// least one granular flag is on, and a window title was captured. The
+/// extractors themselves re-check the granular flags, so every field on
+/// the returned context is safe to consume here.
+fn extract_rich_context(input: &BuildInput<'_>) -> Option<RichContext> {
+    if !input.privacy.rich_context_enabled {
+        return None;
+    }
+    let context_privacy = input.privacy.to_context_privacy();
+    if !context_privacy.any_enabled() {
+        return None;
+    }
+    let window_title = input.window_title?;
+    let exe_name = input
+        .profile
+        .process_names
+        .first()
+        .map(String::as_str)
+        .unwrap_or("");
+    ContextRegistry::default().extract(&ContextInput {
+        profile_id: &input.profile.id,
+        exe_name,
+        window_title,
+        privacy: context_privacy,
+    })
+}
+
+/// Default `details` text contributed by rich context: the extractor's own
+/// `details` suggestion first, then a synthesis from its already
+/// privacy-gated file, project, or activity fields (Blender and developer
+/// browsers legitimately leave `details` unset). Fields are present only
+/// when the matching granular flag allowed them, so this chain cannot
+/// surface a value the owner hid.
+fn rich_default_details(context: &RichContext) -> Option<String> {
+    context
+        .details
+        .clone()
+        .or_else(|| context.file.as_ref().map(|file| format!("Editing {file}")))
+        .or_else(|| {
+            context
+                .project
+                .as_ref()
+                .map(|project| format!("Working in {project}"))
+        })
+        .or_else(|| context.activity.clone())
+}
+
 /// Build the activity from the profile and the allowed verified metadata.
 fn build_activity(
     input: &BuildInput<'_>,
     metadata: Option<&BridgeMetadata>,
+    rich_context: Option<&RichContext>,
 ) -> (Activity, String, Option<String>, Option<String>) {
     let activity_label = sanitize_single_line(&input.profile.activity_label, 64)
         .unwrap_or_else(|| "In use".to_string());
@@ -160,9 +225,24 @@ fn build_activity(
     // The dynamic title already shows the application, so the default details
     // line describes the activity instead of repeating the name. Verified
     // metadata, when enabled, occupies the state line.
-    let default_details = activity_label.clone();
+    //
+    // Rich context may enrich both defaults, with strict precedence:
+    // explicit user templates (handled below) always win; non-empty bridge
+    // extras always keep `default_state`; rich `state` fills `default_state`
+    // only when the bridge contributed nothing visible. A collapsed custom
+    // details template falls back to the plain profile label, never to rich
+    // text the template did not ask for.
+    let rich_project = rich_context.and_then(|context| context.project.as_deref());
+    let rich_file = rich_context.and_then(|context| context.file.as_deref());
+    let profile_default_details = activity_label.clone();
+    let default_details = rich_context
+        .and_then(rich_default_details)
+        .and_then(|text| normalize_optional(Some(text)))
+        .unwrap_or_else(|| profile_default_details.clone());
     let default_state = if extras.is_empty() {
-        None
+        rich_context
+            .and_then(|context| context.state.clone())
+            .and_then(|text| normalize_optional(Some(text)))
     } else {
         Some(extras.join(" · "))
     };
@@ -170,16 +250,20 @@ fn build_activity(
     let expand = |template: &str| {
         expand_template(
             template,
-            &app_name,
-            &activity_label,
-            model.map(String::as_str),
-            reasoning,
-            task,
+            TemplateTokens {
+                app: &app_name,
+                activity: &activity_label,
+                model: model.map(String::as_str),
+                reasoning,
+                task,
+                project: rich_project,
+                file: rich_file,
+            },
         )
     };
 
     let details = match &input.profile.details_template {
-        Some(template) => expand(template).or_else(|| Some(default_details.clone())),
+        Some(template) => expand(template).or_else(|| Some(profile_default_details.clone())),
         None => Some(default_details.clone()),
     };
     let state = match &input.profile.state_template {
@@ -359,23 +443,32 @@ fn normalize_optional(value: Option<String>) -> Option<String> {
     })
 }
 
+/// Values available for `{token}` expansion in a presence template. Every
+/// optional value has already passed its privacy gate, so a missing value
+/// here means "hide this token", never "read it anyway".
+#[derive(Clone, Copy)]
+struct TemplateTokens<'a> {
+    app: &'a str,
+    activity: &'a str,
+    model: Option<&'a str>,
+    reasoning: Option<&'a str>,
+    task: Option<&'a str>,
+    project: Option<&'a str>,
+    file: Option<&'a str>,
+}
+
 /// Replaces supported tokens. Missing values are removed along with a dangling
 /// separator; unsupported braces remain literal but are still sanitized.
-fn expand_template(
-    template: &str,
-    app: &str,
-    activity: &str,
-    model: Option<&str>,
-    reasoning: Option<&str>,
-    task: Option<&str>,
-) -> Option<String> {
+fn expand_template(template: &str, tokens: TemplateTokens<'_>) -> Option<String> {
     let mut value = template.to_string();
     for (token, replacement) in [
-        ("{app}", app),
-        ("{activity}", activity),
-        ("{model}", model.unwrap_or("")),
-        ("{reasoning}", reasoning.unwrap_or("")),
-        ("{task}", task.unwrap_or("")),
+        ("{app}", tokens.app),
+        ("{activity}", tokens.activity),
+        ("{model}", tokens.model.unwrap_or("")),
+        ("{reasoning}", tokens.reasoning.unwrap_or("")),
+        ("{task}", tokens.task.unwrap_or("")),
+        ("{project}", tokens.project.unwrap_or("")),
+        ("{file}", tokens.file.unwrap_or("")),
     ] {
         value = value.replace(token, replacement);
     }
@@ -451,6 +544,7 @@ mod tests {
             allow_dynamic_name,
             source: SelectionSource::Foreground,
             now_ms: 1_800_000_000_000,
+            window_title: None,
         })
         .unwrap()
     }
@@ -470,6 +564,7 @@ mod tests {
             allow_dynamic_name: true,
             source: SelectionSource::Foreground,
             now_ms: 1_800_000_000_000,
+            window_title: None,
         })
         .unwrap()
     }

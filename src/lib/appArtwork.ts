@@ -267,19 +267,12 @@ export function getBuiltinExeNamesByProfileId(profileId: unknown): string[] {
   return [...(BUILTIN_EXES_BY_PROFILE_ID.get(profileId.trim()) ?? [])];
 }
 
-export const builtinExeNamesForProfile = getBuiltinExeNamesByProfileId;
-export const getBuiltInExeNamesByProfileId = getBuiltinExeNamesByProfileId;
-
 /** Built-in profile id owning an executable basename/path, or null. */
 export function getBuiltinProfileIdForExe(exeName: unknown): string | null {
   if (typeof exeName !== "string") return null;
   const exe = exeName.trim().toLowerCase().split(/[\\/]/).pop() ?? "";
   return BUILTIN_PROFILE_ID_BY_EXE.get(exe) ?? null;
 }
-
-export const builtinProfileIdForExe = getBuiltinProfileIdForExe;
-export const getBuiltInProfileIdForExe = getBuiltinProfileIdForExe;
-export const getBuiltinProfileIdByExe = getBuiltinProfileIdForExe;
 
 /** Bundled list icon for an exe basename (and display name, for the shared
  * `claude.exe` stem). Returns null when the exe maps to no bundled icon —
@@ -676,9 +669,79 @@ export const MAX_BUTTON_LABEL_LENGTH = 32;
 export const MAX_BUTTON_URL_LENGTH = 512;
 export const MAX_PRESENCE_BUTTONS = 2;
 
+function stripTrailingDots(host: string): string {
+  return host.replace(/\.+$/, "");
+}
+
+/**
+ * Strict dotted-quad IPv4 parse (mirrors Rust `Ipv4Addr`): exactly four
+ * decimal octets `0`–`255`, no leading zeros, no shorthand/hex/octal forms.
+ */
+function parseDottedQuadIPv4(
+  host: string,
+): readonly [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const octet = Number(part);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
+    octets.push(octet);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+/** Non-public IPv4 ranges (superset of Rust `is_non_public_ipv4`). */
+function isNonPublicIPv4Octets(octets: readonly [number, number, number, number]): boolean {
+  const [a, b, c, d] = octets;
+  return (
+    a === 0 || // 0.0.0.0/8 unspecified
+    a === 10 || // 10.0.0.0/8 RFC1918 private
+    a === 127 || // 127.0.0.0/8 loopback
+    (a === 169 && b === 254) || // 169.254.0.0/16 link-local
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 RFC1918 private
+    (a === 192 && b === 168) || // 192.168.0.0/16 RFC1918 private
+    (a >= 224 && a <= 239) || // 224.0.0.0/4 multicast
+    (a === 255 && b === 255 && c === 255 && d === 255) // broadcast
+  );
+}
+
+/**
+ * Whether a hostname candidate (raw authority host or WHATWG-normalized
+ * `parsed.hostname`, trailing dots stripped, case-insensitive) is one that
+ * must never be treated as a public HTTPS host: `localhost` / `*.localhost`
+ * / `*.local`, a bracketed IPv6 literal, a non-public IPv4 literal, or an
+ * all-numeric host that is not a valid dotted-quad IPv4.
+ */
+function isBlockedHostCandidate(candidate: string): boolean {
+  const normalized = stripTrailingDots(candidate.toLowerCase());
+  if (!normalized) return true;
+  if (normalized.startsWith("[")) return true;
+  if (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local")
+  ) {
+    return true;
+  }
+  const octets = parseDottedQuadIPv4(normalized);
+  if (octets && isNonPublicIPv4Octets(octets)) return true;
+  const labels = normalized.split(".");
+  const allNumeric = labels.every((label) => /^\d+$/.test(label));
+  if (allNumeric && !octets) return true;
+  return false;
+}
+
 /**
  * Strictly validates an `https://` URL up to `maxLength` characters.
- * Mirrors `signal_core::icon::is_valid_https_url`.
+ * Mirrors `signal_core::icon::is_valid_https_url`, plus a WHATWG `URL`
+ * normalization pass so shorthand (`127.1`), hex (`0x7f000001`), octal
+ * (`0177.0.0.1`), and 32-bit integer (`2130706433`) IPv4 spellings — which
+ * `URL` normalizes to dotted-quad (`127.0.0.1`) — are rejected as well.
+ * Both the raw authority host and `parsed.hostname` (trailing dots
+ * stripped) are inspected for reserved names and non-public IPv4 ranges.
  */
 export function isValidHttpsUrl(value: unknown, maxLength: number): value is string {
   if (typeof value !== "string") return false;
@@ -689,6 +752,10 @@ export function isValidHttpsUrl(value: unknown, maxLength: number): value is str
   if (!rest) return false;
   const authority = rest.split(/[/?#]/, 1)[0] ?? "";
   if (!authority || authority.includes("@")) return false;
+  // Bracketed IPv6 literals are never an accepted hostname form here
+  // (loopback, link-local, unique-local, IPv4-mapped, and every other
+  // spelling), matching the Rust validator.
+  if (authority.startsWith("[")) return false;
   const colonIdx = authority.lastIndexOf(":");
   let host = authority;
   if (colonIdx !== -1) {
@@ -698,7 +765,27 @@ export function isValidHttpsUrl(value: unknown, maxLength: number): value is str
     if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
     host = authority.slice(0, colonIdx);
   }
+  if (!host || host.includes(":")) return false;
   if (!host || !host.includes(".") || host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
+    return false;
+  }
+  // WHATWG normalization: reject anything `URL` cannot parse (e.g.
+  // `999.1.1.1`), non-HTTPS schemes, embedded credentials, and `:0` ports.
+  // Shorthand/hex/octal/integer IPv4 spellings normalize to dotted-quad in
+  // `parsed.hostname` and are caught by the candidate checks below.
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port !== "") {
+    const parsedPort = Number(parsed.port);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return false;
+  }
+  if (isBlockedHostCandidate(host) || isBlockedHostCandidate(parsed.hostname)) {
     return false;
   }
   return host

@@ -198,42 +198,6 @@
   color: var(--danger);
 }
 
-/* Rows stay quiet: dot + text, never colored pill soup */
-.app-row-title-line .pill {
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--type-xs);
-  font-weight: 500;
-}
-
-.app-row-title-line .pill-accent {
-  color: var(--text-secondary);
-}
-
-.app-row-title-line .pill-neutral,
-.app-row-title-line .pill-muted {
-  color: var(--text-muted);
-}
-
-.app-row-title-line .pill-warn {
-  color: var(--warn);
-}
-
-.app-row-title-line .pill-danger {
-  color: var(--danger);
-}
-
-.app-row-title-line .pill .pill-dot {
-  background: var(--text-primary);
-}
-
-.app-row-title-line .pill-neutral .pill-dot,
-.app-row-title-line .pill-muted .pill-dot {
-  background: var(--text-muted);
-}
-
 /* Quiet inline status for Phase 2 row redesigns:
    <span class="status-line"><span class="status-dot is-live"></span>Live</span> */
 .status-line {
@@ -1172,15 +1136,6 @@
   flex-wrap: wrap;
   flex: 1;
   min-width: 0;
-}
-
-/* Both filters stay together when the compact toolbar wraps. */
-.toolbar-filters {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
 }
 
 /* ==========================================================================

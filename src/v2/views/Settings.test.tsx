@@ -20,6 +20,10 @@ function makeSettings(overrides: Partial<UiSettings> = {}): UiSettings {
     showModelNames: false,
     showReasoning: false,
     showTaskState: false,
+    richContextEnabled: false,
+    showProjectName: false,
+    showFileName: false,
+    showActivityDetail: false,
     switchDebounceMs: 1200,
     fallbackToPriority: true,
     smartAfkEnabled: false,
@@ -196,5 +200,110 @@ describe("Settings fallback artwork draft sync", () => {
     );
 
     expect(screen.getByLabelText("Fallback large image key")).toHaveValue("external-key");
+  });
+});
+
+describe("Settings rich window context", () => {
+  function renderPrivacy(
+    settings: UiSettings,
+    onUpdateSettings: SettingsViewProps["onUpdateSettings"],
+  ) {
+    return render(
+      <SettingsView
+        {...baseProps}
+        group="privacy"
+        settings={settings}
+        rules={[]}
+        onUpdateSettings={onUpdateSettings}
+      />,
+    );
+  }
+
+  function lastMutatedDraft(onUpdateSettings: ReturnType<typeof vi.fn>): UiSettings {
+    expect(onUpdateSettings).toHaveBeenCalled();
+    const mutate = onUpdateSettings.mock.calls.at(-1)?.[0] as (draft: UiSettings) => void;
+    const draft = makeSettings();
+    mutate(draft);
+    return draft;
+  }
+
+  it("renders Rich window context off by default with all child switches disabled and unchecked", () => {
+    const onUpdateSettings = vi.fn();
+    renderPrivacy(
+      makeSettings({
+        richContextEnabled: false,
+        showProjectName: false,
+        showFileName: false,
+        showActivityDetail: false,
+      }),
+      onUpdateSettings,
+    );
+
+    const heading = screen.getByRole("heading", { name: "Rich window context" });
+    expect(heading).toBeInTheDocument();
+    expect(heading).toHaveAttribute("id", "settings-rich-context-heading");
+
+    const master = screen.getByRole("switch", { name: "Read active window titles" });
+    expect(master).toHaveAttribute("aria-checked", "false");
+    expect(master).not.toBeDisabled();
+
+    for (const label of [
+      "Show project or workspace name",
+      "Show active file or document",
+      "Show activity detail",
+    ]) {
+      const child = screen.getByRole("switch", { name: label });
+      expect(child).toHaveAttribute("aria-checked", "false");
+      expect(child).toBeDisabled();
+    }
+  });
+
+  it("turning on Read active window titles updates richContextEnabled", () => {
+    const onUpdateSettings = vi.fn();
+    renderPrivacy(makeSettings({ richContextEnabled: false }), onUpdateSettings);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Read active window titles" }));
+
+    expect(onUpdateSettings).toHaveBeenCalledTimes(1);
+    expect(lastMutatedDraft(onUpdateSettings).richContextEnabled).toBe(true);
+  });
+
+  it("enables child switches when rich context is on and toggling each updates its setting", () => {
+    const onUpdateSettings = vi.fn();
+    renderPrivacy(
+      makeSettings({
+        richContextEnabled: true,
+        showProjectName: false,
+        showFileName: false,
+        showActivityDetail: false,
+      }),
+      onUpdateSettings,
+    );
+
+    const master = screen.getByRole("switch", { name: "Read active window titles" });
+    expect(master).toHaveAttribute("aria-checked", "true");
+    expect(master).not.toBeDisabled();
+
+    const projectSwitch = screen.getByRole("switch", {
+      name: "Show project or workspace name",
+    });
+    const fileSwitch = screen.getByRole("switch", { name: "Show active file or document" });
+    const detailSwitch = screen.getByRole("switch", { name: "Show activity detail" });
+
+    for (const child of [projectSwitch, fileSwitch, detailSwitch]) {
+      expect(child).toHaveAttribute("aria-checked", "false");
+      expect(child).not.toBeDisabled();
+    }
+
+    fireEvent.click(projectSwitch);
+    expect(lastMutatedDraft(onUpdateSettings).showProjectName).toBe(true);
+    onUpdateSettings.mockClear();
+
+    fireEvent.click(fileSwitch);
+    expect(lastMutatedDraft(onUpdateSettings).showFileName).toBe(true);
+    onUpdateSettings.mockClear();
+
+    fireEvent.click(detailSwitch);
+    expect(lastMutatedDraft(onUpdateSettings).showActivityDetail).toBe(true);
   });
 });

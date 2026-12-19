@@ -51,6 +51,44 @@ describe("IconUrlField preview", () => {
     expect(img?.getAttribute("referrerpolicy")).not.toBe("no-referrer");
   });
 
+  it("marks a loopback IPv4 icon URL invalid immediately and never previews it", () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+    const input = screen.getByLabelText("Icon URL (HTTPS)");
+
+    fireEvent.change(input, { target: { value: "https://127.0.0.1/icon.png" } });
+
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector(".field-error")).not.toBeNull();
+    expect(screen.getByRole("alert").textContent).toMatch(/valid https:\/\//);
+    expect(document.querySelector(".icon-url-thumb img")).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ICON_URL_PREVIEW_DEBOUNCE_MS + 1000));
+
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector(".field-error")).not.toBeNull();
+    expect(document.querySelector(".icon-url-thumb img")).toBeNull();
+  });
+
+  it("marks a trailing-dot localhost icon URL invalid immediately and never previews it", () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+    const input = screen.getByLabelText("Icon URL (HTTPS)");
+
+    fireEvent.change(input, { target: { value: "https://localhost./icon.png" } });
+
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector(".field-error")).not.toBeNull();
+    expect(screen.getByRole("alert").textContent).toMatch(/valid https:\/\//);
+    expect(document.querySelector(".icon-url-thumb img")).toBeNull();
+
+    act(() => vi.advanceTimersByTime(ICON_URL_PREVIEW_DEBOUNCE_MS + 1000));
+
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.querySelector(".field-error")).not.toBeNull();
+    expect(document.querySelector(".icon-url-thumb img")).toBeNull();
+  });
+
   it("previews the auto-detected icon from its bundled local copy, not the CDN", () => {
     vi.useFakeTimers();
     render(<Harness appName="Blender" exeName="blender.exe" />);

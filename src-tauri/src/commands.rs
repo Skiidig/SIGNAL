@@ -1133,6 +1133,86 @@ mod tests {
     }
 
     #[test]
+    fn runtime_settings_round_trip_all_rich_context_privacy_flags() {
+        // Mixed values prove each of the four fields is preserved
+        // independently (not collapsed to one master value).
+        let parsed = parse_runtime_config(json!({
+            "privacy": {
+                "richContextEnabled": true,
+                "showProjectName": true,
+                "showFileName": false,
+                "showActivityDetail": true
+            }
+        }))
+        .unwrap();
+        assert!(parsed.privacy.rich_context_enabled);
+        assert!(parsed.privacy.show_project_name);
+        assert!(!parsed.privacy.show_file_name);
+        assert!(parsed.privacy.show_activity_detail);
+
+        // Serializing emits the same camelCase wire names with the same values.
+        let wire = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(wire["privacy"]["richContextEnabled"], json!(true));
+        assert_eq!(wire["privacy"]["showProjectName"], json!(true));
+        assert_eq!(wire["privacy"]["showFileName"], json!(false));
+        assert_eq!(wire["privacy"]["showActivityDetail"], json!(true));
+
+        // replace_runtime_config preserves them on the live config.
+        let mut current = Config::default();
+        replace_runtime_config(&mut current, parsed).unwrap();
+        assert!(current.privacy.rich_context_enabled);
+        assert!(current.privacy.show_project_name);
+        assert!(!current.privacy.show_file_name);
+        assert!(current.privacy.show_activity_detail);
+
+        // The opposite mix round-trips just as faithfully.
+        let parsed = parse_runtime_config(json!({
+            "privacy": {
+                "richContextEnabled": false,
+                "showProjectName": false,
+                "showFileName": true,
+                "showActivityDetail": false
+            }
+        }))
+        .unwrap();
+        let mut current = Config::default();
+        replace_runtime_config(&mut current, parsed).unwrap();
+        assert!(!current.privacy.rich_context_enabled);
+        assert!(!current.privacy.show_project_name);
+        assert!(current.privacy.show_file_name);
+        assert!(!current.privacy.show_activity_detail);
+    }
+
+    #[test]
+    fn runtime_settings_default_missing_rich_context_keys_to_false_and_still_reject_retired_key() {
+        // Legacy payloads without the rich-context keys default every
+        // new flag to false (never opt the owner in implicitly).
+        for payload in [
+            json!({ "privacy": { "showReasoning": true } }),
+            json!({ "privacy": {} }),
+            json!({}),
+        ] {
+            let parsed = parse_runtime_config(payload).unwrap();
+            assert!(!parsed.privacy.rich_context_enabled);
+            assert!(!parsed.privacy.show_project_name);
+            assert!(!parsed.privacy.show_file_name);
+            assert!(!parsed.privacy.show_activity_detail);
+        }
+
+        // The retired showAppNames preference is still rejected, even
+        // alongside otherwise-valid rich-context keys.
+        let rejected = parse_runtime_config(json!({
+            "privacy": {
+                "showAppNames": true,
+                "richContextEnabled": true,
+                "showProjectName": true
+            }
+        }))
+        .unwrap_err();
+        assert!(rejected.contains("obsolete application-name preference"));
+    }
+
+    #[test]
     fn runtime_settings_accept_modern_objects_and_reject_positional_privacy() {
         let modern = json!({
             "privacy": { "showReasoning": true },

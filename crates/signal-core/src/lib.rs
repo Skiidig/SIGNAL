@@ -7,6 +7,7 @@ pub mod auto_show;
 pub mod bridge;
 pub mod capabilities;
 pub mod config;
+pub mod context;
 pub mod discord;
 pub mod discovery;
 pub mod icon;

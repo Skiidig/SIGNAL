@@ -8,7 +8,7 @@ SIGNAL is a local-first Windows desktop utility that detects running application
 coding agents and publishes one selected, configurable Discord Rich Presence activity.
 No cloud account. No telemetry. No tokens.
 
-Version `2.4.1` works out of the box: the public SIGNAL Discord Application ID
+Version `2.6.0` works out of the box: the public SIGNAL Discord Application ID
 (`1577898853691293777`) is built in, so Live presence needs no Discord Developer Portal
 application. A custom 17–20 digit Application ID remains available under
 **Settings → Discord → Advanced** for users who want a separate Discord identity, with a
@@ -27,8 +27,8 @@ Download the latest artifacts from
 
 | Architecture | Installer | Portable |
 | --- | --- | --- |
-| x64 | `SIGNAL_2.4.1_x64-setup.exe` | `SIGNAL_2.4.1_x64-portable.zip` |
-| ARM64 | `SIGNAL_2.4.1_arm64-setup.exe` | `SIGNAL_2.4.1_arm64-portable.zip` |
+| x64 | `SIGNAL_2.6.0_x64-setup.exe` | `SIGNAL_2.6.0_x64-portable.zip` |
+| ARM64 | `SIGNAL_2.6.0_arm64-setup.exe` | `SIGNAL_2.6.0_arm64-portable.zip` |
 
 The installer is a per-user NSIS package. Extract the portable archive and run
 `signal.exe --portable` to keep profiles beside the executable (`data\profiles`).
@@ -134,9 +134,13 @@ Adapters never publish directly. The engine owns the single authoritative activi
 - **No credential handling.** SIGNAL uses only a public Discord Application ID — by default
   the built-in public SIGNAL ID, or an optional user-supplied override. Never a user token,
   bot token, client secret, password, self-bots, or client injection.
-- **No content collection.** SIGNAL does not read window titles, command lines, file paths,
-  file contents, prompts, transcripts, terminal output, browser content, or keystrokes.
-  The recap store contains only app ID, display label, local date, and active seconds.
+- **No content collection by default.** SIGNAL does not read window titles, command lines,
+  file paths, file contents, prompts, transcripts, terminal output, browser content, or
+  keystrokes. Opt-in **Rich window context** in Settings → Privacy is off by default; when you
+  enable it and a granular toggle, SIGNAL reads only the active foreground window title for
+  the selected app in memory, parses it 100% locally with fail-closed redaction, and never
+  logs or saves raw titles. The recap store contains only app ID, display label, local date,
+  and active seconds.
 - **Publication is opt-in.** Saving settings never arms live mode; a session must be armed
   explicitly, and unattended reconnect additionally requires durable consent, the publisher
   lease, and no competing publisher.

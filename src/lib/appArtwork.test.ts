@@ -13,6 +13,7 @@ import {
   isValidButtonLabel,
   isValidHttpsButtonUrl,
   isValidHttpsIconUrl,
+  isValidHttpsUrl,
   MAX_BUTTON_URL_LENGTH,
   MAX_ICON_URL_LENGTH,
   resolveAssetForAppId,
@@ -248,6 +249,59 @@ describe("HTTPS icon URL validation and auto-icon CDN preview", () => {
     expect(isValidHttpsIconUrl("http://example.com/icon.png")).toBe(false);
     expect(isValidHttpsIconUrl("file:///C:/icon.png")).toBe(false);
     expect(isValidHttpsIconUrl("javascript:alert(1)")).toBe(false);
+  });
+
+  it("rejects non-public hosts, parser-trick IPv4 spellings, and port zero (Rust parity)", () => {
+    const rejected = [
+      // Reserved local names, including trailing-dot spellings.
+      "https://localhost/icon.png",
+      "https://localhost./icon.png",
+      "https://sub.localhost/icon.png",
+      "https://sub.localhost./icon.png",
+      "https://printer.local/icon.png",
+      "https://printer.local./icon.png",
+      // Non-public dotted-quad IPv4 literals.
+      "https://127.0.0.1/icon.png",
+      "https://127.255.0.1/icon.png",
+      "https://10.0.0.1/icon.png",
+      "https://172.16.0.1/icon.png",
+      "https://172.31.255.255/icon.png",
+      "https://192.168.1.1/icon.png",
+      "https://169.254.169.254/icon.png",
+      "https://0.0.0.0/icon.png",
+      "https://224.0.0.1/icon.png",
+      "https://255.255.255.255/icon.png",
+      // WHATWG parser tricks that normalize to 127.0.0.1.
+      "https://127.1/icon.png",
+      "https://0x7f000001/icon.png",
+      "https://2130706433/icon.png",
+      "https://0177.0.0.1/icon.png",
+      // Bracketed IPv6 literals.
+      "https://[::1]/icon.png",
+      "https://[fe80::1]/icon.png",
+      "https://[fd00::1]/icon.png",
+      "https://[::ffff:127.0.0.1]/icon.png",
+      // All-numeric host that is not a valid dotted-quad IPv4.
+      "https://999.1.1.1/icon.png",
+      // Explicit port zero.
+      "https://example.com:0/icon.png",
+      "https://cdn.example.com:0/icon.png",
+    ];
+    for (const url of rejected) {
+      expect(isValidHttpsIconUrl(url), url).toBe(false);
+      expect(isValidHttpsUrl(url, MAX_BUTTON_URL_LENGTH), url).toBe(false);
+    }
+
+    const accepted = [
+      "https://cdn.example.com/icon.png",
+      "https://172.15.0.1/icon.png",
+      "https://172.32.0.1/icon.png",
+      "https://cdn.example.com:8443/icon.png",
+    ];
+    for (const url of accepted) {
+      expect(isValidHttpsIconUrl(url), url).toBe(true);
+      expect(isValidHttpsUrl(url, MAX_BUTTON_URL_LENGTH), url).toBe(true);
+    }
   });
 
   it("auto-resolves curated app slugs to dashboard-icons CDN URLs", () => {

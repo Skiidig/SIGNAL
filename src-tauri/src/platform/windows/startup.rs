@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn legacy_daily_token_detection_respects_word_boundaries() {
         assert!(contains_legacy_daily(
-            r#""D:\Skidig\SIGNAL-V21\signal-v21.exe" --preview-profile daily"#
+            r#""D:\Old\SIGNAL-V21\signal-v21.exe" --preview-profile daily"#
         ));
         assert!(contains_legacy_daily(
             r#""D:\Old\signal-v21.exe" --preview-profile daily --extra"#

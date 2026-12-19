@@ -1425,7 +1425,7 @@ mod tests {
         ));
         // Phoenix `phoenix-*` layouts, including the live-verified path.
         assert!(is_discord_image_path(
-            r"C:\Users\Skidig\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+            r"C:\Users\user\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
         ));
         assert!(is_discord_image_path(
             r"C:\Users\a\AppData\Local\DiscordPTB\phoenix-2.0.101652\DiscordPTB.exe"
@@ -1446,10 +1446,10 @@ mod tests {
     #[test]
     fn rejects_non_discord_basenames_and_missing_executable_names() {
         assert!(!is_discord_image_path(
-            r"C:\Users\Skidig\AppData\Local\Discord\phoenix-2.0.101652\DiscordSystemHelper.exe"
+            r"C:\Users\user\AppData\Local\Discord\phoenix-2.0.101652\DiscordSystemHelper.exe"
         ));
         assert!(!is_discord_image_path(
-            r"C:\Users\Skidig\AppData\Local\Discord\phoenix-2.0.101652\Discord Helper (Crash Handler).exe"
+            r"C:\Users\user\AppData\Local\Discord\phoenix-2.0.101652\Discord Helper (Crash Handler).exe"
         ));
         assert!(!is_discord_image_path(r"C:\discord\app-1\NotDiscord.exe"));
         assert!(!is_discord_image_path(""));

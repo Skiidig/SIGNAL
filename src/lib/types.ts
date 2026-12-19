@@ -276,6 +276,10 @@ export interface PrivacyConfig {
   showReasoning: boolean;
   showTaskState: boolean;
   allowBridgeMetadata: boolean;
+  richContextEnabled: boolean;
+  showProjectName: boolean;
+  showFileName: boolean;
+  showActivityDetail: boolean;
 }
 
 export interface ReconnectConfig {

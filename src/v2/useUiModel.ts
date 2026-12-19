@@ -218,6 +218,10 @@ function buildSettings(state: DashboardState): UiSettings {
     showModelNames: state.config.privacy.showModelNames,
     showReasoning: state.config.privacy.showReasoning,
     showTaskState: state.config.privacy.showTaskState,
+    richContextEnabled: state.config.privacy.richContextEnabled ?? false,
+    showProjectName: state.config.privacy.showProjectName ?? false,
+    showFileName: state.config.privacy.showFileName ?? false,
+    showActivityDetail: state.config.privacy.showActivityDetail ?? false,
     switchDebounceMs: state.config.selection.switchDebounceMs,
     fallbackToPriority: state.config.selection.fallbackToPriority,
     // One canonical idle gate. Legacy files are migrated into
@@ -272,6 +276,10 @@ function settingsToConfig(settings: UiSettings, base: Config): Config {
   next.privacy.showModelNames = settings.showModelNames;
   next.privacy.showReasoning = settings.showReasoning;
   next.privacy.showTaskState = settings.showTaskState;
+  next.privacy.richContextEnabled = settings.richContextEnabled;
+  next.privacy.showProjectName = settings.showProjectName;
+  next.privacy.showFileName = settings.showFileName;
+  next.privacy.showActivityDetail = settings.showActivityDetail;
   // The canonical idle section is the only idle gate; hidden safety bounds
   // (discovery caps, reconnect delays, compatibility) stay from `base`.
   next.idleDetection = {
